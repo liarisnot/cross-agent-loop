@@ -437,22 +437,23 @@ if ($PSCmdlet.ParameterSetName -eq 'SandboxRun') {
             } | ConvertTo-Json -Depth 8 -Compress
             exit 0
         }
+        $runsDir = Join-Path $Repo '.xagent\runs'
+        New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
+        $sweep = Remove-SandboxStaleProbes -Repo $Repo -WtRoot $wtRoot -RunsDir $runsDir
+        $pidFile = Join-Path $runsDir "probe-$hex.pid"
+        $me = Get-Process -Id $PID
+        $pidBody = [ordered]@{
+            pid       = $PID
+            startTime = $me.StartTime.ToUniversalTime().ToString('o')
+        }
+        if ($PSBoundParameters.ContainsKey('Feature')) { $pidBody['feature'] = $Feature }
+        $pidBody | ConvertTo-Json -Compress | Set-Content -LiteralPath $pidFile -Encoding utf8
         if (-not $Worktree) {
             $isProbe = $true
             $runWt = Join-Path $wtRoot ".probe-$hex"
+            # pid file must exist before the probe worktree directory (stale sweep on other starts).
             New-Item -ItemType Directory -Force $wtRoot | Out-Null
             Invoke-Git -C $Repo worktree add --detach $runWt $gateSha | Out-Null
-        }
-        $runsDir = Join-Path $Repo '.xagent\runs'
-        New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
-        if ($Feature) {
-            $pidFile = Join-Path $runsDir "probe-$hex.pid"
-            $me = Get-Process -Id $PID
-            [ordered]@{
-                pid       = $PID
-                startTime = $me.StartTime.ToUniversalTime().ToString('o')
-                feature   = $Feature
-            } | ConvertTo-Json -Compress | Set-Content -LiteralPath $pidFile -Encoding utf8
         }
         $helperParams = @{
             Repo         = $Repo
@@ -465,6 +466,10 @@ if ($PSCmdlet.ParameterSetName -eq 'SandboxRun') {
         }
         if ($isProbe) { $helperParams['IsProbe'] = $true }
         $out = Invoke-DelegateSandboxRun @helperParams
+        $sweepNotes = @(
+            foreach ($leaf in @($sweep.removed)) { "removed stale probe worktree $leaf" }
+        ) + @($sweep.notes)
+        $out['notes'] = @($out.notes) + $sweepNotes
         $out | ConvertTo-Json -Depth 8 -Compress
         exit 0
     } catch {
