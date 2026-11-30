@@ -14,6 +14,19 @@ Run `feature.ps1 status -Repo <repo> -Name <name>`. Stop unless `treeClean` is t
 
 Run the last phase's `test` command in `<repo>`. That command is the full suite. It is the `test` field of the last phase in `docs/features/<name>/feature.json`, and the `Test:` line of that phase in `plan.md`. If it fails, show the failure and stop. Do not ask for sign-off.
 
+You may reuse the last phase's full-suite run instead of rerunning it only when all of these hold:
+
+1. The last phase's test passed on `feature/<name>`, whether it ran through `-SandboxRun` (`ok` true, `status` `ran`, `exitCode` 0) or as an approved host run, and you know the exact `feature/<name>` commit it ran on (from this session or the feature's records; if you cannot name the commit with evidence, do not reuse).
+2. `git -C <repo> diff --name-only <that commit> feature/<name>` lists only files under `docs/features/<name>/`.
+
+When both hold, skip the rerun and log:
+
+```text
+feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "full suite: reused phase <n> run at <sha>, only feature records changed since"
+```
+
+At step 6, show the user that reused result as the test result, and say it was reused and from which commit. Otherwise run the suite as above. If anything outside `docs/features/<name>/` changes after step 2 (for example a fix made because of the drift check), the step-2 result no longer counts: run the full suite again before asking for **signed-off**.
+
 ## 3. Final diff
 
 Write the diff with:
