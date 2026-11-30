@@ -1393,6 +1393,176 @@ Describe 'Remove-SandboxEnvLinks dangling junction' {
     }
 }
 
+Describe 'Remove-SandboxStaleProbes' {
+    BeforeAll {
+        $script:NewProbeSweepRepo = {
+            $repo = New-SandboxEnvTestRepo
+            Set-SandboxEnvRepoFile -Repo $repo -RelativePath 'README.txt' -Content "x`n"
+            Add-SandboxEnvRepoCommit -Repo $repo | Out-Null
+            return $repo
+        }
+        $script:GetProbeSweepWtRoot = {
+            param([string]$Repo)
+            $parent = Split-Path -Parent $Repo
+            $leaf = Split-Path -Leaf $Repo
+            return Join-Path $parent "$leaf.xagent"
+        }
+        $script:NewProbeWorktree = {
+            param([string]$Repo, [string]$WtRoot, [string]$Hex)
+            New-Item -ItemType Directory -Force -Path $WtRoot | Out-Null
+            $probe = Join-Path $WtRoot ".probe-$Hex"
+            & git -C $Repo worktree add --detach $probe HEAD 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "worktree add failed for $probe" }
+            return $probe
+        }
+        $script:WriteProbePidFile = {
+            param([string]$RunsDir, [string]$Hex, [int]$ProcessId, [string]$StartTime)
+            New-Item -ItemType Directory -Force -Path $RunsDir | Out-Null
+            $path = Join-Path $RunsDir "probe-$Hex.pid"
+            @{ pid = $ProcessId; startTime = $StartTime } | ConvertTo-Json -Compress |
+                Set-Content -LiteralPath $path -Encoding utf8
+        }
+    }
+
+    It 'removes a probe worktree with a not-live pid file' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '1a2b3c4d'
+        $probe = & $script:NewProbeWorktree $repo $wtRoot $hex
+        & $script:WriteProbePidFile $runsDir $hex $PID '2000-01-01T00:00:00.0000000Z'
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath $probe | Should -Be $false
+        Test-Path -LiteralPath (Join-Path $runsDir "probe-$hex.pid") | Should -Be $false
+        @(& git -C $repo worktree list --porcelain) | Should -Not -Contain "worktree $probe"
+        $r.removed | Should -Contain ".probe-$hex"
+        $r.pidFilesRemoved | Should -Contain "probe-$hex.pid"
+    }
+
+    It 'removes a probe worktree with no pid file' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '2b3c4d5e'
+        $probe = & $script:NewProbeWorktree $repo $wtRoot $hex
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath $probe | Should -Be $false
+        $r.removed | Should -Contain ".probe-$hex"
+    }
+
+    It 'keeps a probe worktree with a live pid file' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '3c4d5e6f'
+        $probe = & $script:NewProbeWorktree $repo $wtRoot $hex
+        $me = Get-Process -Id $PID
+        & $script:WriteProbePidFile $runsDir $hex $PID ($me.StartTime.ToUniversalTime().ToString('o'))
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath $probe | Should -Be $true
+        Test-Path -LiteralPath (Join-Path $runsDir "probe-$hex.pid") | Should -Be $true
+        @($r.removed).Count | Should -Be 0
+    }
+
+    It 'removes orphan not-live pid files and keeps live ones' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $dead = '4d5e6f70'
+        $live = '5e6f7081'
+        New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
+        & $script:WriteProbePidFile $runsDir $dead $PID '2000-01-01T00:00:00.0000000Z'
+        $me = Get-Process -Id $PID
+        & $script:WriteProbePidFile $runsDir $live $PID ($me.StartTime.ToUniversalTime().ToString('o'))
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath (Join-Path $runsDir "probe-$dead.pid") | Should -Be $false
+        Test-Path -LiteralPath (Join-Path $runsDir "probe-$live.pid") | Should -Be $true
+        $r.pidFilesRemoved | Should -Contain "probe-$dead.pid"
+        @($r.pidFilesRemoved | Where-Object { $_ -ceq "probe-$live.pid" }).Count | Should -Be 0
+    }
+
+    It 'removes a probe with a .venv junction without deleting the junction target' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '6f708192'
+        $probe = & $script:NewProbeWorktree $repo $wtRoot $hex
+        $target = Join-Path $TestDrive ('venv-target-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        $keeper = Join-Path $target 'keeper.txt'
+        [IO.File]::WriteAllText($keeper, 'stay', [Text.UTF8Encoding]::new($false))
+        try {
+            New-Item -ItemType Junction -Path (Join-Path $probe '.venv') -Target $target -ErrorAction Stop | Out-Null
+        } catch {
+            Set-ItResult -Skipped -Because 'cannot create a junction here'
+            return
+        }
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath $probe | Should -Be $false
+        Test-Path -LiteralPath $target | Should -Be $true
+        Test-Path -LiteralPath $keeper | Should -Be $true
+        $r.removed | Should -Contain ".probe-$hex"
+    }
+
+    It 'removes a plain .probe folder that is not a git worktree' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '708192a3'
+        New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
+        $probe = Join-Path $wtRoot ".probe-$hex"
+        New-Item -ItemType Directory -Force -Path $probe | Out-Null
+        [IO.File]::WriteAllText((Join-Path $probe 'only.txt'), 'x', [Text.UTF8Encoding]::new($false))
+        { Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir } | Should -Not -Throw
+        Test-Path -LiteralPath $probe | Should -Be $false
+    }
+
+    It 'does not touch non-matching folders in WtRoot' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs'
+        New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
+        foreach ($name in @('mytask', '.envs', '.probe-xyz', '.probe-1a2b3c4d5', '.probe-1A2B3C4D')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $wtRoot $name) | Out-Null
+        }
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        foreach ($name in @('mytask', '.envs', '.probe-xyz', '.probe-1a2b3c4d5', '.probe-1A2B3C4D')) {
+            Test-Path -LiteralPath (Join-Path $wtRoot $name) | Should -Be $true
+        }
+        @($r.removed).Count | Should -Be 0
+    }
+
+    It 'returns empty removed when WtRoot and RunsDir are missing' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = Join-Path $TestDrive ('missing-wt-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $runsDir = Join-Path $repo '.xagent\runs-missing'
+        { Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir } | Should -Not -Throw
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        @($r.removed).Count | Should -Be 0
+    }
+
+    It 'removes a probe when RunsDir does not exist' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = & $script:GetProbeSweepWtRoot $repo
+        $runsDir = Join-Path $repo '.xagent\runs-nope'
+        $hex = '8192a3b4'
+        $probe = & $script:NewProbeWorktree $repo $wtRoot $hex
+        $r = Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir
+        Test-Path -LiteralPath $probe | Should -Be $false
+        $r.removed | Should -Contain ".probe-$hex"
+    }
+
+    It 'removes orphan pid file when WtRoot does not exist' {
+        $repo = & $script:NewProbeSweepRepo
+        $wtRoot = Join-Path $TestDrive ('missing-wt2-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $hex = '92a3b4c5'
+        & $script:WriteProbePidFile $runsDir $hex $PID '2000-01-01T00:00:00.0000000Z'
+        { Remove-SandboxStaleProbes -Repo $repo -WtRoot $wtRoot -RunsDir $runsDir } | Should -Not -Throw
+        Test-Path -LiteralPath (Join-Path $runsDir "probe-$hex.pid") | Should -Be $false
+    }
+}
+
 Describe 'Get-SandboxEnvProjects test data' {
     It 'skips projects under fixtures and testdata folders' {
         $repo = Join-Path $TestDrive ('fixt-{0}' -f [guid]::NewGuid().ToString('N').Substring(0, 8))

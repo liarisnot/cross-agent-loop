@@ -1264,6 +1264,42 @@ Describe 'SandboxRun worktree in the sandbox' -Tag Sandbox {
         }
     }
 
+    It 'writes and removes a pid file without -Feature' -Skip:$script:SwSkip {
+        $repo = Get-DelegateRepoTop $script:SwRepo
+        $wt = Join-Path $script:SwTestRoot 'pid-nofeat-wt'
+        New-Item -ItemType Directory -Force -Path (Split-Path $wt) | Out-Null
+        Invoke-LaunchGit -ArgumentList @('-C', $repo, 'worktree', 'add', '--detach', $wt, 'HEAD')
+        $runsDir = Join-Path $repo '.xagent\runs'
+        $started = Start-DelegateChild -ArgumentList @(
+            '-SandboxRun', '-Repo', $repo, '-Worktree', $wt,
+            '-Command', 'Start-Sleep 8'
+        ) -ExtraEnv (Get-ChildEnv $script:FakeCursor $script:SwRoot $script:SwLog)
+        $proc = $started.Process
+        $found = $null
+        try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $pidFiles = @(Get-ChildItem -LiteralPath $runsDir -Filter 'probe-*.pid' -File -ErrorAction SilentlyContinue)
+                if ($pidFiles.Count -ge 1) {
+                    $found = $pidFiles[0]
+                    break
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            $found | Should -Not -BeNullOrEmpty
+            $pidJson = Get-Content -LiteralPath $found.FullName -Raw | ConvertFrom-Json
+            @($pidJson.PSObject.Properties.Name | Sort-Object) | Should -Be @('pid', 'startTime')
+            [void]$proc.WaitForExit(180000)
+            @(Get-ChildItem -LiteralPath $runsDir -Filter 'probe-*.pid' -File -ErrorAction SilentlyContinue).Count | Should -Be 0
+        } finally {
+            if (-not $proc.HasExited) {
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
+                Get-CimInstance Win32_Process -Filter "ParentProcessId=$($proc.Id)" -ErrorAction SilentlyContinue |
+                    ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch { } }
+            }
+        }
+    }
+
     It 'adds .venv/ to exclude after a ready -Worktree run' -Skip:$script:SwSkip {
         $envMap = Get-ChildEnv $script:FakeCursor $script:SwRoot $script:SwLog
         $envMap['XAGENT_UV_PATH'] = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\sandbox-env\fake-uv.cmd'))
@@ -1355,6 +1391,29 @@ Describe 'SandboxRun command' -Tag Sandbox {
         $r.Json.exitCode | Should -Be 3 -Because $because
         ($r.Json.output -join "`n") | Should -Match 'hello' -Because $because
         @(Get-ChildItem -LiteralPath $wtRoot -Directory -Filter '.probe-*' -ErrorAction SilentlyContinue).Count | Should -Be $before -Because $because
+    }
+
+    It 'removes a stale probe worktree left by a killed run' -Skip:$script:SrSkip {
+        $repo = Get-DelegateRepoTop $script:SrRepo
+        $wtRoot = Get-DelegateWtRoot $repo
+        $hex = 'deadbeef'
+        $stale = Join-Path $wtRoot ".probe-$hex"
+        New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
+        Invoke-LaunchGit -ArgumentList @('-C', $repo, 'worktree', 'add', '--detach', $stale, 'HEAD')
+        $runsDir = Join-Path $repo '.xagent\runs'
+        New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
+        $pidPath = Join-Path $runsDir "probe-$hex.pid"
+        @{ pid = $PID; startTime = '2000-01-01T00:00:00.0000000Z' } | ConvertTo-Json -Compress |
+            Set-Content -LiteralPath $pidPath -Encoding utf8
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-SandboxRun', '-Repo', $repo, '-Command', 'exit 0'
+        ) -ExtraEnv (Get-ChildEnv $script:FakeCursor $script:SrRoot $script:SrLog) -WaitMs 180000
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.status | Should -Be 'ran' -Because $because
+        Test-Path -LiteralPath $stale | Should -BeFalse -Because $because
+        Test-Path -LiteralPath $pidPath | Should -BeFalse -Because $because
+        ($r.Json.notes -join "`n") | Should -Match 'removed stale probe worktree \.probe-deadbeef' -Because $because
     }
 }
 

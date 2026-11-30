@@ -2008,5 +2008,98 @@ function Invoke-SandboxEnvApply {
     }
     return $result
 }
-Export-ModuleMember -Function Get-SandboxEnvProjects, Get-SandboxUvPath, Invoke-SandboxUv, Get-SandboxEnvReport, Invoke-SandboxEnvApply, Test-SandboxEnvReady, Add-SandboxEnvLinks, Remove-SandboxEnvLinks
+
+function Test-SandboxProbePidLive {
+    param([string]$PidFilePath)
+
+    if (-not (Test-Path -LiteralPath $PidFilePath)) { return $false }
+    try {
+        $raw = [IO.File]::ReadAllText($PidFilePath)
+        $parsed = $raw | ConvertFrom-Json -AsHashtable
+        if ($null -eq $parsed -or $parsed -isnot [hashtable]) { return $false }
+        if (-not $parsed.ContainsKey('pid') -or -not $parsed.ContainsKey('startTime')) { return $false }
+        $wantPid = [int]$parsed['pid']
+        $proc = Get-Process -Id $wantPid -ErrorAction Stop
+        $procStart = $proc.StartTime.ToUniversalTime()
+        $fileStart = ([datetime]$parsed['startTime']).ToUniversalTime()
+        return ($procStart -eq $fileStart)
+    } catch {
+        return $false
+    }
+}
+
+function Remove-SandboxStaleProbes {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$WtRoot,
+        [Parameter(Mandatory)][string]$RunsDir
+    )
+
+    $removed = [System.Collections.Generic.List[string]]::new()
+    $pidFilesRemoved = [System.Collections.Generic.List[string]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $runsDirExists = (Test-Path -LiteralPath $RunsDir)
+
+    if (Test-Path -LiteralPath $WtRoot) {
+        foreach ($item in @(Get-ChildItem -LiteralPath $WtRoot -Directory -ErrorAction SilentlyContinue)) {
+            try {
+                $leaf = $item.Name
+                if ($leaf -cnotmatch '^\.probe-[0-9a-f]{8}$') { continue }
+                $hex = $leaf.Substring(7)
+                $pidPath = Join-Path $RunsDir "probe-$hex.pid"
+                $live = $false
+                if ($runsDirExists) { $live = Test-SandboxProbePidLive -PidFilePath $pidPath }
+                if ($live) { continue }
+
+                $dir = $item.FullName
+                Remove-SandboxEnvLinks -Worktree $dir | Out-Null
+                & git.exe -c core.longpaths=true -C $Repo worktree remove --force $dir 2>&1 | Out-Null
+                if (Test-Path -LiteralPath $dir) {
+                    Remove-Item -LiteralPath ('\\?\' + [IO.Path]::GetFullPath($dir)) -Recurse -Force -ErrorAction Stop
+                    & git.exe -C $Repo worktree prune 2>&1 | Out-Null
+                }
+                if (Test-Path -LiteralPath $dir) {
+                    $notes.Add("could not remove stale probe worktree ${leaf}: still exists after cleanup")
+                } else {
+                    $removed.Add($leaf)
+                }
+
+                if ($runsDirExists -and (Test-Path -LiteralPath $pidPath)) {
+                    $pidLeaf = "probe-$hex.pid"
+                    try {
+                        Remove-Item -LiteralPath $pidPath -Force -ErrorAction Stop
+                        $pidFilesRemoved.Add($pidLeaf)
+                    } catch {
+                        $notes.Add("could not remove pid file ${pidLeaf}: $($_.Exception.Message)")
+                    }
+                }
+            } catch {
+                $notes.Add("could not remove stale probe worktree $($item.Name): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    if ($runsDirExists) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $RunsDir -File -ErrorAction SilentlyContinue)) {
+            try {
+                $fname = $file.Name
+                if ($fname -cnotmatch '^probe-[0-9a-f]{8}\.pid$') { continue }
+                if (Test-SandboxProbePidLive -PidFilePath $file.FullName) { continue }
+                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+                $pidFilesRemoved.Add($fname)
+            } catch {
+                $notes.Add("could not remove pid file $($file.Name): $($_.Exception.Message)")
+            }
+        }
+    }
+
+    return [ordered]@{
+        removed         = @($removed)
+        pidFilesRemoved = @($pidFilesRemoved)
+        notes           = @($notes)
+    }
+}
+
+Export-ModuleMember -Function Get-SandboxEnvProjects, Get-SandboxUvPath, Invoke-SandboxUv, Get-SandboxEnvReport, Invoke-SandboxEnvApply, Test-SandboxEnvReady, Add-SandboxEnvLinks, Remove-SandboxEnvLinks, Remove-SandboxStaleProbes
 
