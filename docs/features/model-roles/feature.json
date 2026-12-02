@@ -1,0 +1,7 @@
+{
+  "name": "model-roles",
+  "stage": "design",
+  "checkin": "on-problems",
+  "designDoc": "docs/designs/model-roles.md",
+  "gates": {}
+}
