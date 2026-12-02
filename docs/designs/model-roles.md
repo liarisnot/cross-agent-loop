@@ -1,6 +1,6 @@
 # `model-roles`: swap any model in one file, and bring Gemini back
 
-*   **Author:** liarisnot
+*   **Author:** Eugene Chin
 *   **Status:** Draft
 *   **Date:** 2026-12-02
 
