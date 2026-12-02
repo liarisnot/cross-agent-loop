@@ -43,7 +43,18 @@ This feature does both. Each job a model does becomes a named **role** that maps
 
 ## Open Questions
 
-*   **Q1. Can `agy` run in our AppContainer?** It needs its login (`~\.gemini\oauth_creds.json`), which the container cannot read and which we may not copy. `--app-data-dir` exists only on `agy acp`. Options for the Technical Plan: `agy`'s own `--sandbox` (terminal restrictions only), unsandboxed read-only roles only, or a separate login inside the container if a supported flag allows it. Needs a host probe.
-*   **Q2. Does `agy -p` with `--mode plan` still abort when a model reads a file?** If not, read-only runs can pass the task file by path (or on stdin with `--input-format stream-json`) and drop the 28,000-character limit.
-*   **Q3. How does a quota error look?** We need the exact exit code and message `agy -p` gives when the 5-hour or weekly limit is hit, to tell it from other failures (G6). Cursor's usage-limit text is already known.
+*   **Q1. How is `agy` contained?** It needs its login (`~\.gemini\oauth_creds.json`), which our AppContainer cannot read and which we may not copy. `--app-data-dir` exists only on `agy acp`. Probe P3 shows `agy`'s own `--sandbox` is not a filesystem boundary. To be decided by the author in the Technical Plan.
+*   **Q3. How does a quota error look?** Not probed: the quota was nowhere near its limit, and exhausting it on purpose would cost a week of Gemini. `agy usage` (P4) gives a supported way to tell a quota stop from other failures after the fact.
 *   **Q4. Role names.** Proposed: `worker`, `worker-hard`, `preflight` (comprehension), `readiness`, `judge` (a list: lenses rotate across its candidates as Grok and GLM do now), `council` (a list of seats), `drift`. To settle in the Technical Plan.
+
+## Probes (2026-12-02, host, `agy` 1.5.5, `gemini-4-neon-medium`)
+
+Run outside `delegate.ps1`, in a throwaway git repo in the session's scratch folder. Five runs used about 1% of one 5-hour window and nothing measurable of the weekly quota.
+
+| # | What | Result |
+|---|---|---|
+| P1 | `agy -p "<read notes.md, reply with the word>" --output-format json --mode plan`, no schema | Read the file without aborting (the 2026-11-10 failure is gone), then wrote an `implementation_plan.md` into its own data folder (`~\.gemini\antigravity-cli\brain\<id>\`) and asked for approval instead of answering. 21 s, about 16k tokens. |
+| P2 | Same, plus `--json-schema <file>` | `status: SUCCESS`, `structured_output: {"word":"PELICAN","how":"read_file"}`. 25 s, about 18k tokens. **Answers Q2:** read-only runs can name the task file by path; the 28,000-character embedding in `delegate.ps1` is no longer needed. The JSON carries `usage` (`input_tokens`, `output_tokens`, `thinking_tokens`, `cache_read_tokens`, `total_tokens`) for `runs.jsonl`. |
+| P2b | Prompt on stdin with `--input-format stream-json` | `-p` takes the next word as its prompt (needs `-p=`), and the input lines need an `event` field that `agy --help` does not document. Not needed after P2; dropped. |
+| P3 | Worker mode: `--dangerously-skip-permissions --sandbox`, asked to write inside the repo, write outside it with the file tool, write outside it from PowerShell, read a file outside it, and `curl` a website | Inside write: ok. **Outside write with the file tool: ok. Outside write from the shell: ok. Outside read: ok.** `curl`: failed (`000`). So on Windows, `agy --sandbox` blocks the network for shell commands and does not limit the filesystem. It is not a substitute for our AppContainer. |
+| P4 | `agy usage` | Prints `Gemini Models`, `Weekly Limit Remaining` / `Five Hour Limit Remaining`, a percentage and a reset time, one line each (plus a "Claude and GPT models" pair). A documented subcommand, so reading it is within the terms, unlike calling internal quota endpoints. |
