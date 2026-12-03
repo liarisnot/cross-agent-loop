@@ -20,3 +20,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T22:28:54Z [decision] host runs: standing approval for this build, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-03T22:29:01Z [decision] host run: role-loop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-03T22:29:50Z [decision] host run: phase 2, approved: standing approval for this build
+- 2026-12-03T22:33:28Z [decision] agy-launch: split into agy-launch and agy-quota-stop — seam: pre-launch checks, lock and launch vs the per-candidate relaunch after a quota stop (readiness finding 3, the largest structural change)
