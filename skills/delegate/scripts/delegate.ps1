@@ -14,7 +14,7 @@
       from their worktree, unless -KeepRuleFiles; they are restored before the read-only check.
     - Every prompt, stdout and stderr is logged to <repo>\.xagent\runs\<TaskId>\.
     - The worker is told not to commit or push; the lead reviews and merges.
-    - agy runs come with the model-roles agy tasks; see docs/designs/model-roles.md.
+    - agy read-only runs call agy.exe with the documented flags only, and run unsandboxed until phase 4.
     - Cursor workers, review lenses and council seats run in a Windows AppContainer by default.
       A run can reach its worktree (read-only runs can only read it), its run home, and that repo's
       git data. Everything else on disk is denied. Drive letters and the optional read list live in
@@ -204,6 +204,171 @@ function Invoke-DelegateCursorListModels([string]$Root) {
         if (Test-Path -LiteralPath $stderrFile) { Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue }
     }
 }
+
+function Get-DelegateAgyFloor {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $agents = $null
+    if ($Config.Contains('agents')) { $agents = $Config['agents'] }
+    if ($agents -isnot [System.Collections.IDictionary] -or -not $agents.Contains('agy')) { return 5 }
+    $agy = $agents['agy']
+    if ($agy -isnot [System.Collections.IDictionary] -or -not $agy.Contains($Name)) { return 5 }
+    $value = $agy[$Name]
+    if ($null -eq $value -or ($value -is [string] -and [string]::IsNullOrWhiteSpace($value))) { return 5 }
+    return [int]$value
+}
+
+function Get-DelegateAgyRetrySec {
+    $raw = [Environment]::GetEnvironmentVariable('XAGENT_AGY_RETRY_SEC')
+    if ([string]::IsNullOrWhiteSpace($raw)) { return [double]5 }
+    return [double]$raw
+}
+
+function Get-DelegateAgyLockWaitSec {
+    param(
+        [Parameter(Mandatory)][bool]$HasLater,
+        [Parameter(Mandatory)][int]$TimeoutSec
+    )
+    if (-not $HasLater) { return $TimeoutSec }
+    $raw = [Environment]::GetEnvironmentVariable('XAGENT_AGY_LOCK_WAIT_SEC')
+    if ([string]::IsNullOrWhiteSpace($raw)) { return 30 }
+    return [int]$raw
+}
+
+# Skip reason for an agy candidate after the shared pinned/disabled/blocked checks, or $null when it may run.
+# Models are read once per run. Quota uses agents.agy floors (default 5).
+function Get-DelegateAgyPrecheckSkip {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Profile,
+        [Parameter(Mandatory)][string]$Model
+    )
+    if (-not (Test-AgyAllowedForProfile -Config $Config -Profile $Profile)) {
+        return 'agy: read-only (P7)'
+    }
+    $loginFolder = Get-AgyLoginFolder
+    $tokenPath = Join-Path $loginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+    if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+        return 'agy: not signed in; run delegate.ps1 -AgyLogin'
+    }
+    if ($null -eq $script:agyListed) {
+        $script:agyListed = Get-AgyModels -LoginFolder $loginFolder
+    }
+    $listed = $script:agyListed
+    if ($listed -is [System.Collections.IDictionary] -and $listed.Contains('error')) {
+        return "agy: models unknown ($($listed['error']))"
+    }
+    $offered = $false
+    foreach ($id in @($listed)) {
+        if ([string]::Equals([string]$id, $Model, [StringComparison]::Ordinal)) { $offered = $true; break }
+    }
+    if (-not $offered) { return 'not offered' }
+    $usage = Get-AgyUsage -LoginFolder $loginFolder -RetryDelaySec (Get-DelegateAgyRetrySec)
+    $quota = Test-AgyQuotaFloor -Usage $usage `
+        -FiveHourFloor (Get-DelegateAgyFloor -Config $Config -Name 'fiveHourFloorPercent') `
+        -WeeklyFloor (Get-DelegateAgyFloor -Config $Config -Name 'weeklyFloorPercent')
+    if ($quota) { return [string]$quota }
+    return $null
+}
+
+# Opens xagent.agy. AbandonedMutexException means the previous owner died holding it; that still counts as acquired.
+function Wait-DelegateAgyMutex {
+    param([Parameter(Mandatory)][int]$WaitSec)
+    $m = [Threading.Mutex]::new($false, 'xagent.agy')
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $acquired = $false
+    $abandoned = $false
+    try {
+        $acquired = $m.WaitOne([Math]::Max(0, $WaitSec) * 1000)
+    } catch [System.Threading.AbandonedMutexException] {
+        $acquired = $true
+        $abandoned = $true
+    } catch {
+        try { $m.Dispose() } catch { }
+        throw
+    }
+    $sw.Stop()
+    $waited = [int]$sw.Elapsed.TotalSeconds
+    if (-not $acquired) {
+        $m.Dispose()
+        return @{ acquired = $false; abandoned = $false; waitedSec = $waited }
+    }
+    $script:agyMutex = $m
+    $script:agyMutexHeld = $true
+    return @{ acquired = $true; abandoned = $abandoned; waitedSec = $waited }
+}
+
+function Start-DelegateAgyProcess {
+    param(
+        [Parameter(Mandatory)][string]$Worktree,
+        [Parameter(Mandatory)][string]$AgyHome,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$StdoutPath,
+        [Parameter(Mandatory)][string]$StderrPath,
+        [Parameter(Mandatory)][int]$TimeoutSec,
+        [Parameter(Mandatory)][string]$PidPath,
+        [string]$Feature
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Get-AgyExePath
+    $psi.WorkingDirectory = $Worktree
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    foreach ($arg in @($Arguments)) { $null = $psi.ArgumentList.Add([string]$arg) }
+    foreach ($key in @($psi.Environment.Keys)) { [void]$psi.Environment.Remove($key) }
+    foreach ($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {
+        $psi.Environment[[string]$entry.Key] = [string]$entry.Value
+    }
+    $psi.Environment['USERPROFILE'] = $AgyHome
+    $psi.Environment['HOME'] = $AgyHome
+    $psi.Environment['APPDATA'] = Join-Path $AgyHome 'AppData\Roaming'
+    $psi.Environment['LOCALAPPDATA'] = Join-Path $AgyHome 'AppData\Local'
+
+    $proc = [Diagnostics.Process]::Start($psi)
+    $timedOut = $false
+    $exitCode = -1
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        try {
+            $me = Get-Process -Id $PID
+            $child = Get-Process -Id $proc.Id
+            [ordered]@{
+                pid            = $PID
+                startTime      = $me.StartTime.ToUniversalTime().ToString('o')
+                childPid       = $proc.Id
+                childStartTime = $child.StartTime.ToUniversalTime().ToString('o')
+                feature        = $(if ($Feature) { $Feature } else { $null })
+            } | ConvertTo-Json -Compress | Set-Content -LiteralPath $PidPath -Encoding utf8
+        } catch { }
+        $finished = $proc.WaitForExit($TimeoutSec * 1000)
+        if (-not $finished) {
+            $timedOut = $true
+            try { $proc.Kill($true) } catch {
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
+            }
+            $null = $proc.WaitForExit(10000)
+        }
+        try { $null = $proc.WaitForExit() } catch { }
+        $stdout = ''
+        $stderr = ''
+        try { $stdout = [string]$outTask.GetAwaiter().GetResult() } catch { }
+        try { $stderr = [string]$errTask.GetAwaiter().GetResult() } catch { }
+        if ($null -eq $stdout) { $stdout = '' }
+        if ($null -eq $stderr) { $stderr = '' }
+        [IO.File]::WriteAllText($StdoutPath, $stdout, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($StderrPath, $stderr, [Text.UTF8Encoding]::new($false))
+        if (-not $timedOut) { $exitCode = [int]$proc.ExitCode }
+    } finally {
+        $proc.Dispose()
+    }
+    return @{ timedOut = $timedOut; exitCode = $exitCode }
+}
+
 function Invoke-Git { param([Parameter(ValueFromRemainingArguments)] $a) $out = & git.exe @a 2>&1; if ($LASTEXITCODE -ne 0) { throw "git $($a -join ' '): $out" }; $out }
 function Remove-Worktree([string]$Path) {
     & git.exe -c core.longpaths=true -C $Repo worktree remove --force $Path 2>&1 | Out-Null
@@ -547,6 +712,7 @@ $runDir = Join-Path $Repo ".xagent\runs\$TaskId"
 # ---------- model profile ----------
 $skillDir = Split-Path $PSScriptRoot -Parent
 Import-Module -Name (Join-Path $PSScriptRoot 'Roles.psm1') -Force -ErrorAction Stop
+Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
 $cfg = Read-ModelsConfig
 $prof = $cfg.profiles.$Profile
 $readOnly = [bool]$prof.readOnly
@@ -622,7 +788,12 @@ if ($PSBoundParameters.ContainsKey('Role') -and ($PSBoundParameters.ContainsKey(
 if ($PSBoundParameters.ContainsKey('Model') -and $PSBoundParameters.ContainsKey('From')) {
     Fail '-From cannot be combined with -Model'
 }
-if ($Agent -eq 'agy') { Fail '-Agent agy: not available until the agy launch task' }
+if ($Agent -eq 'agy' -and $PSBoundParameters.ContainsKey('Model')) {
+    if (-not $NoSandbox) { Fail '-Agent agy -Model needs -NoSandbox (debug only); use a role' }
+    if (-not (Test-AgyAllowedForProfile -Config $cfg -Profile $Profile)) {
+        Fail '-Agent agy: read-only profiles only (P7)'
+    }
+}
 if (-not $TaskFile) { Fail '-TaskFile is required' }
 if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { Fail "-TaskFile not found: $TaskFile" }
 $TaskFile = (Resolve-Path -LiteralPath $TaskFile).Path
@@ -633,7 +804,12 @@ $roleName = $null
 $candidateIndex = $null
 $fallbacks = @()
 $cursorOffered = $null
+$agyMutex = $null
+$agyMutexHeld = $false
+$waitingForAgySec = 0
+$script:agyListed = $null
 
+try {
 if ($PSBoundParameters.ContainsKey('Model')) {
     if (-not $Agent) { Fail '-Agent is required with -Model (cursor)' }
 } else {
@@ -645,7 +821,9 @@ if ($PSBoundParameters.ContainsKey('Model')) {
     }
     $pinnedAgent = if ($PSBoundParameters.ContainsKey('Agent')) { $Agent } else { $null }
     $picked = $null
-    foreach ($cand in $candidates) {
+    $candList = @($candidates)
+    for ($ci = 0; $ci -lt $candList.Count; $ci++) {
+        $cand = $candList[$ci]
         $cAgent = [string]$cand.agent
         $cModel = [string]$cand.model
         $skipReason = $null
@@ -656,7 +834,23 @@ if ($PSBoundParameters.ContainsKey('Model')) {
         } elseif (Test-ModelBlocked -Config $cfg -Model $cModel) {
             $skipReason = 'blocked'
         } elseif ($cAgent -ceq 'agy') {
-            $skipReason = 'agy: not available yet'
+            $skipReason = Get-DelegateAgyPrecheckSkip -Config $cfg -Profile $Profile -Model $cModel
+            if (-not $skipReason) {
+                $hasLater = ($ci + 1) -lt $candList.Count
+                $waitSec = Get-DelegateAgyLockWaitSec -HasLater ([bool]$hasLater) -TimeoutSec $TimeoutSec
+                $lockResult = Wait-DelegateAgyMutex -WaitSec $waitSec
+                if ($lockResult.abandoned) { $sandboxNotes += 'agy lock was abandoned by a dead run' }
+                if ([int]$lockResult.waitedSec -gt 0) { $waitingForAgySec += [int]$lockResult.waitedSec }
+                if (-not $lockResult.acquired) {
+                    if ($hasLater) {
+                        $skipReason = 'agy: busy'
+                    } else {
+                        $busyExtra = $null
+                        if ($waitingForAgySec -gt 0) { $busyExtra = @{ waitingForAgySec = [int]$waitingForAgySec } }
+                        Fail 'agy: busy' $busyExtra
+                    }
+                }
+            }
         } elseif ($cAgent -ceq 'cursor') {
             if ($null -eq $cursorOffered) {
                 $listed = Invoke-DelegateCursorListModels -Root $cursorRoot
@@ -683,7 +877,9 @@ if ($PSBoundParameters.ContainsKey('Model')) {
         break
     }
     if (-not $picked) {
-        Fail "role ${roleName}: no usable candidate" @{ role = $roleName; candidate = $null; fallbacks = @($fallbacks) }
+        $noneExtra = @{ role = $roleName; candidate = $null; fallbacks = @($fallbacks) }
+        if ($waitingForAgySec -gt 0) { $noneExtra['waitingForAgySec'] = [int]$waitingForAgySec }
+        Fail "role ${roleName}: no usable candidate" $noneExtra
     }
     $Agent = [string]$picked.agent
     $Model = [string]$picked.model
@@ -697,6 +893,23 @@ if ($PSBoundParameters.ContainsKey('Model')) {
         if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
     }
 }
+if ($PSBoundParameters.ContainsKey('Model') -and $Agent -ceq 'agy') {
+    $lockResult = Wait-DelegateAgyMutex -WaitSec $TimeoutSec
+    if ($lockResult.abandoned) { $sandboxNotes += 'agy lock was abandoned by a dead run' }
+    if ([int]$lockResult.waitedSec -gt 0) { $waitingForAgySec += [int]$lockResult.waitedSec }
+    if (-not $lockResult.acquired) {
+        $busyExtra = $null
+        if ($waitingForAgySec -gt 0) { $busyExtra = @{ waitingForAgySec = [int]$waitingForAgySec } }
+        Fail 'agy: busy' $busyExtra
+    }
+}
+# Read-only worktree label: -Seat, otherwise the candidate that actually runs (cursor or agy).
+if (-not $Seat) { $suffix = if ($Agent) { $Agent } else { 'cursor' } }
+if ($readOnly) {
+    $wt = Join-Path $wtRoot "$TaskId-$suffix"
+    $branch = $null
+}
+if ($Agent -ceq 'agy') { $sandboxNotes += 'agy: unsandboxed until phase 4' }
 $targets = @()
 foreach ($t in @($TargetFile | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
     if (-not (Test-Path -LiteralPath $t.Trim() -PathType Leaf)) { Fail "-TargetFile not found: $t" }
@@ -872,26 +1085,10 @@ switch ($Agent) {
         }
     }
     'agy' {
-        # Reachable only from the model-roles agy tasks; see docs/designs/model-roles.md. -Agent agy is refused until then.
-        $exe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
-        if (-not (Test-Path $exe)) { Fail "Antigravity CLI not found at $exe" }
-        if ($readOnly) {
-            # Headless plan mode auto-denies shell tools, and flash models like to `ls`/`cat` the hand-off file,
-            # which aborts the run. So embed the file in the prompt itself. Not via stdin: with --mode plan agy
-            # wraps the prompt as "/plan <prompt>" and takes "-" literally.
-            $embedded = ($prompt +
-                "`n`nIMPORTANT: shell/terminal commands are disabled in this session and any attempt aborts the run. Do NOT run commands. " +
-                "You may use file viewing/search tools to read repository files if needed.`n`n" +
-                "The full contents of .xagent/$taskName follow (already loaded for you; no need to open the file):`n`n" + (Get-Content -Raw -LiteralPath (Join-Path $xDir $taskName)))
-            if ($embedded.Length -gt 28000) { Fail "Embedded review/council prompt too long for the Windows command line ($($embedded.Length) chars); shorten the target document" }
-            $cliArgs = @('-p', $embedded, '--output-format', 'json', '--model', $Model)
-        } else {
-            $cliArgs = @('-p', $prompt, '--output-format', 'json', '--model', $Model)
-        }
-        # a schema is also what lets plan mode finish with a reply instead of attempting a plan write
-        $schema = Join-Path $skillDir $(if ($isReview) { 'review.schema.json' } elseif ($readOnly) { 'council.schema.json' } else { 'result.schema.json' })
-        $cliArgs += @('--json-schema', $schema)
-        if ($readOnly) { $cliArgs += @('--mode', 'plan') } else { $cliArgs += '--dangerously-skip-permissions' }
+        # D4: only these flags. The schema is copied beside the task file and named relative to the worktree.
+        $schemaName = if ($isReview) { 'review.schema.json' } else { 'council.schema.json' }
+        Copy-Item -LiteralPath (Join-Path $skillDir $schemaName) -Destination (Join-Path $xDir $schemaName) -Force
+        $cliArgs = @('-p', $prompt, '--output-format', 'json', '--json-schema', ".xagent/$schemaName", '--model', $Model, '--mode', 'plan')
         if ($Resume) { $cliArgs += @('--conversation', $Resume) }
     }
 }
@@ -908,6 +1105,7 @@ $run = $null
 $slot = $null
 $h = $null
 $launchError = $null
+$agyTokenCopy = $null
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $timedOut = $false; $exitCode = -1
 try {
@@ -961,6 +1159,19 @@ try {
             $timedOut = $true
             $exitCode = -1
         }
+    } elseif ($Agent -ceq 'agy') {
+        $agyHome = Join-Path $wt '.xagent\agy-home'
+        $tokenSrc = Join-Path (Get-AgyLoginFolder) '.gemini\antigravity-cli\antigravity-oauth-token'
+        $agyTokenCopy = Join-Path $agyHome '.gemini\antigravity-cli\antigravity-oauth-token'
+        if (-not (Test-Path -LiteralPath $tokenSrc -PathType Leaf)) {
+            throw 'agy: not signed in; run delegate.ps1 -AgyLogin'
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $agyTokenCopy) | Out-Null
+        Copy-Item -LiteralPath $tokenSrc -Destination $agyTokenCopy -Force
+        $agyRun = Start-DelegateAgyProcess -Worktree $wt -AgyHome $agyHome -Arguments $cliArgs `
+            -StdoutPath $stdoutF -StderrPath $stderrF -TimeoutSec $TimeoutSec -PidPath $pidF -Feature $Feature
+        $timedOut = [bool]$agyRun.timedOut
+        $exitCode = [int]$agyRun.exitCode
     } else {
         $proc = Start-Process -FilePath $exe -ArgumentList (($cliArgs | ForEach-Object { Quote $_ }) -join ' ') `
             -WorkingDirectory $wt -RedirectStandardOutput $stdoutF -RedirectStandardError $stderrF -NoNewWindow -PassThru
@@ -980,6 +1191,9 @@ try {
     $launchError = $_.Exception.Message
 } finally {
     $sw.Stop()
+    if ($agyTokenCopy) {
+        Remove-Item -LiteralPath $agyTokenCopy -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $slot) {
         try {
             $sandboxNotes += @(Stop-SandboxRun -Run $run -Slot $slot -Handle $h)
@@ -1103,7 +1317,7 @@ if ($readOnly) {
     if ($tracked.Count -gt 0) { $violation = "read-only run modified tracked files: $($tracked -join '; ')" }
 }
 
-Out-Summary @{
+$summaryOut = @{
     ok          = (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
     violation   = $violation
     profile     = $Profile
@@ -1134,4 +1348,16 @@ Out-Summary @{
     sandbox      = $sandboxInfo
     skillDir     = $skillDir
     sandboxNotes = @($sandboxNotes)
+}
+if ($waitingForAgySec -gt 0) { $summaryOut['waitingForAgySec'] = [int]$waitingForAgySec }
+Out-Summary $summaryOut
+} finally {
+    if ($agyMutexHeld -and $null -ne $agyMutex) {
+        try { $agyMutex.ReleaseMutex() } catch { }
+        $agyMutexHeld = $false
+    }
+    if ($null -ne $agyMutex) {
+        try { $agyMutex.Dispose() } catch { }
+        $agyMutex = $null
+    }
 }
