@@ -13,3 +13,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T21:11:14Z [decision] checkin: on-problems
 - 2026-12-03T21:11:15Z [stage] plan -> build
 - 2026-12-03T21:16:08Z [fix-up] roles-module: 1 file, 1 line — parenthesize the two Test-RolesDictHasKey calls joined by -or
+- 2026-12-03T21:16:08Z [fix-up] agy-usage: 1 file, about 10 lines — read agy output asynchronously before waiting, kill tree on timeout, guard short usage lines
