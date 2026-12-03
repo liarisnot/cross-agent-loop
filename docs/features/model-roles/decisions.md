@@ -5,3 +5,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T05:06:31Z [stage] design -> design-review
 - 2026-12-03T20:32:19Z [decision] design review 1: Gemini candidate 1 from day one (first features' reviews are the trial); gpt block dropped; P7 showed agy shell blocked in container (CreateDesktop) so agy is read-only roles only, desktop investigation in a separate session; P8 resume across slots works; all FIX items applied
 - 2026-12-03T20:34:04Z [decision] review design-2: declined by the user
+- 2026-12-03T20:34:06Z [gate] design-locked: "we can lock the design now and move on"
