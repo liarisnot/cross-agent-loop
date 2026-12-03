@@ -39,13 +39,19 @@ This feature does both. Each job a model does becomes a named **role** that maps
 *   **Claude models through either CLI.** `agy` also offers Claude Opus and Sonnet; they stay blocked like `claude-*` on Cursor. Claude is the lead.
 *   **Benchmarking every model for every role.** G5 is a small trial to place Gemini. A full head-to-head stays the dormant `bench.py` mode.
 *   **Changing what each lens or role does.** Personas, standards and the review stages stay as they are; only which model runs them becomes config.
-*   **Quota dashboards.** We do not read or display Antigravity's remaining quota (T3 Code was told to remove exactly that).
+*   **Quota dashboards.** We do not show or track Antigravity's remaining quota (T3 Code was told to remove exactly that, after scraping internal endpoints). `delegate.ps1` calls the documented `agy usage` subcommand only to decide whether a run may start and why one failed (D5).
 
 ## Open Questions
 
-*   **Q1. How is `agy` contained?** **Decided by the author (2026-12-02): option B, `agy` runs in our AppContainer.** P3 showed `agy`'s own `--sandbox` is not a filesystem boundary; P5 showed the host login (Windows credential store) cannot be read from a container; P6 showed a separate login made inside the container is saved to a file and reused by later runs. Still open: token refresh after one hour inside the container (P6b).
-*   **Q3. How does a quota error look?** Not probed: the quota was nowhere near its limit, and exhausting it on purpose would cost a week of Gemini. `agy usage` (P4) gives a supported way to tell a quota stop from other failures after the fact.
-*   **Q4. Role names.** Proposed: `worker`, `worker-hard`, `preflight` (comprehension), `readiness`, `judge` (a list: lenses rotate across its candidates as Grok and GLM do now), `council` (a list of seats), `drift`. To settle in the Technical Plan.
+*   **Q3. How does a quota error look?** Not probed: the quota was nowhere near its limit, and exhausting it on purpose would cost a week of Gemini. D5 uses `agy usage` (P4) instead of matching an error text.
+*   **Q5. Does the login survive a token refresh inside the container?** The access token lasts one hour (P6b). A run after that must refresh it with the refresh token in the run's copy of the login file. First live check of the build (Verification, V2).
+*   **Q6. Does `agy` key a conversation to the workspace path?** Cursor does (`Move-SandboxChat` exists for that). If `agy` does too, `-Resume` on a different slot letter loses the conversation. Checked in V3; if it fails, resume is pinned to the slot of the first run or dropped for `agy` (a fresh session per round, as after a Cursor timeout).
+
+### Decided
+
+*   **D-A. `agy` runs in our AppContainer (author, 2026-12-02, option B).** Not unsandboxed, and not only in read-only roles. Basis: P3, P5, P6.
+*   **D-B. Each task gets its own `agy` home, holding a copy of `agy`'s own login file (author, 2026-12-02).** The author does not want context to pass between tasks, even inside this repo. A shared home would leak every earlier run's transcript (`conversations\`, `brain\`, `conversation_summaries.db`), with or without parallel runs. The login is made once, inside a container, with `agy`'s own login command (P6), and stored in a login folder outside every worktree. Each run's home gets a copy of only the file `antigravity-oauth-token`. **Terms reading:** section 6 forbids using Antigravity credentials "directly within third-party software, or in tools or services outside the official runtime". Here the file is only ever read by the unmodified `agy`; our script only moves it between `agy` homes, as `Copy-SandboxLoginFile` already does for Cursor's `auth.json`. The author accepted this reading. If Google ever says otherwise, the fallback is one sign-in per task (D-B is then a config switch, not a redesign).
+*   **D-C. At most one `agy` run at a time (author, 2026-12-02).** Across the whole machine, not per feature. It keeps quota use predictable and removes the remaining shared-state risks (the master login file being written back by two runs at once).
 
 ## Probes (2026-12-02, host, `agy` 1.5.5, `gemini-4-neon-medium`)
 
@@ -61,3 +67,165 @@ Run outside `delegate.ps1`, in a throwaway git repo in the session's scratch fol
 | P5 | Option B test: `sandbox.json` read list temporarily given `%LOCALAPPDATA%\agy\bin` (on `PATH`) and `~\.gemini`; `delegate.ps1 -SandboxRun -Command "agy -p ... --mode plan"` | `agy` starts in the AppContainer, then fails: `authentication failed or timed out` after printing a Google login URL and waiting 60 s for a pasted code. Cause, from `~\.gemini\antigravity-cli\cli.log` on the host: `ChainedAuth: authenticated via keyring`. `agy` keeps its login in the Windows credential store, which an AppContainer cannot read; `~\.gemini\oauth_creds.json` is a September file from the old Gemini CLI and is not used. Read access to `~\.gemini` therefore cannot give a sandboxed `agy` a login. The only supported login command is `agy acp --login` (interactive). `sandbox.json` was restored afterwards. |
 | P6 | Option B, second try: a separate login inside the container. A throwaway worktree; a helper script set `USERPROFILE`, `HOME`, `APPDATA` and `LOCALAPPDATA` to a folder inside it, started `agy acp --login` through `-SandboxRun -Worktree`, wrote the login URL to a file and fed the code the user saved to `code.txt` into its stdin. Only `%LOCALAPPDATA%\agy\bin` was on the read list | `Logged in as <the user's account>`. The log shows `Failed keyring SaveToken, falling back to file ... Access is denied`: `agy` saved its login to `.gemini\antigravity-cli\antigravity-oauth-token` under that home. This is `agy`'s own documented login and its own file fallback; nothing was copied from the host login. |
 | P6b | A second `-SandboxRun -Worktree` on the same worktree (a new process, possibly the other slot) with the same home variables, running `agy -p ... --mode plan` | `status: SUCCESS` in 21 s: the saved login is reused. Not yet tested: a run after the first access token expires (one hour), which needs the refresh token in that file to work inside the container. The worktree, and with it the login file, was deleted after the probe, and `sandbox.json` restored. |
+
+## Critical User Journeys (CUJs)
+
+### CUJ 1: Swap a model Cursor dropped
+
+*   **Given**: Cursor removed `glm-5.2-high`; `feature.ps1 doctor` reports `role judge-b: candidate 1 cursor/glm-5.2-high not offered by agent --list-models`.
+*   **When**: The user (or the lead, asked in plain words) edits `skills/delegate/models.json` and replaces that candidate with another model.
+*   **Then**: `doctor` reports every role ready. No other file changes. The next review lens or council seat that used GLM runs on the new model, and `runs.jsonl` records the role and the model.
+
+### CUJ 2: First Gemini run on a new machine
+
+*   **Given**: `models.json` has a role whose first candidate is `agy`, and no `agy` login exists for the sandbox.
+*   **When**: The lead starts a run in that role.
+*   **Then**: `delegate.ps1` fails with `sandbox: agy not signed in` and the one-line fix. The lead runs `delegate.ps1 -AgyLogin`, shows the user the Google URL it prints, the user saves the code to the file it names, and the login is stored. The lead retries the run, which succeeds in the sandbox.
+
+### CUJ 3: Gemini quota runs out during a design review
+
+*   **Given**: A design review is running lenses; role `judge-c` lists `agy/gemini-4-neon-medium`, then `cursor/glm-5.2-high`; the Gemini 5-hour window is used up.
+*   **When**: The lead starts a lens in `judge-c`.
+*   **Then**: `delegate.ps1` reads `agy usage`, sees the window at or below the floor, skips that candidate without starting `agy`, runs the lens on `cursor/glm-5.2-high`, and reports `fallbacks: [{agent: agy, model: ..., reason: "quota: five-hour 1%"}]`. The lead logs one decision line. Nothing spends AI credits.
+
+### CUJ 4: A Gemini worker cannot see another task's history
+
+*   **Given**: Task `t1` ran on Gemini and is in review (its worktree, with its `agy` home, still exists).
+*   **When**: Task `t2` starts on Gemini.
+*   **Then**: `t2`'s `agy` home is a fresh folder inside `t2`'s worktree holding only the login file; `t1`'s home is not granted to `t2`'s container. `t2` cannot list or read `t1`'s conversations.
+
+## Technical Plan
+
+### Overview
+
+```text
+ lead (Claude Code)
+   |  feature.ps1 / stage text name ROLES only (judge-a, worker, council ...)
+   v
+ delegate.ps1 -Role <role>  ------------------->  models.json
+   |  resolve role -> candidates [{agent, model}, ...]       roles, lenses, council, agents
+   |  for each candidate: pre-check (agy: usage floor, one-run lock)
+   |                      launch; on usage/quota failure -> next candidate
+   v
+ Sandbox.psm1  New-SandboxRun -Agent cursor|agy
+   |  cursor: runtime copy + JS patches + Cursor login copies (as today)
+   |  agy:    read grant on the agy install folder, NO patches,
+   |          run home <worktree>\.xagent\sandbox\home gets a copy of
+   |          antigravity-oauth-token from the agy login folder
+   v
+ AppContainer (slot X or Y)
+```
+
+### D1. Roles in `models.json`
+
+`models.json` gets a new shape (version 2). The old keys (`profiles.*.model`, `profiles.council.seats`, `seats.*`, `agy.enabled`) are removed, and `delegate.ps1` refuses a file without `"version": 2` with a message that names the new shape.
+
+```json
+{
+  "version": 2,
+  "agents": {
+    "cursor": { "enabled": true },
+    "agy":    { "enabled": true, "maxLive": 1, "quotaFloorPercent": 5 }
+  },
+  "roles": {
+    "worker":      [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "worker-hard": [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "preflight":   [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "readiness":   [ { "agent": "cursor", "model": "deepseek-v41-flash-1017-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-a":     [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-b":     [ { "agent": "cursor", "model": "glm-5.2-high" },
+                     { "agent": "cursor", "model": "grok-4.7-medium" } ],
+    "judge-c":     [ { "agent": "agy",    "model": "gemini-4-neon-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-a":   [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "council-b":   [ { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-c":   [ { "agent": "agy",    "model": "gemini-4-neon-high" } ],
+    "drift":       [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ]
+  },
+  "profiles": { "worker": "worker", "code-hard": "worker-hard" },
+  "lenses": {
+    "comprehension": "preflight", "implementation_readiness": "readiness",
+    "zoom_out": "judge-a", "structural": "judge-a", "codebase_details": "judge-c",
+    "inventive_catalyst": "judge-b", "design_critic": "judge-c", "style": "judge-b",
+    "drift_report": "drift"
+  },
+  "council": [ "council-a", "council-b", "council-c" ],
+  "blockedModelPatterns": [ "claude", "^auto$", "gpt" ]
+}
+```
+
+*   **Role names are jobs, not vendors.** A role is an ordered list of candidates. Candidate 1 is used; later ones only on the failures D5 lists.
+*   **`lenses`** replaces `Get-ReviewRunModel`'s hard-coded switch. Gemini starts on `design_critic` and `codebase_details` (G5); moving a lens is one edit.
+*   **`council`** lists the seats a council runs, in order. Three seats instead of two: the Claude lead plus three other families. A seat whose candidates all fail is reported, and the council goes on with the seats that ran (at least two; otherwise it is a failed council).
+*   **`blockedModelPatterns`** now applies to both agents. `agy models` lists Claude and GPT models (P4's "Claude and GPT models" quota line); both are blocked.
+*   **`agents.<name>.enabled: false`** skips every candidate of that agent, so turning Gemini off is one edit, and every role still runs on its other candidates.
+
+### D2. `delegate.ps1 -Role`
+
+*   New parameter `-Role <name>`: resolves the role's candidates and runs the first usable one. `-Profile` stays and still means the kind of run (`code`, `code-hard`, `review`, `council`: write access, mode, schema). `-Agent` and `-Model` stay for manual runs and override the role; when `-Role` is given, `-Agent` and `-Model` are refused.
+*   Default role when `-Role` is omitted: `code` -> `worker`, `code-hard` -> `worker-hard`, `review` -> `lenses[<persona>]`, `council` -> the role named by `-Seat` (now a role name, for example `-Seat council-c`).
+*   `-From <n>` starts at candidate `n` (1-based). The stage files use it for the "lens ended without a report" ladder: rerun once with `-From 2` instead of naming a model.
+*   The summary JSON gains `role`, `candidate` (1-based index used) and `fallbacks` (a list of `{agent, model, reason}` for skipped or failed candidates). `agent` and `model` report the candidate that ran. `runs.jsonl` gets `role` too.
+*   `-Status <taskId>` is **not** part of this feature (it is the plugin-packaging follow-up).
+
+### D3. `agy` in the sandbox
+
+*   **Launch.** `New-SandboxRun` gets `-Agent cursor|agy`. For `agy`:
+    *   No runtime copy and no patch of any kind (G4). The container gets read and execute on the `agy` install folder (`%LOCALAPPDATA%\agy\bin`, overridable with `XAGENT_AGY_ROOT` for tests) and runs `agy.exe` from there. That folder is added to `PATH` inside the container.
+    *   The run home is the existing `<worktree>\.xagent\sandbox\home` (`USERPROFILE`, `APPDATA` and `LOCALAPPDATA` already point there). So the `agy` home is per worktree: per task for workers (it survives review rounds, so `-Resume` can find the conversation), and per run for read-only lenses and council seats (each gets its own detached worktree). Removing the worktree removes the history (D-B).
+    *   Before launch: copy `antigravity-oauth-token` from the login folder to `<run home>\.gemini\antigravity-cli\antigravity-oauth-token`. Nothing else from the login folder is copied.
+    *   After the run, in `Stop-SandboxRun`: if the run's copy is newer than the login folder's, copy it back under the agy lock (so a refreshed or rotated token is kept), then delete the run's copy (as `auth.json` is deleted today). A failed copy-back is a `sandboxNotes` entry, never a run failure.
+*   **Login folder.** `%LOCALAPPDATA%\xagent\agy-login\` (overridable with `XAGENT_AGY_LOGIN` for tests). It is added to the sandbox's protected folders, so no read-list entry can expose it, and it is granted to a container only during `-AgyLogin`.
+*   **`delegate.ps1 -AgyLogin`.** Runs `agy acp --login` in a slot container with `USERPROFILE` (and the other home variables) set to the login folder. It writes the login URL to stdout as one JSON line `{"status":"waiting","url":"...","codeFile":"<path>"}`, waits up to 10 minutes for the code file, passes the code to `agy`, deletes the code file, and prints `{"status":"signed-in"}` or `{"status":"failed","error":...}`. It never prints or logs the token. The flow is the one P6 proved.
+*   **`delegate.ps1 -AgyLogout`.** Deletes the login folder (asks nothing; the lead runs it only when the user asks).
+*   **Prompts.** Read-only runs pass the task file by path, with `--mode plan` and `--json-schema` (P2); the 28,000-character embedding is removed. Workers run with `--dangerously-skip-permissions`; `agy`'s own `--sandbox` is not used (P3: it adds nothing the container does not already do, and it would block a worker's network, which Cursor workers have). `-Resume` maps to `--conversation <id>`.
+*   **One `agy` run at a time (D-C).** A named mutex `xagent.agy` held for the life of each `agy` run (including `-AgyLogin`). A second `agy` candidate that cannot take the mutex within 30 seconds is skipped with reason `busy: another agy run is live` and the role moves to its next candidate. Workers whose role has no other candidate wait for the mutex up to their `-TimeoutSec`.
+
+### D4. The terms guard
+
+Written into `delegate.ps1` and the delegate SKILL.md, and checked by tests:
+
+*   `agy` is only ever started as `agy.exe` from its install folder, with flags from this list: `-p`, `--output-format json`, `--json-schema`, `--model`, `--mode plan`, `--dangerously-skip-permissions`, `--conversation`, `acp --login`, `models`, `usage`. A test asserts the built command line uses no other flag.
+*   No file of `agy`'s install folder is ever written by the harness.
+*   The login file is only copied between `agy` homes (D-B); it is never read, parsed or sent anywhere by the harness. A test asserts the harness opens it only through a file copy.
+*   No call to any Google endpoint other than through `agy` itself.
+
+### D5. Quota and usage-limit fallback
+
+*   **Before an `agy` candidate runs:** run `agy usage` on the host (the host login, P4) and parse the two `Gemini Models` lines. If either `Remaining` percentage is at or below `agents.agy.quotaFloorPercent` (default 5), skip the candidate with reason `quota: <window> <n>%`. If `agy usage` itself fails, skip with reason `quota: unknown (<error>)`. This is also the overage guard: a run never starts close to the end of the included quota.
+*   **After an `agy` run fails** (`status` not `SUCCESS`, or a non-zero exit with no result): run `agy usage` again. If a window is now at or below the floor, the failure is a quota stop for that candidate: record it in `fallbacks` and run the next candidate. Otherwise it is an ordinary failed run (the existing retry rules apply).
+*   **Cursor:** the existing usage-limit detection becomes a candidate fallback too, not an immediate stop. Only when every candidate of the role has been skipped or failed on usage is it the old "usage limit" problem stop.
+*   **Worker fallbacks stay inside the same tier:** `worker` falls back only to candidates listed for `worker`. Moving a task to `code-hard` is still the lead's escalation, as today.
+*   The user's AI-credit setting is outside our control. The SKILL.md and README tell the user to keep AI credits from being spent automatically, and the floor keeps runs away from the edge.
+
+### D6. `doctor` and `feature.ps1`
+
+*   `feature.ps1 doctor` (and `delegate.ps1 -SandboxCheck`) checks, for each role and candidate: the agent is enabled and installed; the model is offered (`agent --list-models` for Cursor, `agy models` for `agy`, each read once and cached for the call); the model does not match `blockedModelPatterns`; for `agy`, a login exists in the login folder. Output: one line per problem, naming the role (`role judge-c: candidate 1 agy/gemini-4-neon-medium: not signed in; run delegate.ps1 -AgyLogin`). A role with at least one usable candidate is `warn`; a role with none is `fail`.
+*   `Get-ReviewRunModel` is replaced by a lookup in `lenses`; `status.reviewRuns` reports `role` (and keeps `model` as "candidate 1, for display").
+*   `schedule` returns each task's `role` (`worker` or `worker-hard`) instead of a model.
+*   The plan schema is unchanged (`profile` stays `code` or `code-hard`).
+
+### D7. Skill text
+
+Every model id leaves the stage files and the delegate SKILL.md's instructions. Commands pass `-Role` (or rely on the default role), and the fallback ladders say "rerun once with `-From 2`". The delegate SKILL.md model table is replaced by a short explanation of roles and a pointer to `models.json`. The rule "Never use the Antigravity agent (`agy`) with `delegate.ps1`" is removed from the feature SKILL.md and replaced with D4's summary.
+
+### D8. Gemini trial (G5)
+
+After the build, as part of sign-off's live check:
+
+*   Review lenses `design_critic` and `codebase_details` and council seat `council-c` run on Gemini for the rest of this feature's own review and every feature after it, until the author moves them.
+*   Two worker tasks from this feature's own build run on `agy/gemini-4-neon-medium` (set per task with `-Role` pointed at a temporary role `worker-gemini`), beside Composer on comparable tasks. Recorded in `docs/test-plan.md`: time, tokens, review rounds, findings the lead had to fix. The author then decides whether any role gets Gemini as candidate 1.
+
+### Verification
+
+*   **Pester, offline:** a fake `agy` in `skills/delegate/tests/fixtures/fake-agy` (like `fake-cursor`) that answers `-p`, `usage`, `models` and `acp --login` from scripted files. Tests: role resolution and defaults; `-From`; `-Role` with `-Model` refused; version-1 `models.json` refused; fallback on quota floor, on `agy usage` failure, on a failed run with the quota now low, on a Cursor usage-limit text; `agents.agy.enabled: false` skips; blocked patterns on both agents; the D4 flag list; the login-file copy in and out, never parsed; the mutex skip; `doctor` lines; `feature.ps1` lens lookup and `schedule` role.
+*   **Live, on the host (the lead):**
+    *   **V1** `-AgyLogin` from scratch, then a read-only lens on `judge-c` in the sandbox.
+    *   **V2** (Q5) the same run more than one hour after the login: the token refreshes, and the login folder's file is updated by the copy-back.
+    *   **V3** (Q6) a Gemini worker task with one `-Resume` round, landing on the other slot letter.
+    *   **V4** (CUJ 4) two Gemini tasks one after the other: the second's container cannot list the first's `agy` home.
+    *   **V5** (D-C) two `judge-c` lenses started together: one runs on Gemini, the other falls back to GLM with reason `busy`.
+    *   **V6** `doctor` with a model renamed in `models.json` to one that does not exist.
