@@ -17,3 +17,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T21:31:57Z [decision] models-v2: preflight (readiness 2 blockers, 7 majors) resolved in the task file: first cursor candidate until agy launch, -Agent agy refused, doctor rows/counts 20 and 21, XAGENT_CURSOR_ROOT for doctor, New-ModelsFixture contract
 - 2026-12-03T21:36:15Z [decision] host run: phase 1, approved: yes run the tests on host and continue
 - 2026-12-03T22:15:57Z [decision] role-loop: readiness preflight (1 blocker, 5 majors) resolved in the task file: -Model needs -Agent, refusal texts/placement, Fail extra fields, notes hoisted, launcher as run path, own Describe with fixture roles
+- 2026-12-03T22:28:54Z [decision] host runs: standing approval for this build, approved: yes you can have my standing approve for this build to run tasks and tests on the host
