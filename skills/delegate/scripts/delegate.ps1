@@ -14,8 +14,7 @@
       from their worktree, unless -KeepRuleFiles; they are restored before the read-only check.
     - Every prompt, stdout and stderr is logged to <repo>\.xagent\runs\<TaskId>\.
     - The worker is told not to commit or push; the lead reviews and merges.
-    - Antigravity (agy) is disabled unless models.json sets agy.enabled (T0: its FAQ forbids
-      wrapping agy in third-party agents on consumer plans). When enabled, agy runs only with -NoSandbox.
+    - agy runs come with the model-roles agy tasks; see docs/designs/model-roles.md.
     - Cursor workers, review lenses and council seats run in a Windows AppContainer by default.
       A run can reach its worktree (read-only runs can only read it), its run home, and that repo's
       git data. Everything else on disk is denied. Drive letters and the optional read list live in
@@ -38,7 +37,7 @@
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile D:\proj\.xagent\tasks\add-mul.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile review1.md -Resume <session_id>
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile review -Persona zoom_out -Model grok-4.7-medium -Repo D:\proj -TaskId r1-zo -TaskFile t.md
-  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat glm -Repo D:\proj -TaskId c1 -TaskFile q.md
+  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat a -Repo D:\proj -TaskId c1 -TaskFile q.md
   pwsh -NoProfile -File delegate.ps1 -Cleanup -Repo D:\proj -TaskId add-mul
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile t.md -NoSandbox
   pwsh -NoProfile -File delegate.ps1 -SandboxCheck
@@ -89,7 +88,7 @@ param(
     [switch]$KeepRuleFiles,                            # read-only runs: keep AGENTS.md, .cursor/ etc. (they are the target)
 
     [Parameter(ParameterSetName = 'Run')]
-    [ValidatePattern('^[a-z0-9]+$')] [string]$Seat,    # names the read-only worktree and logs (council: grok|glm)
+    [ValidatePattern('^[a-z0-9]+$')] [string]$Seat,    # names the read-only worktree and logs (council: a|b|c)
 
     [Parameter(ParameterSetName = 'Run')]
     [Parameter(ParameterSetName = 'SandboxRun')]
@@ -340,7 +339,12 @@ $Repo = (Resolve-Path -LiteralPath $Repo).Path.TrimEnd('\')
 $top = @(& git -C $Repo rev-parse --show-toplevel 2>$null)
 if ($LASTEXITCODE -ne 0 -or $top.Count -eq 0) { Fail "-Repo is not a git repo: $Repo" }
 $top = "$($top[0])" -replace '/', '\'
-if ($top.TrimEnd('\') -ne $Repo) { Fail "Repo must be the top level of a git repo (got $top)" }
+# git and Resolve-Path can spell the same directory differently (subst or mount).
+# --show-prefix is empty only at the worktree root, so a subdirectory still fails.
+$prefixOut = @(& git -C $Repo rev-parse --show-prefix 2>$null)
+if ($LASTEXITCODE -ne 0) { Fail "-Repo is not a git repo: $Repo" }
+$prefixText = (($prefixOut | ForEach-Object { "$_" }) -join '').Trim()
+if ($prefixText) { Fail "Repo must be the top level of a git repo (got $top)" }
 
 $repoName = Split-Path $Repo -Leaf
 $wtRoot = Join-Path (Split-Path $Repo -Parent) "$repoName.xagent"
@@ -487,7 +491,8 @@ $runDir = Join-Path $Repo ".xagent\runs\$TaskId"
 
 # ---------- model profile ----------
 $skillDir = Split-Path $PSScriptRoot -Parent
-$cfg = Get-Content -Raw -LiteralPath (Join-Path $skillDir 'models.json') | ConvertFrom-Json
+Import-Module -Name (Join-Path $PSScriptRoot 'Roles.psm1') -Force -ErrorAction Stop
+$cfg = Read-ModelsConfig
 $prof = $cfg.profiles.$Profile
 $readOnly = [bool]$prof.readOnly
 $isReview = ($Profile -eq 'review')
@@ -557,23 +562,29 @@ if ($Cleanup) {
 }
 
 if (-not $Agent) { Fail '-Agent is required (cursor)' }
-if ($Agent -eq 'agy' -and -not ($cfg.PSObject.Properties['agy'] -and $cfg.agy.enabled)) {
-    Fail "-Agent agy is disabled: $($cfg.agy.reason). Use -Agent cursor."
-}
-if ($Agent -eq 'agy' -and -not $NoSandbox) { Fail '-Agent agy runs only with -NoSandbox' }
+if ($Agent -eq 'agy') { Fail '-Agent agy: not available until the agy launch task' }
 if (-not $TaskFile) { Fail '-TaskFile is required' }
 if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { Fail "-TaskFile not found: $TaskFile" }
 $TaskFile = (Resolve-Path -LiteralPath $TaskFile).Path
 
 if (-not $Model) {
-    if ($Profile -eq 'council') {
-        if (-not $Seat) { Fail "-Profile council needs -Seat (one of: $(($prof.seats.PSObject.Properties.Name) -join ', ')) or -Model" }
-        if (-not $prof.seats.PSObject.Properties[$Seat]) { Fail "No council seat '$Seat' in models.json (seats: $(($prof.seats.PSObject.Properties.Name) -join ', '))" }
-        $Model = $prof.seats.$Seat
-    } elseif ($prof.PSObject.Properties['model']) { $Model = $prof.model }
+    try {
+        $roleName = Get-DefaultRole -Config $cfg -Profile $Profile -Persona $Persona -Seat $Seat
+        $candidates = Resolve-RoleCandidates -Config $cfg -Role $roleName
+    } catch {
+        Fail $_.Exception.Message
+    }
+    $picked = $null
+    foreach ($cand in $candidates) {
+        if ([string]$cand.agent -ceq 'cursor') { $picked = [string]$cand.model; break }
+    }
+    if (-not $picked) { Fail "role ${roleName}: no cursor candidate (agy launch comes later)" }
+    $Model = $picked
 }
-if (-not $Model) { Fail "No model configured for profile '$Profile' in models.json; pass -Model" }
-foreach ($pat in $cfg.blockedModelPatterns) {
+$blockedPatterns = @()
+if ($cfg.Contains('blockedModelPatterns')) { $blockedPatterns = @($cfg['blockedModelPatterns']) }
+foreach ($pat in $blockedPatterns) {
+    if ($pat -isnot [string] -or [string]::IsNullOrEmpty($pat)) { continue }
     if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
 }
 $targets = @()
@@ -646,8 +657,14 @@ if (-not (Test-Path $wt)) {
     }
     $created = $true
 }
-$wtTop = (Invoke-Git -C $wt rev-parse --show-toplevel | Select-Object -First 1) -replace '/', '\'
-if ($wtTop.TrimEnd('\') -ne $wt -or $wt -eq $Repo) { Fail "Safety check failed: worktree toplevel is $wtTop, expected $wt" }
+$wtTop = ("$((Invoke-Git -C $wt rev-parse --show-toplevel | Select-Object -First 1))").Trim() -replace '/', '\'
+$repoTop = ("$((Invoke-Git -C $Repo rev-parse --show-toplevel | Select-Object -First 1))").Trim() -replace '/', '\'
+$wtPrefix = ("$((Invoke-Git -C $wt rev-parse --show-prefix | Select-Object -First 1))").Trim()
+# Same directory can be spelled two ways (the mount and the path git stores). Reject a
+# subdirectory, and reject a worktree that is the repo itself.
+if ($wtPrefix -or ($wtTop.TrimEnd('\') -eq $repoTop.TrimEnd('\'))) {
+    Fail "Safety check failed: worktree toplevel is $wtTop, expected $wt"
+}
 
 if ($null -ne $envGate) {
     $hasReadyProject = $false
@@ -746,7 +763,7 @@ switch ($Agent) {
         }
     }
     'agy' {
-        # Reachable only with agy.enabled in models.json (e.g. a future API-key setup).
+        # Reachable only from the model-roles agy tasks; see docs/designs/model-roles.md. -Agent agy is refused until then.
         $exe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
         if (-not (Test-Path $exe)) { Fail "Antigravity CLI not found at $exe" }
         if ($readOnly) {

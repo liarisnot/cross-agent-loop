@@ -1317,6 +1317,13 @@ Describe 'feature.ps1 plan' {
 }
 
 Describe 'feature.ps1 schedule' {
+    BeforeAll {
+        $script:ScheduleModels = New-ModelsFixture -Path (Join-Path $TestDrive 'schedule-models.json')
+    }
+    AfterAll {
+        Remove-Item Env:XAGENT_MODELS_PATH -ErrorAction SilentlyContinue
+    }
+
     It 'returns empty tasks when feature has no plan' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'npl' -Stage 'plan'
@@ -1440,10 +1447,12 @@ Describe 'feature.ps1 schedule' {
         $r = Invoke-Feature @('schedule', '-Repo', $repo, '-Name', 'mod') -WorkingDirectory $repo
         $t1 = $r.Json.tasks | Where-Object { $_.id -eq 't1' } | Select-Object -First 1
         $t1.delegateTaskId | Should -Be 'mod-t1'
+        $t1.role | Should -Be 'worker'
         $t1.model | Should -Be 'composer-2.5'
         Set-TaskState -Repo $repo -Name 'mod' -States @{ t1 = 'merged' }
         $r2 = Invoke-Feature @('schedule', '-Repo', $repo, '-Name', 'mod') -WorkingDirectory $repo
         $t2 = $r2.Json.tasks | Where-Object { $_.id -eq 't2' } | Select-Object -First 1
+        $t2.role | Should -Be 'worker-hard'
         $t2.model | Should -Be 'grok-4.7-high'
     }
 
@@ -2690,6 +2699,13 @@ Describe 'feature.ps1 merge' {
 }
 
 Describe 'feature.ps1 status' {
+    BeforeAll {
+        $script:StatusModels = New-ModelsFixture -Path (Join-Path $TestDrive 'status-models.json')
+    }
+    AfterAll {
+        Remove-Item Env:XAGENT_MODELS_PATH -ErrorAction SilentlyContinue
+    }
+
     It 'reports no features when the repo has none' {
         $repo = New-TestRepo
         $j = Invoke-StatusOk $repo
@@ -2767,7 +2783,6 @@ Describe 'feature.ps1 status' {
     It 'tracks review done state, reaudit rows, and review number after synthesis' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'rprog' -Stage 'design-review'
-        $models = Get-Content -Raw (Join-Path $PSScriptRoot '../../delegate/models.json') | ConvertFrom-Json
         $prefix = 'rprog'
         $id1 = "$prefix-d1-zo-p5"
         $id2 = "$prefix-d1-ic-p5"
@@ -2791,7 +2806,6 @@ Describe 'feature.ps1 status' {
         $j3 = Invoke-StatusOk $repo -Extra @('-Name', 'rprog')
         ($j3.reviewRuns | Select-Object -First 1).id | Should -Match '-d2-'
         @($j2.reviewRuns).Count | Should -BeGreaterThan 10
-        $models | Out-Null
     }
 
 
@@ -2995,12 +3009,17 @@ Describe 'feature.ps1 status' {
     It 'reports signoff review run, gate, and next actions' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'sig' -Stage 'signoff'
-        $models = Get-Content -Raw (Join-Path $PSScriptRoot '../../delegate/models.json') | ConvertFrom-Json
+        $roleName = Get-DefaultRole -Config $script:StatusModels -Profile 'review' -Persona 'drift_report'
+        $expectedModel = $null
+        foreach ($cand in (Resolve-RoleCandidates -Config $script:StatusModels -Role $roleName)) {
+            if ([string]$cand.agent -ceq 'cursor') { $expectedModel = [string]$cand.model; break }
+        }
         $j = Invoke-StatusOk $repo -Extra @('-Name', 'sig')
         @($j.reviewRuns).Count | Should -Be 1
         $j.reviewRuns[0].id | Should -Be 'sig-s1-dr'
         $j.reviewRuns[0].persona | Should -Be 'drift_report'
-        $j.reviewRuns[0].model | Should -Be ([string]$models.seats.judgement[0])
+        $j.reviewRuns[0].role | Should -Be $roleName
+        $j.reviewRuns[0].model | Should -Be $expectedModel
         $j.reviewRuns[0].standard | Should -BeNullOrEmpty
         $j.reviewRuns[0].done | Should -BeFalse
         $j.waitingOn.gate | Should -Be 'signed-off'
@@ -3532,6 +3551,10 @@ Describe 'feature.ps1 finish' {
 Describe 'feature.ps1 doctor' {
     BeforeAll {
         . (Get-FeatureFunctionScript -Name @('Get-DoctorSandboxDetail'))
+        $script:DoctorModels = New-ModelsFixture -Path (Join-Path $TestDrive 'doctor-models.json')
+    }
+    AfterAll {
+        Remove-Item Env:XAGENT_MODELS_PATH -ErrorAction SilentlyContinue
     }
 
     It 'builds the sandbox detail' {
@@ -3612,9 +3635,20 @@ Describe 'feature.ps1 doctor' {
         }
         $r.ExitCode | Should -Be 0
         $r.Json.ok | Should -BeTrue
-        @($r.Json.checks).Count | Should -Be 10
+        @($r.Json.checks).Count | Should -Be 20
         $names = @($r.Json.checks | ForEach-Object { $_.name })
-        $names | Should -Be @('powershell', 'git', 'delegate', 'cursor-cli', 'cursor-login', 'models', 'pester', 'python', 'log-dir', 'sandbox')
+        $names | Should -Be @(
+            'powershell', 'git', 'delegate', 'cursor-cli', 'cursor-login',
+            'role worker', 'role worker-hard', 'role preflight', 'role readiness',
+            'role judge-a', 'role judge-b', 'role judge-c',
+            'role council-a', 'role council-b', 'role council-c', 'role drift',
+            'pester', 'python', 'log-dir', 'sandbox'
+        )
+        foreach ($c in @($r.Json.checks | Where-Object { $_.name -like 'role *' })) {
+            $c.ok | Should -BeFalse
+            $c.required | Should -BeTrue
+            $c.detail | Should -Be 'cursor CLI missing'
+        }
         # Checks that hold on any machine able to run this suite (PowerShell 7.4+, git, the repo's own skills, Pester).
         foreach ($n in @('powershell', 'git', 'delegate', 'pester')) {
             ($r.Json.checks | Where-Object { $_.name -eq $n }).ok | Should -BeTrue -Because "$n check should pass here"
@@ -3655,6 +3689,9 @@ Describe 'feature.ps1 doctor' {
         $prevCursor = $env:XAGENT_CURSOR_ROOT
         $prevLog = $env:XAGENT_LOG_DIR
         $prevUv = $env:XAGENT_UV_PATH
+        $prevCeiling = $env:GIT_CEILING_DIRECTORIES
+        # TestDrive lives inside this repo, so git would walk up and treat a plain folder as the repo.
+        $env:GIT_CEILING_DIRECTORIES = $TestDrive
 
         function Invoke-DoctorWithRepo {
             param([string]$TargetRepo)
@@ -3669,7 +3706,7 @@ Describe 'feature.ps1 doctor' {
             $r = Invoke-DoctorWithRepo -TargetRepo $emptyRepo
             $r.ExitCode | Should -Be 0
             $r.Json.ok | Should -BeTrue
-            @($r.Json.checks).Count | Should -Be 11
+            @($r.Json.checks).Count | Should -Be 21
             $envCheck = $r.Json.checks[-1]
             $envCheck.name | Should -Be 'sandbox-env'
             $envCheck.ok | Should -BeTrue
@@ -3703,6 +3740,72 @@ Describe 'feature.ps1 doctor' {
             if ($null -eq $prevCursor) { Remove-Item Env:XAGENT_CURSOR_ROOT -ErrorAction SilentlyContinue } else { $env:XAGENT_CURSOR_ROOT = $prevCursor }
             if ($null -eq $prevLog) { Remove-Item Env:XAGENT_LOG_DIR -ErrorAction SilentlyContinue } else { $env:XAGENT_LOG_DIR = $prevLog }
             if ($null -eq $prevUv) { Remove-Item Env:XAGENT_UV_PATH -ErrorAction SilentlyContinue } else { $env:XAGENT_UV_PATH = $prevUv }
+            if ($null -eq $prevCeiling) { Remove-Item Env:GIT_CEILING_DIRECTORIES -ErrorAction SilentlyContinue } else { $env:GIT_CEILING_DIRECTORIES = $prevCeiling }
+        }
+    }
+
+    Context 'fake cursor model list' {
+        BeforeAll {
+            $script:DoctorCursorRoot = Join-Path $TestDrive 'fake-cursor-agent'
+            New-Item -ItemType Directory -Force -Path $script:DoctorCursorRoot | Out-Null
+            $script:OmittedCursorModel = 'composer-2.5'
+            $ids = [System.Collections.Generic.List[string]]::new()
+            $seen = @{}
+            $fail = [System.Collections.Generic.List[string]]::new()
+            foreach ($roleName in @($script:DoctorModels.roles.Keys)) {
+                $cursorModels = [System.Collections.Generic.List[string]]::new()
+                foreach ($cand in $script:DoctorModels.roles[$roleName]) {
+                    if ([string]$cand.agent -cne 'cursor') { continue }
+                    $model = [string]$cand.model
+                    $null = $cursorModels.Add($model)
+                    if ($model -ceq $script:OmittedCursorModel) { continue }
+                    if ($seen.ContainsKey($model)) { continue }
+                    $seen[$model] = $true
+                    $null = $ids.Add($model)
+                }
+                $allOmitted = ($cursorModels.Count -gt 0)
+                foreach ($model in $cursorModels) {
+                    if ($model -cne $script:OmittedCursorModel) { $allOmitted = $false; break }
+                }
+                if ($allOmitted) { $null = $fail.Add("role $roleName") }
+            }
+            $script:ExpectedFailRoles = @($fail.ToArray())
+            $lines = [System.Collections.Generic.List[string]]::new()
+            $null = $lines.Add('if ($args -contains ''status'') {')
+            $null = $lines.Add('    Write-Output ''Logged in as test''')
+            $null = $lines.Add('    exit 0')
+            $null = $lines.Add('}')
+            $null = $lines.Add('if ($args -contains ''--list-models'') {')
+            $null = $lines.Add('    Write-Output ''Available models''')
+            $null = $lines.Add('    Write-Output ''''')
+            foreach ($id in $ids) {
+                $null = $lines.Add("    Write-Output '$id - $id'")
+            }
+            $null = $lines.Add('    exit 0')
+            $null = $lines.Add('}')
+            $scriptPath = Join-Path $script:DoctorCursorRoot 'cursor-agent.ps1'
+            [IO.File]::WriteAllText($scriptPath, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+            $script:PrevDoctorCursor = $env:XAGENT_CURSOR_ROOT
+            $env:XAGENT_CURSOR_ROOT = $script:DoctorCursorRoot
+        }
+        AfterAll {
+            if ($null -eq $script:PrevDoctorCursor) {
+                Remove-Item Env:XAGENT_CURSOR_ROOT -ErrorAction SilentlyContinue
+            } else {
+                $env:XAGENT_CURSOR_ROOT = $script:PrevDoctorCursor
+            }
+        }
+
+        It 'fails only roles whose every cursor candidate is missing from list-models' -Tag 'Slow' {
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $r.ExitCode | Should -Be 0
+            $r.Json.ok | Should -BeTrue
+            $script:ExpectedFailRoles.Count | Should -BeGreaterThan 0
+            $failed = @($r.Json.checks | Where-Object { $_.name -like 'role *' -and -not [bool]$_.ok } | ForEach-Object { [string]$_.name })
+            $failed | Should -Be $script:ExpectedFailRoles
+            @($r.Json.checks | Where-Object { $_.name -like 'role *' -and [bool]$_.ok }).Count | Should -BeGreaterThan 0
+            ($r.Json.checks | Where-Object { $_.name -eq 'cursor-cli' }).ok | Should -BeTrue
+            ($r.Json.checks | Where-Object { $_.name -eq 'cursor-login' }).ok | Should -BeTrue
         }
     }
 
