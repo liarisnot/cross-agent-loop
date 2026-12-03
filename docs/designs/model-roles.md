@@ -241,3 +241,74 @@ After the build, as part of sign-off's live check:
 *   **A Gemini API key from Google AI Studio.** The FAQ's supported route for using Gemini inside another agent without the Antigravity harness. Rejected by author: pay-per-token billing, which the user ruled out on 2026-11-10; the AI Pro quota is already paid for.
 *   **Keep vendor-named seats and add a `gemini` seat.** The smallest change: `seats.judgement[2]`, `council.seats.gemini`. Rejected by author: it leaves the 17 hard-coded model ids and the vendor-to-lens switch in `feature.ps1` (The Problem), so the next swap is still a ten-file edit, which is the request this feature answers (2026-11-20).
 *   **Fallback across tiers** (a `worker` falling back to `worker-hard` when Composer is out). Rejected by author: it turns a quota event into a silent cost and model change; moving a task to `code-hard` stays the lead's escalation (D5).
+
+## Detailed Implementation Plan
+
+Every file this feature changes, creates or deletes. Paths are from the repo root.
+
+### Config
+
+*   **`skills/delegate/models.json`** (rewrite). Version 2 shape from D1: `agents`, `roles`, `profiles`, `lenses`, `council`, `blockedModelPatterns`. Removes `profiles.*.model`, `profiles.council.seats`, `seats.*` and `agy`. Why: G1, G2; the single file a swap edits.
+
+### `delegate` scripts
+
+*   **`skills/delegate/scripts/delegate.ps1`** (modify).
+    *   Read `models.json` version 2; refuse any other version (`models.json: version 2 required; see docs/designs/model-roles.md D1`).
+    *   New parameters `-Role`, `-From`, `-AgyLogin`, `-AgyLogout`. `-Seat` now names a council role (`council-a` and so on) and still names the read-only worktree. `-Role` with `-Agent` or `-Model` is refused.
+    *   Role resolution (D2): default role per profile and persona; candidate loop from `-From`; per-candidate pre-check (agent enabled, blocked patterns, `agy` login exists, `agy` quota floor, `agy` mutex) and post-failure classification (D5); summary fields `role`, `candidate`, `fallbacks`; `runs.jsonl` gets `role`.
+    *   `agy` launch (D3, D4): drops the `-NoSandbox`-only rule and the 28,000-character embedding; builds the command line from the D4 flag list only; task file by path; `--conversation` for `-Resume`; reads `usage` from the JSON for `runs.jsonl`; holds the `xagent.agy` mutex for the run.
+    *   `-AgyLogin` and `-AgyLogout` (D3).
+    *   Cursor usage-limit text: classified as a candidate fallback, not a final failure, until candidates run out.
+    *   Why: G1, G4, G6, D-B, D-C.
+*   **`skills/delegate/scripts/Sandbox.psm1`** (modify).
+    *   `New-SandboxRun -Agent cursor|agy`. For `agy`: no runtime copy and no `Set-SandboxJsPatch`; read-and-execute grant on the `agy` install folder and that folder on `PATH`; copy `antigravity-oauth-token` from the login folder into the run home.
+    *   `Stop-SandboxRun`: copy the run's token back when newer, under the `xagent.agy` mutex; delete the run's copy; failures go to `sandboxNotes`.
+    *   Login folder (`XAGENT_AGY_LOGIN`, default `%LOCALAPPDATA%\xagent\agy-login`) added to the protected folders in `Add-SandboxProtectedFolders`.
+    *   A helper for `-AgyLogin`: a slot container whose home variables point at the login folder, granted modify on it for that run only.
+    *   Why: D3, D-A, D-B.
+*   **`skills/delegate/scripts/AgyUsage.psm1`** (new). `Get-AgyUsage` runs `agy usage` (path overridable with `XAGENT_AGY_ROOT`) and returns `{ fiveHour, weekly, resetFiveHour, resetWeekly }` for the `Gemini Models` lines, or `{ error }`. `Test-AgyQuotaFloor` applies `quotaFloorPercent`. `Get-AgyModels` runs `agy models` and returns the ids. A separate module so the parsing is tested alone and `doctor` can import it without `delegate.ps1`. Why: D5, D6.
+*   **`skills/delegate/scripts/Roles.psm1`** (new). `Read-ModelsConfig` (version check), `Resolve-RoleCandidates -Role -From`, `Get-DefaultRole -Profile -Persona -Seat`, `Test-ModelBlocked`. Shared by `delegate.ps1` and `feature.ps1`, so the lens map and defaults have one implementation. Why: G1, G2.
+
+### `delegate` skill text and schemas
+
+*   **`skills/delegate/SKILL.md`** (modify). Replace the Antigravity paragraph with the D4 summary and the 2026-12-01 terms reference; replace the model table with the role explanation and a pointer to `models.json`; examples use `-Role`; new rows for `-Role`, `-From`, `-AgyLogin`, `-AgyLogout`; council section with three seats; "First Gemini use" steps (CUJ 2); the AI-credit warning (D5). Remove every model id from instructions. Why: D7.
+*   **`skills/delegate/review.schema.json`, `council.schema.json`, `result.schema.json`** (unchanged; listed because `agy` now receives them by `--json-schema`, as P2 tested).
+
+### `feature` scripts and text
+
+*   **`skills/feature/scripts/feature.ps1`** (modify).
+    *   Import `Roles.psm1`; replace `Get-ReviewRunModel`'s switch with the `lenses` lookup; `status.reviewRuns` gains `role`.
+    *   `schedule` tasks gain `role` and drop `model`.
+    *   `doctor`: per-role, per-candidate checks (D6), using `agent --list-models` and `Get-AgyModels`; `agy` login check.
+    *   The `models.json` validator around line 3190 rewritten for version 2.
+    *   Why: G2, G3.
+*   **`skills/feature/SKILL.md`** (modify). Remove "Never use the Antigravity agent (`agy`) with `delegate.ps1`"; council section runs the seats in `models.json`'s `council` list (each `-Seat <role>`), with the "at least two seats" rule; failed-seat handling unchanged otherwise. Why: D1, D7.
+*   **`skills/feature/stages/build.md`** (modify). Preflight commands without `-Model` (default roles); escalation `-Profile code-hard` without `-Model`; build council with three seats; usage-limit paragraph rewritten for candidate fallback (D5). Why: D7.
+*   **`skills/feature/stages/design-review.md`** (modify). The failed-lens ladder: "rerun once with `-From 2`; log a decision naming the model the summary reports". Why: D7.
+*   **`skills/feature/stages/signoff.md`** (modify). Drift check by role `drift`; its ladder uses `-From 2`. Why: D7.
+*   **`skills/feature/stages/status.md`** (modify, small). Report roles next to models where it lists review runs. Why: consistency with `status.reviewRuns`.
+
+### Tests
+
+*   **`skills/delegate/tests/fixtures/fake-agy/`** (new). `agy.cmd` plus a PowerShell script answering `-p` (scripted JSON result, scripted failure, scripted usage), `usage` (scripted lines), `models` (scripted list) and `acp --login` (prints a URL, reads a code from stdin, writes a fake token file). Logs every command line it receives, for the D4 flag test.
+*   **`skills/delegate/tests/Roles.Tests.ps1`** (new). `Roles.psm1`: version check, resolution, defaults, `-From`, blocked patterns.
+*   **`skills/delegate/tests/AgyUsage.Tests.ps1`** (new). Parsing of `agy usage` and `agy models` output, floor test, error paths.
+*   **`skills/delegate/tests/DelegateLaunch.Tests.ps1`** (modify). Launch tests with fake Cursor and fake `agy`: fallback reasons, summary fields, D4 flag list, mutex skip, `-Role` and `-Model` refused, `-AgyLogin` JSON lines; Sandbox-tagged: an `agy` run in the container with the token copied in and back, and a second task unable to list the first's home (CUJ 4).
+*   **`skills/delegate/tests/Sandbox.Tests.ps1`** (modify). Grant list for `-Agent agy` (install folder read, no runtime copy, no patch), protected login folder.
+*   **`skills/feature/tests/feature.Tests.ps1`** and **`TestHelpers.ps1`** (modify). Fixtures write a version 2 `models.json`; lens lookup; `schedule` role; `doctor` role lines.
+
+### Docs
+
+*   **`docs/test-plan.md`** (modify). T0: the 2026-12-01 terms and FAQ wording checked on 2026-12-02 and the D-B reading; P1–P6b; live checks V1–V6; the D8 Gemini trial results.
+*   **`README.md`** (modify). "Workers in v1" paragraph: `agy` runs again, under the new terms, in the sandbox; the roadmap line for swappable models checked; how to swap a model (one file).
+*   **`docs/HANDOFF.md`** (modify). Close the "swappable models" open item; record the `agy` login folder as machine state.
+*   **`docs/designs/model-roles.md`** (this file). Status line only, at lock.
+
+### Order and seams (for the plan stage)
+
+1.  `Roles.psm1` and `models.json` v2, with `Roles.Tests.ps1` (no behaviour change yet: nothing calls it).
+2.  `delegate.ps1` role resolution and fallback for Cursor only, and `feature.ps1` lens lookup, `schedule` and `doctor` (Cursor checks). Old `-Model` paths keep working.
+3.  `AgyUsage.psm1`, fake `agy`, and the `agy` launch path unsandboxed in tests (D4 flags, quota, mutex).
+4.  `Sandbox.psm1` `-Agent agy`, `-AgyLogin`/`-AgyLogout`, token copy in and out; Sandbox-tagged tests.
+5.  Skill text (D7), README, test plan. Live checks V1–V6.
+6.  D8 trial during sign-off.
