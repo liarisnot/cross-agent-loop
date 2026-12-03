@@ -7,3 +7,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T20:34:04Z [decision] review design-2: declined by the user
 - 2026-12-03T20:34:06Z [gate] design-locked: "we can lock the design now and move on"
 - 2026-12-03T20:34:07Z [stage] design-review -> plan
+- 2026-12-03T20:51:16Z [dismiss] comprehension: Profile column undefined — it is the task's -Profile (code/code-hard), stated in each generated task file; plan format shared by all features
