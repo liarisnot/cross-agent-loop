@@ -12,3 +12,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T21:11:14Z [gate] plan-approved: "approve the plan and build it"
 - 2026-12-03T21:11:14Z [decision] checkin: on-problems
 - 2026-12-03T21:11:15Z [stage] plan -> build
+- 2026-12-03T21:16:08Z [fix-up] roles-module: 1 file, 1 line — parenthesize the two Test-RolesDictHasKey calls joined by -or
