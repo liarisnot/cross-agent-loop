@@ -10,5 +10,198 @@
       "sha": "25135f1f6f5b7e7b239b4a98b3e6cdd1bf2ef47b",
       "designBlob": "fd0c79e8713e47da4b6ae3f0e4d0e8afd7fafa2c"
     }
-  }
+  },
+  "summary": "Build docs/designs/model-roles.md (locked 2026-12-03, gate 25135f1) in the design's order. Phase 1 adds the two pure modules nothing calls yet: Roles.psm1 (models.json version 2 reader, role resolution) and AgyUsage.psm1 (agy usage / agy models parsing and quota floors). Phase 2 switches every reader to version 2 in one task (models-v2), then adds -Role, -From and the candidate loop for Cursor candidates (role-loop). Phase 3 adds the agy launch path with a fake agy (D3 prompts, D4 flag list, D5 quota stop, D-C mutex, read-only refusal). Phase 4 adds the sandbox side for agy (grant list, token copy and delete, protected login folder), then -AgyLogin/-AgyLogout, with doctor's agy rows in parallel. Phase 5 updates the skill text, README, HANDOFF and test plan. Lead steps, not tasks: probe P9's result (token refresh after one hour) into docs/test-plan.md, cleanup of the agy-p7 probe worktree and sandbox.json; live checks V1-V6 at sign-off. User steps: one -AgyLogin sign-in in V1 (the user saves the code to the file it names). Deviations from the locked design: none intended. The skills folder is linked to this checkout, so each merge changes the live delegate and feature skills; after models-v2 merges, the lead's own review and lens commands must use the new -Seat a|b|c and no -Model, as the design's D7 states (the stage text itself catches up in phase 5). Gemini lenses are not used for this feature's own build; D8's trial starts after sign-off.",
+  "phases": [
+    {
+      "n": 1,
+      "rationale": "The two modules other code will call, with fixed contracts from the design (D2, D5, Detailed Implementation Plan). Neither is called yet, so the live models.json stays version 1 and nothing changes behaviour.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast",
+      "tasks": [
+        {
+          "id": "roles-module",
+          "title": "Roles.psm1: models.json version 2 reader and role resolution",
+          "dependsOn": [],
+          "files": [
+            "skills/delegate/scripts/Roles.psm1",
+            "skills/delegate/tests/Roles.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/Roles.Tests.ps1\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Create skills/delegate/scripts/Roles.psm1 exactly as the design's Detailed Implementation Plan bullet for it and D1/D2 state. Read-ModelsConfig [-Path]: reads the given path, else XAGENT_MODELS_PATH when set, else models.json beside the scripts folder (skills/delegate/models.json); throws 'models.json: version 2 required; see docs/designs/model-roles.md D1' unless version is 2. Resolve-RoleCandidates -Config -Role [-From 1]: returns [ordered]@{agent; model; index} objects (index 1-based, from -From to the end); unknown role, a role with no candidates, and -From below 1 or above the count throw 'models.json: <message>' naming the role. Get-DefaultRole -Config -Profile [-Persona] [-Seat] [-Role]: explicit -Role wins; else profiles.<Profile>.role; else for review, lenses[<Persona>]; else for council, council[<Seat>]; council without -Seat, an unknown seat, review with a persona not in lenses, and an unknown profile throw 'models.json: <message>'. Test-ModelBlocked -Config -Model: true when the model matches any blockedModelPatterns entry (case-insensitive regex). Test-AgyAllowedForProfile -Config -Profile: false when profiles.<Profile>.readOnly is false. Get-RoleFamily -Model: the model id's prefix before the first '-' (used later for doctor's same-family warning). Export only these functions. Tests in skills/delegate/tests/Roles.Tests.ps1 write their own version 2 fixture (the design's D1 JSON) into TestDrive and cover every return and every throw above, including version 1 refused, XAGENT_MODELS_PATH honoured, -Seat a resolving council-a, and Test-ModelBlocked on claude-opus-5-5-high and auto (blocked) and gemini-4-neon-medium (not). Do not change models.json or any other file.",
+          "delegateTaskId": "model-roles-roles-module"
+        },
+        {
+          "id": "agy-usage",
+          "title": "AgyUsage.psm1: agy usage and agy models parsing, quota floors",
+          "dependsOn": [],
+          "files": [
+            "skills/delegate/scripts/AgyUsage.psm1",
+            "skills/delegate/tests/AgyUsage.Tests.ps1",
+            "skills/delegate/tests/fixtures/agy-usage/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/AgyUsage.Tests.ps1\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Create skills/delegate/scripts/AgyUsage.psm1 as the design's D5 and its Detailed Implementation Plan bullet state. Get-AgyExePath: XAGENT_AGY_ROOT\\agy.exe when set, else %LOCALAPPDATA%\\agy\\bin\\agy.exe. Invoke-AgyHostCommand -LoginFolder -Arguments (internal): runs agy.exe with USERPROFILE, HOME, APPDATA (<login>\\AppData\\Roaming) and LOCALAPPDATA (<login>\\AppData\\Local) set to the login folder for that child process only (ProcessStartInfo.Environment, not the current process), captures stdout/stderr and the exit code, timeout 60 s. ConvertFrom-AgyUsageText -Text: the D5 grammar (tab-separated; field 1 'Gemini Models'; field 2 'Weekly Limit Remaining' or 'Five Hour Limit Remaining'; field 3 ^\\d{1,3}%$; field 4 a time parsed as UTC); returns [ordered]@{fiveHourPercent; weeklyPercent; fiveHourReset; weeklyReset} or [ordered]@{error='<reason>'} when either Gemini line is missing or malformed; other lines ignored. Get-AgyUsage -LoginFolder: runs 'usage', parses; a non-zero exit or parse failure retries once after 5 s (sleep injectable through a -RetryDelaySec parameter, default 5, tests pass 0), then returns {error}. Test-AgyQuotaFloor -Usage -FiveHourFloor -WeeklyFloor: returns $null when allowed, else the reason 'quota: five-hour <n>%' or 'quota: weekly <n>%' (five-hour checked first; at or below the floor is refused), or 'quota: unknown (<error>)' for an error record. ConvertFrom-AgyModelsText -Text and Get-AgyModels -LoginFolder: model ids from lines '<id><TAB><label>', skipping the 'Fetching available models...' line; {error} on failure. Fixtures in skills/delegate/tests/fixtures/agy-usage/: usage.txt with exactly these four lines (tabs between fields): 'Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-09T20:25:30Z', 'Gemini Models\tFive Hour Limit Remaining\t99%\t2026-12-04T01:22:19Z', 'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z', 'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z'; models.txt with 'Fetching available models...' then 'gemini-4-neon-high\tGemini 4 Neon (High)', 'gemini-4-neon-medium\tGemini 4 Neon (Medium)', 'claude-opus-5-5-high\tClaude Opus 5.5 (High)'. Tests parse the fixtures, malformed variants (a missing Gemini line, 'abc%', a bad time; values above 100 are refused as malformed), the floor rules at, above and below the floor, and Get-AgyUsage/Get-AgyModels against a stub: point XAGENT_AGY_ROOT at a TestDrive folder holding an agy.exe built in BeforeAll with Add-Type -OutputAssembly (a console program that prints a file named by an environment variable, or exits 1, and writes the USERPROFILE it saw to a second file so the test asserts the login folder was used). Do not touch delegate.ps1, feature.ps1 or models.json.",
+          "delegateTaskId": "model-roles-agy-usage"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "rationale": "Every reader switches to version 2 in one task so no step leaves a reader of the old shape (design, Order step 2). Then the role parameters and the candidate loop, Cursor candidates only.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast",
+      "tasks": [
+        {
+          "id": "models-v2",
+          "title": "models.json version 2 and every reader on Roles.psm1",
+          "dependsOn": [
+            "roles-module"
+          ],
+          "files": [
+            "skills/delegate/models.json",
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1",
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/schemas/schedule.schema.json",
+            "skills/feature/schemas/status.schema.json",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/TestHelpers.ps1",
+            "skills/feature/tests/fixtures/samples/schedule.json",
+            "skills/feature/tests/fixtures/samples/status.json"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\", \"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"schemas*\", \"fixtures*\", \"feature.ps1 schedule*\", \"feature.ps1 status*\", \"feature.ps1 doctor*\", \"delegate parameter sets*\", \"unsandboxed delegate*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Rewrite skills/delegate/models.json to the design's D1 JSON exactly. Switch every reader to Roles.psm1 (merged in phase 1): in delegate.ps1, replace the inline profile/model block with Import-Module Roles.psm1, Read-ModelsConfig, Get-DefaultRole and Resolve-RoleCandidates, using candidate 1 only (the candidate loop is the next task); profiles.<p>.readOnly keeps deciding worktree kind, mode and schema; -Seat keeps its ^[a-z0-9]+$ pattern and, with -Profile council, resolves through council[<Seat>]; -Model, when given, still overrides the model and is still checked against blockedModelPatterns; the old agy.enabled gate becomes agents.agy.enabled (missing agents.agy means disabled). In feature.ps1, replace Get-StatusPersonaModel, Get-DelegateModelsMap and Get-DoctorRequiredModelNames with Roles.psm1 calls (import by path from the delegate skill folder beside the feature skill, as feature.ps1 already locates delegate.ps1); status.reviewRuns and schedule tasks gain role and keep model as candidate 1 of that role; review runs keep their persona-to-model behaviour via lenses; doctor's single models row is replaced by one checks[] row per role, name 'role <name>', required true, ok when at least one cursor candidate is offered by agent --list-models and not blocked, detail listing each failing candidate (agy candidates are skipped in this task with detail 'agy: checked later'); ready stays every required check ok; update the tests that count checks. Add role to schedule.schema.json and status.schema.json (reviewRuns items) and to samples/schedule.json and samples/status.json. TestHelpers.ps1 gains New-ModelsFixture [-Path] [-Json] that writes a version 2 file (default: the D1 JSON) and sets XAGENT_MODELS_PATH; feature.Tests.ps1 fixtures use it, and the three assertions that read seats.judgement[0] move to the fixture's roles. delegate tests that build a models.json build a version 2 one. Old -Model paths keep working: the existing DelegateLaunch.Tests.ps1 cases pass unchanged except where they wrote a version 1 file or used -Seat grok/glm (now -Seat a/b). Out of scope: -Role, -From, fallbacks, any agy launch change, skill text.",
+          "delegateTaskId": "model-roles-models-v2"
+        },
+        {
+          "id": "role-loop",
+          "title": "-Role, -From and the candidate loop (Cursor candidates)",
+          "dependsOn": [
+            "models-v2"
+          ],
+          "files": [
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"unsandboxed delegate*\", \"role candidates*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "In delegate.ps1, implement the design's D2 for Cursor candidates: parameters -Role <name> and -From <n> (default 1); -Role with -Agent or -Model refused ('-Role cannot be combined with -Agent or -Model'); the role comes from Get-DefaultRole; candidates from Resolve-RoleCandidates -From. Candidate loop: a candidate is skipped before launch with a reason when its agent is disabled ('agent disabled'), its model matches blockedModelPatterns ('blocked'), or it is a Cursor model not offered by agent --list-models (read once per call; 'not offered'); agy candidates are skipped in this task with reason 'agy: not available yet' (the next phase replaces this). The first candidate not skipped runs; any failure of a run that launched ends the run as today (ok false, no further candidate). All candidates skipped: ok false, error 'role <name>: no usable candidate', with fallbacks. Summary JSON gains role, candidate (1-based index that ran, or null), fallbacks (array of {agent, model, reason}); agent and model report the candidate that ran; runs.jsonl gets role. Worktree and log label: -Seat when given, else the resolved candidate's agent. Tests: a new Describe 'role candidates' in DelegateLaunch.Tests.ps1, using the existing fake Cursor and New-ModelsFixture-style version 2 files written in TestDrive, covering -Role resolution, the default role per profile and persona, -From 2, the refusals, each skip reason, all skipped, summary fields and the runs.jsonl role.",
+          "delegateTaskId": "model-roles-role-loop"
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "rationale": "The agy launch path against a fake agy: D3 prompts, D4 flag list, D5 quota stop, the D-C mutex and the read-only refusal. Sandbox specifics come in phase 4.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast",
+      "tasks": [
+        {
+          "id": "agy-launch",
+          "title": "agy candidates: launch, terms guard, quota, mutex",
+          "dependsOn": [
+            "role-loop",
+            "agy-usage"
+          ],
+          "files": [
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1",
+            "skills/delegate/tests/fixtures/fake-agy/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"unsandboxed delegate*\", \"role candidates*\", \"agy candidates*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Implement the agy side of D2, D3 (Prompts, mutex), D4 and D5 in delegate.ps1, replacing the 'agy: not available yet' skip. Pre-checks for an agy candidate, in this order, each a skip with its reason: profile not read-only ('agy: read-only (P7)', via Test-AgyAllowedForProfile); login missing (no antigravity-oauth-token under the login folder XAGENT_AGY_LOGIN or %LOCALAPPDATA%\\xagent\\agy-login: 'agy: not signed in; run delegate.ps1 -AgyLogin'); model not in Get-AgyModels ('not offered'); quota (Get-AgyUsage + Test-AgyQuotaFloor with agents.agy.fiveHourFloorPercent and weeklyFloorPercent, its reason string); the named mutex xagent.agy (Global\\ not needed; wait 30 s when the role has a later candidate, then skip 'agy: busy'; otherwise wait up to -TimeoutSec and report waitingForAgySec; an AbandonedMutexException counts as acquired and adds a sandboxNotes line; held until the script's finally). Launch: agy.exe from Get-AgyExePath with only the D4 flags: -p <prompt>, --output-format json, --json-schema <schema>, --model <model>, --mode plan, and --conversation <id> for -Resume; the review/council schema is copied into <worktree>\\.xagent\\ and named relatively, and the prompt text is the same template Cursor gets, naming the task file relatively; remove the 28,000-character embedding and the old -NoSandbox-only rule. Parse agy's JSON: status SUCCESS and structured_output give the result and reviewFile as Cursor's path does; conversation_id is sessionId; usage goes to runs.jsonl. A failed agy run (status not SUCCESS or non-zero exit without a result) reads Get-AgyUsage again: a window at or below its floor makes it a quota stop, recorded in fallbacks, and the next candidate runs in the same worktree without -Resume; otherwise the run fails as today. -Agent agy -NoSandbox stays a manual debug path and is refused with -Role. In this task agy runs unsandboxed (sandboxing is phase 4): treat an agy candidate as -NoSandbox internally and add sandboxNotes 'agy: unsandboxed until phase 4'. Fake agy in skills/delegate/tests/fixtures/fake-agy/: fake-agy.ps1 plus FakeAgy.cs, a console stub compiled by the test setup with Add-Type -OutputAssembly <TestDrive>\\agy.exe that runs pwsh -NoProfile -File fake-agy.ps1 with its arguments and passes the exit code through; fake-agy.ps1 appends every command line to a log, answers usage/models from files named by environment variables, and for -p prints scripted JSON (success with structured_output, failure). Tests in a new Describe 'agy candidates': each skip reason, the D4 flag list (the logged command line has no other flag), schema copied and named relatively, quota stop then fallback, no fallback on an ordinary failure, mutex busy skip (hold the mutex from the test), read-only refusal for -Profile code, -Role with -NoSandbox refused.",
+          "delegateTaskId": "model-roles-agy-launch"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "rationale": "agy in the AppContainer (D3 Launch, Login folder, -AgyLogin, -AgyLogout) and doctor's agy rows (D6). The sandbox work is one seam; the login command builds on it; doctor is independent.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast",
+      "tasks": [
+        {
+          "id": "agy-sandbox",
+          "title": "Sandbox.psm1 -Agent agy: grants, token copy and delete, protected login folder",
+          "dependsOn": [
+            "agy-launch"
+          ],
+          "files": [
+            "skills/delegate/scripts/Sandbox.psm1",
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/Sandbox.Tests.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/Sandbox.Tests.ps1\", \"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"grant list and ledger*\", \"read list and environment*\", \"run functions*\", \"Test-SandboxSupport*\", \"agy candidates*\", \"agy in the sandbox*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Implement D3 Launch and Login folder exactly as the design names them. delegate.ps1: $sandboxed is true for both agents unless -NoSandbox; Get-SandboxRuntime (runtime copy and Set-SandboxJsPatch) is called only for Cursor; remove agy-launch's internal unsandboxed mode and its note. Sandbox.psm1: Get-SandboxGrantList gains -Agent cursor|agy (default cursor) and -AgentRoot; for agy it grants read and execute on AgentRoot (Get-AgyExePath's folder) with the same ancestor rows as read-list entries and no runtime rows; the folder goes on PATH through the existing -PathSuffix mechanism. New-SandboxRun gains -Agent; for agy it skips the Cursor cli-config.json and auth.json copies (keeps .gitconfig), copies antigravity-oauth-token from the login folder to <run home>\\.gemini\\antigravity-cli\\ with Copy-SandboxLoginFile (fails the run with 'sandbox: agy login copy failed' if missing), and records agent on the run object. Stop-SandboxRun deletes the run's token copy for agy runs (a failure is a sandboxNotes line); nothing is copied back. Add-SandboxProtectedFolders adds the login folder (XAGENT_AGY_LOGIN or %LOCALAPPDATA%\\xagent\\agy-login). Test-SandboxSupport gains -SkipCursor and delegate.ps1 passes it when the resolved candidate is agy. Tests: unit tests in Sandbox.Tests.ps1 for the agy grant list (no runtime rows), the login folder refused as a read-list entry, New-SandboxRun -Agent agy file copies (no Cursor login files, token present), Stop-SandboxRun deleting the token; a new Describe 'agy in the sandbox' -Tag Sandbox in DelegateLaunch.Tests.ps1 (skipped where sandboxes cannot be created, like the existing Sandbox-tagged Describes) running the fake agy in the container, asserting the token was copied in and deleted after, and that a second run's container cannot list the first run's agy home (CUJ 4).",
+          "delegateTaskId": "model-roles-agy-sandbox"
+        },
+        {
+          "id": "agy-login",
+          "title": "-AgyLogin and -AgyLogout",
+          "dependsOn": [
+            "agy-sandbox"
+          ],
+          "files": [
+            "skills/delegate/scripts/Sandbox.psm1",
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1",
+            "skills/delegate/tests/fixtures/fake-agy/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"agy login*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Implement the design's D3 '-AgyLogin' and '-AgyLogout' bullets, with the P6c rules. delegate.ps1: -AgyLogin and -AgyLogout are their own parameter sets with no -Repo (optional -TimeoutSec for -AgyLogin, default 900). Invoke-SandboxAgyLogin (new, Sandbox.psm1): takes the xagent.agy mutex; deletes <login folder>\\login-url.txt if present; creates a scratch folder under the login folder as the container's working folder; grants the container modify on the login folder for this run only; writes a helper .ps1 that sets USERPROFILE, HOME, APPDATA, LOCALAPPDATA to the login folder, starts agy acp --login with redirected stdin/stdout/stderr, appends output lines to a log in the scratch folder, writes the first https:// URL it sees to login-url.txt, then waits for login-code.txt whose LastWriteTime is after the helper's start and whose content has not changed for 5 seconds and is at least 20 characters; it accepts the code or a full URL (takes the code= query value), URL-decodes it, trims whitespace and a BOM, writes it to agy's stdin once, and exits with agy's exit code; it never deletes login-code.txt. The host side polls login-url.txt and prints one JSON line {\"status\":\"waiting\",\"url\":\"...\",\"codeFile\":\"<host path of login-code.txt>\"}, waits for the container, then prints {\"status\":\"signed-in\"} when exit 0 and antigravity-oauth-token exists, else {\"status\":\"failed\",\"error\":\"<last agy error line>\"}; on timeout it stops the process tree and prints failed. It never prints or logs the token file's content. -AgyLogout deletes the login folder and prints {\"status\":\"signed-out\"}. Extend fake-agy.ps1 for 'acp --login': print a fixed URL, read one line from stdin, write a fake token file when the line equals an expected code from an environment variable, else print 'invalid_grant' and exit 1. Tests in a new Describe 'agy login' (the container cases tagged Sandbox and skipped like the others; parameter-set and helper-text cases untagged): parameter sets; a code file written before start is ignored; a full URL is accepted; success and failure JSON; -AgyLogout.",
+          "delegateTaskId": "model-roles-agy-login"
+        },
+        {
+          "id": "doctor-agy",
+          "title": "doctor: agy candidates, agy login row, same-family warning",
+          "dependsOn": [
+            "agy-launch"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/TestHelpers.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 doctor*\", \"schemas*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Complete D6 in feature.ps1 doctor, replacing models-v2's 'agy: checked later'. In each 'role <name>' row, agy candidates are checked: agents.agy.enabled, agy.exe present (Get-AgyExePath), model in Get-AgyModels (read once per doctor call with the login folder's identity), not blocked, and not in a role used by a profile with readOnly false (that is a failure for the whole row: detail 'agy candidate in write role <role> (P7)'). A lens role whose candidates 1 and 2 share Get-RoleFamily adds a warning line in that row's detail without making it fail. One more row 'agy login', required only when an enabled role has an agy candidate and agents.agy.enabled is true: ok when antigravity-oauth-token exists in the login folder and Get-AgyUsage returns no error; detail gives the error or 'not signed in; run delegate.ps1 -AgyLogin'. Tests use a fake agy.exe built the way AgyUsage.Tests.ps1 builds its stub (copy that approach into TestHelpers.ps1 as New-FakeAgyExe) with XAGENT_AGY_ROOT and XAGENT_AGY_LOGIN pointed at TestDrive, covering: offered and not offered, write-role failure, same-family warning, login row ok, missing and usage error, and the row being absent when agy is disabled.",
+          "delegateTaskId": "model-roles-doctor-agy"
+        }
+      ]
+    },
+    {
+      "n": 5,
+      "rationale": "Skill text, README, HANDOFF and test plan (D7, Docs), after the behaviour they describe is merged. The phase test is the full suite; sign-off runs the same command.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1",
+      "tasks": [
+        {
+          "id": "skill-docs",
+          "title": "Skill text, README, HANDOFF and test plan for roles and agy",
+          "dependsOn": [
+            "agy-login",
+            "doctor-agy"
+          ],
+          "files": [
+            "skills/delegate/SKILL.md",
+            "skills/feature/SKILL.md",
+            "skills/feature/stages/build.md",
+            "skills/feature/stages/plan.md",
+            "skills/feature/stages/design-review.md",
+            "skills/feature/stages/signoff.md",
+            "README.md",
+            "docs/HANDOFF.md",
+            "docs/test-plan.md"
+          ],
+          "test": "pwsh -NoProfile -c '$files = @(\"skills/delegate/SKILL.md\", \"skills/feature/SKILL.md\", \"skills/feature/stages/build.md\", \"skills/feature/stages/plan.md\", \"skills/feature/stages/design-review.md\", \"skills/feature/stages/signoff.md\"); $bad = @(); foreach ($f in $files) { $t = Get-Content -Raw $f; foreach ($id in @(\"composer-2.5\", \"grok-4.7\", \"glm-5.2\", \"deepseek-v41\", \"gemini-4\", \"-Seat grok\", \"-Seat glm\")) { if ($t.Contains($id)) { $bad += \"$f names $id\" } } }; $d = Get-Content -Raw skills/delegate/SKILL.md; $fs = Get-Content -Raw skills/feature/SKILL.md; $dr = Get-Content -Raw skills/feature/stages/design-review.md; $h = Get-Content -Raw docs/HANDOFF.md; foreach ($need in @(@($d, \"-Role\"), @($d, \"-From\"), @($d, \"-AgyLogin\"), @($d, \"-AgyLogout\"), @($d, \"models.json\"), @($d, \"read-only\"), @($fs, \"-Seat a\"), @($dr, \"-From 2\"))) { if (-not $need[0].Contains($need[1])) { $bad += \"missing $($need[1])\" } }; if ($fs.Contains(\"Never use the Antigravity agent\")) { $bad += \"old agy ban still in feature SKILL.md\" }; if ($h.Contains(\"Get-ReviewRunModel\")) { $bad += \"HANDOFF still names Get-ReviewRunModel\" }; if ($bad.Count) { $bad -join \"; \"; exit 1 }; \"ok\"'",
+          "profile": "code",
+          "brief": "Update the text as the design's D7 and Docs rows state, in each file's existing plain-language style. delegate SKILL.md: replace the Antigravity paragraph with D4's summary, the read-only limit (P7) and the 2026-12-01 terms reference; replace the model table with a short explanation of roles, profiles, lenses and the council map, pointing to models.json; examples without -Model; rows for -Role, -From, -AgyLogin, -AgyLogout and the new summary fields (role, candidate, fallbacks, waitingForAgySec); council with three seats (-Seat a, b, c); 'First Gemini use' steps (CUJ 2); the AI-credit warning (D5). feature SKILL.md: remove 'Never use the Antigravity agent (agy) with delegate.ps1', add D4's summary and 'agy only in read-only roles'; council runs the seats in models.json's council map with -Seat a|b|c and the at-least-two-seats rule. build.md: preflight commands without -Model; escalation -Profile code-hard without -Model; build council with three seats. plan.md and design-review.md: lens launch lines without -Agent and -Model; design-review's failed-lens ladder 'rerun once with -From 2; log a decision naming the model the summary reports', and tell the user when a lens meant for Gemini fell back; the synthesis reviewer table lists the model each lens ran on and any fallback reason. signoff.md: drift check by its default role, ladder with -From 2. README: introduction and 'Workers in v1': agy runs again under the 2026-12-01 terms, in the sandbox, read-only roles only; the T0 status line; roadmap line for swappable models checked; how to swap a model (edit models.json). HANDOFF: lines 6 and 13-14 and the 'How to run a review lens' command; Get-ReviewRunModel corrected; close the swappable-models item; record the agy login folder as machine state; add the open item 'Gemini workers: let the container create a desktop (P7)'. test-plan.md: T0 updated with the 2026-12-01 terms and FAQ wording checked 2026-12-02, the D-B reading and its risk; P1-P9 summarized from the design's Probes table (P9's result is filled in by the lead). Keep the feature tests' template and fixture checks passing.",
+          "delegateTaskId": "model-roles-skill-docs"
+        }
+      ]
+    }
+  ]
 }
