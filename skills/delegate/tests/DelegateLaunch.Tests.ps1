@@ -567,13 +567,21 @@ Describe 'delegate parameter sets' {
             @{ Repo = $missingRepo; Task = $missingTask; Error = "-Repo not found: $missingRepo" }
             @{ Repo = $plain; Task = $missingTask; Error = "-Repo is not a git repo: $plain" }
         )
-        foreach ($case in $cases) {
-            $r = Invoke-DelegateChild -ArgumentList @('-Agent', 'cursor', '-Repo', $case.Repo, '-TaskId', 'input-check', '-TaskFile', $case.Task) -ExtraEnv $env3
-            $because = Format-DelegateResult $r
-            @($r.JsonLines).Count | Should -Be 1 -Because $because
-            $r.ExitCode | Should -Be 1 -Because $because
-            $r.Json.ok | Should -BeFalse -Because $because
-            $r.Json.error | Should -Be $case.Error -Because $because
+        # TestDrive is inside this repo. Stop git walking up so a plain folder is not a repo.
+        $prevCeiling = $env:GIT_CEILING_DIRECTORIES
+        $env:GIT_CEILING_DIRECTORIES = $TestDrive
+        try {
+            foreach ($case in $cases) {
+                $r = Invoke-DelegateChild -ArgumentList @('-Agent', 'cursor', '-Repo', $case.Repo, '-TaskId', 'input-check', '-TaskFile', $case.Task) -ExtraEnv $env3
+                $because = Format-DelegateResult $r
+                @($r.JsonLines).Count | Should -Be 1 -Because $because
+                $r.ExitCode | Should -Be 1 -Because $because
+                $r.Json.ok | Should -BeFalse -Because $because
+                $r.Json.error | Should -Be $case.Error -Because $because
+            }
+        } finally {
+            if ($null -eq $prevCeiling) { Remove-Item Env:GIT_CEILING_DIRECTORIES -ErrorAction SilentlyContinue }
+            else { $env:GIT_CEILING_DIRECTORIES = $prevCeiling }
         }
     }
 
@@ -699,6 +707,50 @@ Describe 'unsandboxed delegate' {
         $cr.ExitCode | Should -Be 0 -Because $cbecause
         $cr.Json.ok | Should -BeTrue -Because $cbecause
         Test-Path -LiteralPath $wt | Should -BeFalse -Because $cbecause
+    }
+
+    It 'resolves the worker role when -Model is omitted' -Skip:$script:NsSkip {
+        $modelsPath = Join-Path $TestDrive 'ns-role-models.json'
+        $json = @'
+{
+  "version": 2,
+  "roles": {
+    "worker": [ { "agent": "cursor", "model": "fake-worker-model" } ]
+  },
+  "profiles": {
+    "code": { "readOnly": false, "role": "worker" }
+  },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
+}
+'@
+        [IO.File]::WriteAllText($modelsPath, $json.Trim() + "`n", [Text.UTF8Encoding]::new($false))
+        $envMap = Get-ChildEnv $script:FakeCursor $script:SafeRoot $script:NsLog
+        $envMap['XAGENT_MODELS_PATH'] = $modelsPath
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Agent', 'cursor', '-Profile', 'code',
+            '-Repo', $script:NsRepo, '-TaskId', 'ns-role', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.model | Should -Be 'fake-worker-model' -Because $because
+    }
+
+    It 'refuses a blocked model passed with -Model' -Skip:$script:NsSkip {
+        $envMap = Get-ChildEnv $script:FakeCursor $script:SafeRoot $script:NsLog
+        $envMap['XAGENT_MODELS_PATH'] = $null
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Agent', 'cursor', '-Profile', 'code', '-Model', 'auto',
+            '-Repo', $script:NsRepo, '-TaskId', 'ns-blocked', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be "Model 'auto' is blocked by models.json (pattern '^auto$')" -Because $because
     }
 }
 

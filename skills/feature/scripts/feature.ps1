@@ -47,7 +47,7 @@ $script:SchemaPlan = Join-Path $script:SkillDir 'schemas/plan.schema.json'
 $script:SchemaState = Join-Path $script:SkillDir 'schemas/state.schema.json'
 $script:SchemaVerify = Join-Path $script:SkillDir 'schemas/verify.schema.json'
 $script:TaskStatuses = @('pending', 'preflight', 'running', 'in-review', 'merged', 'failed')
-$script:ModelsPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/models.json'))
+$null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/Roles.psm1'))) -Force -ErrorAction Stop -WarningAction SilentlyContinue
 $script:TemplateDecisions = Join-Path $script:SkillDir 'templates/decisions.md'
 $script:LockHeld = $false
 $script:LockPath = $null
@@ -372,11 +372,6 @@ function Assert-FeatureExists {
     if (-not $feat) { throw "no feature $FeatureName" }
 }
 
-function Get-StatusModelsRoot {
-    $text = [IO.File]::ReadAllText($script:ModelsPath, [Text.UTF8Encoding]::new($false))
-    return $text | ConvertFrom-Json
-}
-
 function Get-StatusStandardsMap {
     $path = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/personas/standards.json'))
     $text = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false))
@@ -388,24 +383,15 @@ function Get-StatusStandardsMap {
     return $map
 }
 
-function Get-StatusPersonaModel {
-    param([string]$Persona, $ModelsRoot)
-    $grok = [string]$ModelsRoot.seats.judgement[0]
-    $glm = [string]$ModelsRoot.seats.judgement[1]
-    $deepseek = [string]$ModelsRoot.seats.readiness
-    $composer = [string]$ModelsRoot.profiles.review.model
-    switch ($Persona) {
-        'zoom_out' { return $grok }
-        'inventive_catalyst' { return $glm }
-        'comprehension' { return $composer }
-        'design_critic' { return $glm }
-        'structural' { return $grok }
-        'style' { return $glm }
-        'implementation_readiness' { return $deepseek }
-        'codebase_details' { return $grok }
-        'drift_report' { return $grok }
-        default { throw "unknown review persona $Persona" }
+function Get-RoleDisplayModel {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Role
+    )
+    foreach ($cand in (Resolve-RoleCandidates -Config $Config -Role $Role)) {
+        if ([string]$cand.agent -ceq 'cursor') { return [string]$cand.model }
     }
+    return $null
 }
 
 function Get-StatusReviewBaseDefinitions {
@@ -466,11 +452,17 @@ function New-StatusReviewRunRow {
         "${Prefix}-${KindLetter}${ReviewN}-$code-p$phase"
     }
     $standard = if ($StandardsMap.ContainsKey($persona)) { $StandardsMap[$persona] } else { $null }
+    $role = Get-DefaultRole -Config $ModelsRoot -Profile 'review' -Persona $persona
+    $model = Get-RoleDisplayModel -Config $ModelsRoot -Role $role
+    if ([string]::IsNullOrWhiteSpace([string]$model)) {
+        throw "role ${role}: no cursor candidate (agy launch comes later)"
+    }
     return [ordered]@{
         id       = $id
         phase    = $phase
         persona  = $persona
-        model    = Get-StatusPersonaModel $persona $ModelsRoot
+        role     = $role
+        model    = $model
         standard = $standard
         done     = (Test-StatusReviewRawDone $Repository $FeatureName $id)
     }
@@ -509,7 +501,7 @@ function Get-StatusReviewRuns {
     if ($stage -notin @('design-review', 'plan', 'signoff')) { return ,@() }
 
     $prefix = Get-DelegateNamePrefix $FeatureName
-    $modelsRoot = Get-StatusModelsRoot
+    $modelsRoot = Read-ModelsConfig
     $standardsMap = Get-StatusStandardsMap
 
     if ($stage -eq 'signoff') {
@@ -1797,18 +1789,6 @@ function Get-LiveDelegateRunCount {
     return $count
 }
 
-function Get-DelegateModelsMap {
-    $text = [IO.File]::ReadAllText($script:ModelsPath, [Text.UTF8Encoding]::new($false))
-    $obj = $text | ConvertFrom-Json
-    $map = @{}
-    foreach ($prop in $obj.profiles.PSObject.Properties) {
-        $mp = $prop.Value.PSObject.Properties['model']
-        if ($null -eq $mp) { continue }
-        $map[$prop.Name] = [string]$mp.Value
-    }
-    return $map
-}
-
 function Invoke-ScheduleFeature {
     param([string]$Repository, [string]$FeatureName)
     $branch = "feature/$FeatureName"
@@ -1871,7 +1851,7 @@ function Invoke-ScheduleFeature {
         }
     }
 
-    $models = Get-DelegateModelsMap
+    $modelsConfig = Read-ModelsConfig
     $candidates = @()
     foreach ($task in @($currentPhase.tasks)) {
         $tid = [string]$task.id
@@ -1908,12 +1888,16 @@ function Invoke-ScheduleFeature {
 
     foreach ($c in $chosen) {
         $profile = [string]$c.profile
-        $model = $models[$profile]
-        if (-not $model) { throw "unknown profile $profile" }
+        $role = Get-DefaultRole -Config $modelsConfig -Profile $profile
+        $model = Get-RoleDisplayModel -Config $modelsConfig -Role $role
+        if ([string]::IsNullOrWhiteSpace([string]$model)) {
+            throw "role ${role}: no cursor candidate (agy launch comes later)"
+        }
         $tasksOut += [ordered]@{
             id               = [string]$c.id
             delegateTaskId   = [string]$c.delegateTaskId
             profile          = $profile
+            role             = $role
             model            = $model
             files            = Get-JsonPropertyStringArray $c 'files'
         }
@@ -3176,33 +3160,6 @@ function Invoke-DoctorCommand {
     }
 }
 
-function Get-DoctorRequiredModelNames {
-    param([string]$ModelsJsonPath)
-    $text = [IO.File]::ReadAllText($ModelsJsonPath, [Text.UTF8Encoding]::new($false))
-    $root = $text | ConvertFrom-Json
-    $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($pProp in $root.profiles.PSObject.Properties) {
-        $pVal = $pProp.Value
-        $mProp = $pVal.PSObject.Properties['model']
-        if ($null -ne $mProp) {
-            $null = $names.Add([string]$mProp.Value)
-        }
-        $seatsProp = $pVal.PSObject.Properties['seats']
-        if ($null -ne $seatsProp) {
-            foreach ($sProp in $seatsProp.Value.PSObject.Properties) {
-                $null = $names.Add([string]$sProp.Value)
-            }
-        }
-    }
-    $rd = $root.seats.PSObject.Properties['readiness']
-    if ($null -ne $rd) { $null = $names.Add([string]$rd.Value) }
-    $jud = $root.seats.PSObject.Properties['judgement']
-    if ($null -ne $jud) {
-        foreach ($jm in @($jud.Value)) { $null = $names.Add([string]$jm) }
-    }
-    return @($names | Sort-Object)
-}
-
 function Get-DoctorPermissionRules {
     $featureSkillDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $delegateSkillDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate'))
@@ -3312,7 +3269,8 @@ function Invoke-DoctorFeature {
         }
 
         # cursor-cli
-        $launcher = Join-Path $env:LOCALAPPDATA 'cursor-agent\cursor-agent.ps1'
+        $cursorRoot = if (-not [string]::IsNullOrWhiteSpace($env:XAGENT_CURSOR_ROOT)) { $env:XAGENT_CURSOR_ROOT } else { Join-Path $env:LOCALAPPDATA 'cursor-agent' }
+        $launcher = Join-Path $cursorRoot 'cursor-agent.ps1'
         $cursorCliOk = $false
         try {
             if (Test-Path -LiteralPath $launcher) {
@@ -3347,37 +3305,83 @@ function Invoke-DoctorFeature {
             $checks.Add(@{ name = 'cursor-login'; ok = $false; required = $true; detail = $_.Exception.Message }) | Out-Null
         }
 
-        # models
+        # roles (one row per role, where the single models row was)
         try {
+            $modelsConfig = $null
+            $modelsError = $null
+            try {
+                $modelsConfig = Read-ModelsConfig
+            } catch {
+                $modelsError = $_.Exception.Message
+            }
+            $roleNames = @()
+            if ($null -ne $modelsConfig -and $modelsConfig.Contains('roles') -and $null -ne $modelsConfig['roles']) {
+                $roleNames = @($modelsConfig['roles'].Keys)
+            }
+
+            $sharedDetail = $null
+            $offered = $null
             if (-not $cursorCliOk) {
-                $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = 'cursor CLI missing' }) | Out-Null
+                $sharedDetail = 'cursor CLI missing'
             } elseif (-not $delegateOk) {
-                $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = 'models.json missing' }) | Out-Null
+                $sharedDetail = 'models.json missing'
+            } elseif ($null -eq $modelsConfig) {
+                $sharedDetail = if ($modelsError) { $modelsError } else { 'models.json missing' }
             } elseif (-not $loginOk) {
-                $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = 'not logged in' }) | Out-Null
+                $sharedDetail = 'not logged in'
             } else {
-                $delegateDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate'))
-                $modelsPath = Join-Path $delegateDir 'models.json'
-                $required = @(Get-DoctorRequiredModelNames $modelsPath)
                 $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '--list-models')
-                $r = Invoke-DoctorCommand -FilePath $exe -ArgumentList $args
-                if ($r.timedOut) {
-                    $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = 'timed out after 30 s' }) | Out-Null
+                $listArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '--list-models')
+                $listed = Invoke-DoctorCommand -FilePath $exe -ArgumentList $listArgs
+                if ($listed.timedOut) {
+                    $sharedDetail = 'timed out after 30 s'
                 } else {
-                    $lineFirstWords = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                    foreach ($line in ($r.output -split "`n")) {
+                    $offered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($line in ($listed.output -split "`n")) {
                         $t = $line.Trim()
                         if (-not $t) { continue }
                         $fw = ($t -split '\s+', 2)[0]
-                        if ($fw) { $null = $lineFirstWords.Add($fw) }
+                        if ($fw) { $null = $offered.Add($fw) }
                     }
-                    $missing = @($required | Where-Object { -not $lineFirstWords.Contains($_) })
-                    if ($missing.Count -eq 0) {
-                        $checks.Add(@{ name = 'models'; ok = $true; required = $true; detail = "all $($required.Count) models available" }) | Out-Null
-                    } else {
-                        $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = ('missing: ' + ($missing -join ', ')) }) | Out-Null
+                }
+            }
+
+            if ($roleNames.Count -eq 0) {
+                $detail = if ($sharedDetail) { $sharedDetail } elseif ($modelsError) { $modelsError } else { 'models.json missing' }
+                $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = $detail }) | Out-Null
+            } else {
+                foreach ($roleName in $roleNames) {
+                    $roleLabel = [string]$roleName
+                    if ($sharedDetail) {
+                        $checks.Add(@{ name = "role $roleLabel"; ok = $false; required = $true; detail = $sharedDetail }) | Out-Null
+                        continue
                     }
+                    $candidates = Resolve-RoleCandidates -Config $modelsConfig -Role $roleLabel
+                    $parts = [System.Collections.Generic.List[string]]::new()
+                    $anyCursorOk = $false
+                    foreach ($cand in $candidates) {
+                        $agentName = [string]$cand.agent
+                        $modelName = [string]$cand.model
+                        if ($agentName -ceq 'agy') {
+                            $null = $parts.Add('agy: checked later')
+                            continue
+                        }
+                        if ($agentName -cne 'cursor') {
+                            $null = $parts.Add("${agentName} ${modelName}: not checked")
+                            continue
+                        }
+                        if (Test-ModelBlocked -Config $modelsConfig -Model $modelName) {
+                            $null = $parts.Add("${modelName}: blocked")
+                            continue
+                        }
+                        if (-not $offered.Contains($modelName)) {
+                            $null = $parts.Add("${modelName}: not offered")
+                            continue
+                        }
+                        $anyCursorOk = $true
+                    }
+                    $detail = if ($parts.Count -eq 0) { 'ok' } else { ($parts -join '; ') }
+                    $checks.Add(@{ name = "role $roleLabel"; ok = $anyCursorOk; required = $true; detail = $detail }) | Out-Null
                 }
             }
         } catch {

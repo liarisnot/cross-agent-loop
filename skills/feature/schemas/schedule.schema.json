@@ -14,13 +14,14 @@
           "id": { "type": "string" },
           "delegateTaskId": { "type": "string" },
           "profile": { "type": "string" },
+          "role": { "type": "string" },
           "model": { "type": "string" },
           "files": {
             "type": "array",
             "items": { "type": "string" }
           }
         },
-        "required": ["id", "delegateTaskId", "profile", "model", "files"]
+        "required": ["id", "delegateTaskId", "profile", "role", "model", "files"]
       }
     }
   },

@@ -29,6 +29,7 @@
       "id": "fb-schemas-d1-zo-p5",
       "phase": 5,
       "persona": "zoom_out",
+      "role": "judge-a",
       "model": "grok-4.7-medium",
       "standard": "zoom-out-standard.md",
       "done": true
@@ -37,6 +38,7 @@
       "id": "fb-schemas-d1-cm-p5",
       "phase": 5,
       "persona": "comprehension",
+      "role": "preflight",
       "model": "composer-2.5",
       "standard": null,
       "done": false
