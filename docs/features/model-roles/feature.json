@@ -9,6 +9,11 @@
       "quote": "we can lock the design now and move on",
       "sha": "25135f1f6f5b7e7b239b4a98b3e6cdd1bf2ef47b",
       "designBlob": "fd0c79e8713e47da4b6ae3f0e4d0e8afd7fafa2c"
+    },
+    "plan-approved": {
+      "at": "2026-12-03T21:11:14Z",
+      "quote": "approve the plan and build it",
+      "sha": "764b852ffc3d630dd1244382e49f54e1e8e9e86b"
     }
   },
   "summary": "Build docs/designs/model-roles.md (locked 2026-12-03, gate 25135f1) in the design's order. Phase 1 adds the two pure modules nothing calls yet: Roles.psm1 (models.json version 2 reader, role resolution) and AgyUsage.psm1 (agy usage / agy models parsing and quota floors). Phase 2 switches every reader to version 2 in one task (models-v2), then adds -Role, -From and the candidate loop for Cursor candidates (role-loop). Phase 3 adds the agy launch path with a fake agy (D3 prompts, D4 flag list, D5 quota stop, D-C mutex, read-only refusal). Phase 4 adds the sandbox side for agy (grant list, token copy and delete, protected login folder), then -AgyLogin/-AgyLogout, with doctor's agy rows in parallel. Phase 5 updates the skill text, README, HANDOFF and test plan. Lead steps, not tasks: probe P9's result (token refresh after one hour) into docs/test-plan.md, cleanup of the agy-p7 probe worktree and sandbox.json; live checks V1-V6 at sign-off. User steps: one -AgyLogin sign-in in V1 (the user saves the code to the file it names). Deviations from the locked design: none intended. The skills folder is linked to this checkout, so each merge changes the live delegate and feature skills; after models-v2 merges, the lead's own review and lens commands must use the new -Seat a|b|c and no -Model, as the design's D7 states (the stage text itself catches up in phase 5). Gemini lenses are not used for this feature's own build; D8's trial starts after sign-off. Phase tests: phases 1-3 run through -SandboxRun as usual; from phase 4 on, the Sandbox-tagged tests (agy in the sandbox, agy login) self-skip inside a container, so the lead asks the user for one host run of the phase test (logged 'host run: phase <n>, approved: <words>'), as this repo's full suite already needs. Size -TimeoutSec for verify and phase runs at 3600. Error texts for new refusals may change from today's wording; nothing outside the feature's own tests asserts on them.",

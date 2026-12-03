@@ -9,3 +9,5 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T20:34:07Z [stage] design-review -> plan
 - 2026-12-03T20:51:16Z [dismiss] comprehension: Profile column undefined — it is the task's -Profile (code/code-hard), stated in each generated task file; plan format shared by all features
 - 2026-12-03T20:51:17Z [dismiss] comprehension: lead notes in plan summary may confuse workers — the summary is the lead's; task files carry only the brief
+- 2026-12-03T21:11:14Z [gate] plan-approved: "approve the plan and build it"
+- 2026-12-03T21:11:14Z [decision] checkin: on-problems
