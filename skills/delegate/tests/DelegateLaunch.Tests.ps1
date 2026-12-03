@@ -726,6 +726,7 @@ Describe 'unsandboxed delegate' {
         [IO.File]::WriteAllText($modelsPath, $json.Trim() + "`n", [Text.UTF8Encoding]::new($false))
         $envMap = Get-ChildEnv $script:FakeCursor $script:SafeRoot $script:NsLog
         $envMap['XAGENT_MODELS_PATH'] = $modelsPath
+        $envMap['FAKE_CURSOR_MODELS'] = 'fake-worker-model'
         $r = Invoke-DelegateChild -ArgumentList @(
             '-Agent', 'cursor', '-Profile', 'code',
             '-Repo', $script:NsRepo, '-TaskId', 'ns-role', '-TaskFile', $script:TaskFile,
@@ -1647,5 +1648,241 @@ Describe 'environment gate' -Tag Sandbox {
         Test-Path -LiteralPath $venv | Should -BeTrue -Because $because
         (Get-Item -LiteralPath $venv -Force).LinkType | Should -Be 'Junction' -Because $because
         @(@($r.Json.changes) | Where-Object { $null -ne $_ -and (($_ -replace '^.. ', '') -match '(^|/)\.venv/?$') }).Count | Should -Be 0 -Because $because
+    }
+}
+
+Describe 'role candidates' {
+    BeforeDiscovery {
+        $script:RcSkipReason = Get-LaunchSkipReason -Kind Cursor
+        $script:RcSkip = [bool]$script:RcSkipReason
+        if ($script:RcSkip) { Write-Host "role candidates skipped: $script:RcSkipReason" }
+    }
+
+    BeforeAll {
+        $script:RcParent = $null
+        $script:RcRepo = $null
+        $script:RcLog = Join-Path $TestDrive 'rc-log'
+        $script:RcModelsPath = Join-Path $TestDrive 'rc-models.json'
+        New-Item -ItemType Directory -Force -Path $script:RcLog | Out-Null
+        if (Get-LaunchSkipReason -Kind Cursor) { return }
+        $script:RcParent = Join-Path $TestDrive 'rc'
+        $script:RcRepo = Join-Path $script:RcParent 'repo'
+        New-LaunchRepo $script:RcRepo
+        $json = @'
+{
+  "version": 2,
+  "agents": { "agy": { "enabled": true } },
+  "roles": {
+    "worker": [ { "agent": "cursor", "model": "m-one" } ],
+    "worker-hard": [ { "agent": "cursor", "model": "m-hard" } ],
+    "pair": [ { "agent": "cursor", "model": "m-one" }, { "agent": "cursor", "model": "m-two" } ],
+    "judge-a": [ { "agent": "cursor", "model": "m-grok" }, { "agent": "cursor", "model": "m-glm" } ],
+    "mix-agy": [ { "agent": "agy", "model": "gemini-4-neon-medium" }, { "agent": "cursor", "model": "m-two" } ],
+    "blocked-first": [ { "agent": "cursor", "model": "auto" }, { "agent": "cursor", "model": "m-two" } ],
+    "all-bad": [ { "agent": "agy", "model": "gemini-4-neon-medium" }, { "agent": "cursor", "model": "auto" } ]
+  },
+  "profiles": {
+    "code": { "readOnly": false, "role": "worker" },
+    "code-hard": { "readOnly": false, "role": "worker-hard" },
+    "review": { "readOnly": true },
+    "council": { "readOnly": true }
+  },
+  "lenses": { "zoom_out": "judge-a" },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
+}
+'@
+        [IO.File]::WriteAllText($script:RcModelsPath, $json.Trim() + "`n", [Text.UTF8Encoding]::new($false))
+    }
+
+    AfterAll {
+        Remove-LaunchTree -Root $script:RcParent
+    }
+
+    function Get-RcEnv {
+        param(
+            [string]$Models = 'm-one,m-two,m-grok,m-glm,m-hard',
+            [string]$ModelsFail,
+            [switch]$NoModels
+        )
+        $map = Get-ChildEnv $script:FakeCursor $script:SafeRoot $script:RcLog
+        $map['XAGENT_MODELS_PATH'] = $script:RcModelsPath
+        if (-not $NoModels) { $map['FAKE_CURSOR_MODELS'] = $Models }
+        if ($ModelsFail) { $map['FAKE_CURSOR_MODELS_FAIL'] = $ModelsFail }
+        return $map
+    }
+
+    It 'refuses -Role with -Agent or -Model and -From with -Model' -Skip:$script:RcSkip {
+        $envMap = Get-RcEnv
+        $cases = @(
+            @{ Args = @('-Role', 'worker', '-Agent', 'cursor'); Error = '-Role cannot be combined with -Agent or -Model' }
+            @{ Args = @('-Role', 'worker', '-Model', 'm-one', '-Agent', 'cursor'); Error = '-Role cannot be combined with -Agent or -Model' }
+            @{ Args = @('-Profile', 'code', '-Model', 'm-one', '-Agent', 'cursor', '-From', '2'); Error = '-From cannot be combined with -Model' }
+        )
+        foreach ($case in $cases) {
+            $args = @('-Repo', $script:RcRepo, '-TaskId', 'rc-refuse', '-TaskFile', $script:TaskFile, '-NoSandbox') + $case.Args
+            $r = Invoke-DelegateChild -ArgumentList $args -ExtraEnv $envMap
+            $because = Format-DelegateResult $r
+            $r.ExitCode | Should -Be 1 -Because $because
+            $r.Json.error | Should -Be $case.Error -Because $because
+        }
+    }
+
+    It 'resolves -Role worker and the default code profile without -Agent' -Skip:$script:RcSkip {
+        $taskDefault = 'rc-def'
+        $envMap = Get-RcEnv
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'worker', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', $taskDefault, '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.role | Should -Be 'worker' -Because $because
+        $r.Json.candidate | Should -Be 1 -Because $because
+        $r.Json.model | Should -Be 'm-one' -Because $because
+        $r.Json.agent | Should -Be 'cursor' -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+
+        $r2 = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-code-def', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $b2 = Format-DelegateResult $r2
+        $r2.Json.ok | Should -BeTrue -Because $b2
+        $r2.Json.role | Should -Be 'worker' -Because $b2
+        $r2.Json.model | Should -Be 'm-one' -Because $b2
+    }
+
+    It 'uses -From 2 on judge-a for a review persona' -Skip:$script:RcSkip {
+        $envMap = Get-RcEnv
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-From', '2',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-from2', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.role | Should -Be 'judge-a' -Because $because
+        $r.Json.candidate | Should -Be 2 -Because $because
+        $r.Json.model | Should -Be 'm-glm' -Because $because
+    }
+
+    It 'records skip reasons: agent pinned, disabled, blocked, agy, not offered' -Skip:$script:RcSkip {
+        $pinModels = Join-Path $TestDrive 'rc-pin-models.json'
+        $pinJson = (Get-Content -Raw -LiteralPath $script:RcModelsPath) -replace '"role": "worker"', '"role": "mix-agy"'
+        [IO.File]::WriteAllText($pinModels, $pinJson, [Text.UTF8Encoding]::new($false))
+        $envPin = Get-RcEnv
+        $envPin['XAGENT_MODELS_PATH'] = $pinModels
+        $rPin = Invoke-DelegateChild -ArgumentList @(
+            '-Agent', 'cursor', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-pinned', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envPin
+        $bp = Format-DelegateResult $rPin
+        $rPin.Json.ok | Should -BeTrue -Because $bp
+        $rPin.Json.model | Should -Be 'm-two' -Because $bp
+        @($rPin.Json.fallbacks | Where-Object { $_.reason -eq 'agent pinned' }).Count | Should -BeGreaterThan 0 -Because $bp
+
+        $modelsDisabled = $script:RcModelsPath + '.dis'
+        $disabledJson = (Get-Content -Raw -LiteralPath $script:RcModelsPath) -replace '"enabled": true', '"enabled": false'
+        [IO.File]::WriteAllText($modelsDisabled, $disabledJson, [Text.UTF8Encoding]::new($false))
+        $envDis = Get-RcEnv
+        $envDis['XAGENT_MODELS_PATH'] = $modelsDisabled
+        $rDis = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'mix-agy', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-dis', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envDis
+        $bd = Format-DelegateResult $rDis
+        $rDis.Json.fallbacks[0].reason | Should -Be 'agent disabled' -Because $bd
+
+        $envBlk = Get-RcEnv
+        $rBlk = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'blocked-first', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-blk', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envBlk
+        $bb = Format-DelegateResult $rBlk
+        $rBlk.Json.ok | Should -BeTrue -Because $bb
+        $rBlk.Json.fallbacks[0].reason | Should -Be 'blocked' -Because $bb
+        $rBlk.Json.model | Should -Be 'm-two' -Because $bb
+
+        $envAgy = Get-RcEnv
+        $rAgy = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'mix-agy', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-agy', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envAgy
+        $ba = Format-DelegateResult $rAgy
+        $rAgy.Json.fallbacks[0].reason | Should -Be 'agy: not available yet' -Because $ba
+
+        $envNo = Get-RcEnv -Models 'm-two,m-grok,m-glm,m-hard'
+        $rNo = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'pair', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-off', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envNo
+        $bno = Format-DelegateResult $rNo
+        $rNo.Json.ok | Should -BeTrue -Because $bno
+        $rNo.Json.candidate | Should -Be 2 -Because $bno
+        $rNo.Json.fallbacks[0].reason | Should -Be 'not offered' -Because $bno
+    }
+
+    It 'fails open when list-models fails and still runs' -Skip:$script:RcSkip {
+        $envMap = Get-RcEnv -ModelsFail '1'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'worker', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-failopen', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        @($r.Json.sandboxNotes | Where-Object { $_ -like 'list-models failed:*' }).Count | Should -Be 1 -Because $because
+    }
+
+    It 'does not call list-models on a manual -Model run' -Skip:$script:RcSkip {
+        $envMap = Get-RcEnv -ModelsFail '1'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Agent', 'cursor', '-Profile', 'code', '-Model', 'm-one',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-manual', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.role | Should -BeNullOrEmpty -Because $because
+        @($r.Json.sandboxNotes | Where-Object { $_ -like 'list-models failed:*' }).Count | Should -Be 0 -Because $because
+    }
+
+    It 'fails when every candidate is skipped' -Skip:$script:RcSkip {
+        $envMap = Get-RcEnv
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'all-bad', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-all', '-TaskFile', $script:TaskFile,
+            '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.error | Should -Be 'role all-bad: no usable candidate' -Because $because
+        $r.Json.role | Should -Be 'all-bad' -Because $because
+        $r.Json.candidate | Should -BeNullOrEmpty -Because $because
+        @($r.Json.fallbacks).Count | Should -BeGreaterThan 1 -Because $because
+    }
+
+    It 'writes role to runs.jsonl' -Skip:$script:RcSkip {
+        $logDir = Join-Path $TestDrive 'rc-runs-log'
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        $envMap = Get-RcEnv
+        $envMap['XAGENT_LOG_DIR'] = $logDir
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Role', 'worker', '-Profile', 'code',
+            '-Repo', $script:RcRepo, '-TaskId', 'rc-log', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120', '-NoSandbox'
+        ) -ExtraEnv $envMap
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $lines = @(Get-RunLogLines $logDir)
+        $lines.Count | Should -BeGreaterThan 0 -Because $because
+        ($lines[-1] | ConvertFrom-Json).role | Should -Be 'worker' -Because $because
     }
 }

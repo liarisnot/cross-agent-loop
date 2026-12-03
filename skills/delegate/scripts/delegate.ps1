@@ -98,6 +98,12 @@ param(
     [string]$Model,
 
     [Parameter(ParameterSetName = 'Run')]
+    [string]$Role,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [int]$From = 1,
+
+    [Parameter(ParameterSetName = 'Run')]
     [Parameter(ParameterSetName = 'SandboxRun')]
     [ValidateRange(30, 3600)] [int]$TimeoutSec = 900,
 
@@ -148,7 +154,56 @@ Set-StrictMode -Version Latest
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 function Out-Summary([hashtable]$h) { $h | ConvertTo-Json -Depth 6 -Compress; exit 0 }
-function Fail([string]$msg) { @{ ok = $false; error = $msg } | ConvertTo-Json -Compress; exit 1 }
+function Fail([string]$msg, [hashtable]$Extra) {
+    $h = [ordered]@{ ok = $false; error = $msg }
+    if ($null -ne $Extra) {
+        foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
+    }
+    $h | ConvertTo-Json -Depth 6 -Compress; exit 1
+}
+function Invoke-DelegateCursorListModels([string]$Root) {
+    $launcher = Join-Path $Root 'cursor-agent.ps1'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        return @{ ok = $false; reason = 'Cursor CLI not found' }
+    }
+    $stdoutFile = [IO.Path]::GetTempFileName()
+    $stderrFile = [IO.Path]::GetTempFileName()
+    $prevInvoke = $env:CURSOR_INVOKED_AS
+    $env:CURSOR_INVOKED_AS = 'agent.cmd'
+    try {
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $listArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '--list-models')
+        $proc = Start-Process -FilePath $exe -ArgumentList $listArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+        $finished = $proc.WaitForExit(30000)
+        if (-not $finished) {
+            try { $proc.Kill($true) } catch { try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { } }
+            try { $proc.WaitForExit(10000) } catch { }
+            return @{ ok = $false; reason = 'timed out' }
+        }
+        $stdout = [IO.File]::ReadAllText($stdoutFile, [Text.UTF8Encoding]::new($false))
+        $stderr = [IO.File]::ReadAllText($stderrFile, [Text.UTF8Encoding]::new($false))
+        if ($proc.ExitCode -ne 0) {
+            return @{ ok = $false; reason = "exit $($proc.ExitCode)" }
+        }
+        $offered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($line in (($stdout + "`n" + $stderr) -split "`r?`n")) {
+            $t = $line.Trim()
+            if (-not $t) { continue }
+            $fw = ($t -split '\s+', 2)[0]
+            if ($fw) { $null = $offered.Add($fw) }
+        }
+        if ($offered.Count -eq 0) {
+            return @{ ok = $false; reason = 'no models listed' }
+        }
+        return @{ ok = $true; offered = $offered }
+    } finally {
+        if ($null -eq $prevInvoke) { Remove-Item -LiteralPath 'Env:CURSOR_INVOKED_AS' -ErrorAction SilentlyContinue }
+        else { $env:CURSOR_INVOKED_AS = $prevInvoke }
+        if (Test-Path -LiteralPath $stdoutFile) { Remove-Item -LiteralPath $stdoutFile -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $stderrFile) { Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue }
+    }
+}
 function Invoke-Git { param([Parameter(ValueFromRemainingArguments)] $a) $out = & git.exe @a 2>&1; if ($LASTEXITCODE -ne 0) { throw "git $($a -join ' '): $out" }; $out }
 function Remove-Worktree([string]$Path) {
     & git.exe -c core.longpaths=true -C $Repo worktree remove --force $Path 2>&1 | Out-Null
@@ -561,31 +616,86 @@ if ($Cleanup) {
     Out-Summary @{ ok = $true; cleanup = $notes }
 }
 
-if (-not $Agent) { Fail '-Agent is required (cursor)' }
+if ($PSBoundParameters.ContainsKey('Role') -and ($PSBoundParameters.ContainsKey('Agent') -or $PSBoundParameters.ContainsKey('Model'))) {
+    Fail '-Role cannot be combined with -Agent or -Model'
+}
+if ($PSBoundParameters.ContainsKey('Model') -and $PSBoundParameters.ContainsKey('From')) {
+    Fail '-From cannot be combined with -Model'
+}
 if ($Agent -eq 'agy') { Fail '-Agent agy: not available until the agy launch task' }
 if (-not $TaskFile) { Fail '-TaskFile is required' }
 if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { Fail "-TaskFile not found: $TaskFile" }
 $TaskFile = (Resolve-Path -LiteralPath $TaskFile).Path
 
-if (-not $Model) {
+$sandboxNotes = @()
+$cursorRoot = if ($env:XAGENT_CURSOR_ROOT) { $env:XAGENT_CURSOR_ROOT } else { Join-Path $env:LOCALAPPDATA 'cursor-agent' }
+$roleName = $null
+$candidateIndex = $null
+$fallbacks = @()
+$cursorOffered = $null
+
+if ($PSBoundParameters.ContainsKey('Model')) {
+    if (-not $Agent) { Fail '-Agent is required with -Model (cursor)' }
+} else {
     try {
-        $roleName = Get-DefaultRole -Config $cfg -Profile $Profile -Persona $Persona -Seat $Seat
-        $candidates = Resolve-RoleCandidates -Config $cfg -Role $roleName
+        $roleName = Get-DefaultRole -Config $cfg -Profile $Profile -Persona $Persona -Seat $Seat -Role $Role
+        $candidates = Resolve-RoleCandidates -Config $cfg -Role $roleName -From $From
     } catch {
         Fail $_.Exception.Message
     }
+    $pinnedAgent = if ($PSBoundParameters.ContainsKey('Agent')) { $Agent } else { $null }
     $picked = $null
     foreach ($cand in $candidates) {
-        if ([string]$cand.agent -ceq 'cursor') { $picked = [string]$cand.model; break }
+        $cAgent = [string]$cand.agent
+        $cModel = [string]$cand.model
+        $skipReason = $null
+        if ($pinnedAgent -and $cAgent -cne $pinnedAgent) {
+            $skipReason = 'agent pinned'
+        } elseif (-not (Get-AgentEnabled -Config $cfg -Agent $cAgent)) {
+            $skipReason = 'agent disabled'
+        } elseif (Test-ModelBlocked -Config $cfg -Model $cModel) {
+            $skipReason = 'blocked'
+        } elseif ($cAgent -ceq 'agy') {
+            $skipReason = 'agy: not available yet'
+        } elseif ($cAgent -ceq 'cursor') {
+            if ($null -eq $cursorOffered) {
+                $listed = Invoke-DelegateCursorListModels -Root $cursorRoot
+                if ($listed.ok) {
+                    $cursorOffered = $listed.offered
+                } else {
+                    $cursorOffered = $false
+                    $noteReason = [string]$listed.reason
+                    if ($noteReason -eq 'timed out') { $sandboxNotes += 'list-models failed: timed out' }
+                    elseif ($noteReason -like 'exit *') { $sandboxNotes += "list-models failed: $noteReason" }
+                    elseif ($noteReason -eq 'no models listed') { $sandboxNotes += 'list-models failed: no models listed' }
+                    else { $sandboxNotes += "list-models failed: $noteReason" }
+                }
+            }
+            if ($cursorOffered -is [System.Collections.Generic.HashSet[string]] -and -not $cursorOffered.Contains($cModel)) {
+                $skipReason = 'not offered'
+            }
+        }
+        if ($skipReason) {
+            $fallbacks += [ordered]@{ agent = $cAgent; model = $cModel; reason = $skipReason }
+            continue
+        }
+        $picked = $cand
+        break
     }
-    if (-not $picked) { Fail "role ${roleName}: no cursor candidate (agy launch comes later)" }
-    $Model = $picked
+    if (-not $picked) {
+        Fail "role ${roleName}: no usable candidate" @{ role = $roleName; candidate = $null; fallbacks = @($fallbacks) }
+    }
+    $Agent = [string]$picked.agent
+    $Model = [string]$picked.model
+    $candidateIndex = [int]$picked.index
 }
 $blockedPatterns = @()
 if ($cfg.Contains('blockedModelPatterns')) { $blockedPatterns = @($cfg['blockedModelPatterns']) }
-foreach ($pat in $blockedPatterns) {
-    if ($pat -isnot [string] -or [string]::IsNullOrEmpty($pat)) { continue }
-    if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
+if ($PSBoundParameters.ContainsKey('Model')) {
+    foreach ($pat in $blockedPatterns) {
+        if ($pat -isnot [string] -or [string]::IsNullOrEmpty($pat)) { continue }
+        if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
+    }
 }
 $targets = @()
 foreach ($t in @($TargetFile | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
@@ -611,7 +721,6 @@ if ($isReview) {
 
 $envGate = $null; $envLinks = $null; $gateSha = $null
 # ---------- sandbox setup (before any worktree, so a failure leaves none) ----------
-$cursorRoot = if ($env:XAGENT_CURSOR_ROOT) { $env:XAGENT_CURSOR_ROOT } else { Join-Path $env:LOCALAPPDATA 'cursor-agent' }
 $sandboxed = ($Agent -eq 'cursor' -and -not $NoSandbox)
 $runtime = $null
 if ($sandboxed) {
@@ -795,7 +904,6 @@ foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
 
 # ---------- run with timeout ----------
 $ruleFilesRemoved = @()
-$sandboxNotes = @()
 $run = $null
 $slot = $null
 $h = $null
@@ -959,7 +1067,7 @@ $usage.total = $usage.input + $usage.output + $usage.reasoning   # Cursor's own 
 try {
     $logDir = if ($env:XAGENT_LOG_DIR) { $env:XAGENT_LOG_DIR } else { Join-Path $env:LOCALAPPDATA 'xagent' }
     New-Item -ItemType Directory -Force $logDir | Out-Null
-    $rec = [ordered]@{ ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss'); repo = $Repo; taskId = $TaskId; agent = $Agent; profile = $Profile; model = $Model }
+    $rec = [ordered]@{ ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss'); repo = $Repo; taskId = $TaskId; agent = $Agent; profile = $Profile; model = $Model; role = $(if ($roleName) { $roleName } else { $null }) }
     if ($Seat) { $rec.seat = $Seat }
     if ($Feature) { $rec.feature = $Feature }
     $rec.resumed = [bool]$Resume; $rec.seconds = [int]$sw.Elapsed.TotalSeconds; $rec.exitCode = $exitCode; $rec.timedOut = $timedOut; $rec.usage = $usage
@@ -999,6 +1107,9 @@ Out-Summary @{
     ok          = (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
     violation   = $violation
     profile     = $Profile
+    role        = $(if ($roleName) { $roleName } else { $null })
+    candidate   = $candidateIndex
+    fallbacks   = @($fallbacks)
     model       = $Model
     usage       = $usage
     agent       = $Agent
