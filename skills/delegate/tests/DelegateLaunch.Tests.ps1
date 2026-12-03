@@ -172,6 +172,23 @@ function Remove-LaunchTree([string]$Root) {
     Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+function New-FakeAgyExe {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Source
+    )
+    $outDir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $outDir)) {
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    }
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $cmd = "Add-Type -TypeDefinition (Get-Content -Raw '$Source') -OutputAssembly '$Path' -OutputType ConsoleApplication"
+    $compile = & $ps51 -NoProfile -Command $cmd 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Path)) {
+        throw "New-FakeAgyExe: compile failed: $compile"
+    }
+}
+
 function New-FakeCursorRoot {
     param(
         [Parameter(Mandatory)][string]$Destination,
@@ -1768,7 +1785,7 @@ Describe 'role candidates' {
         $r.Json.model | Should -Be 'm-glm' -Because $because
     }
 
-    It 'records skip reasons: agent pinned, disabled, blocked, agy, not offered' -Skip:$script:RcSkip {
+    It 'records skip reasons: agent pinned, disabled, blocked, agy read-only (P7), not offered' -Skip:$script:RcSkip {
         $pinModels = Join-Path $TestDrive 'rc-pin-models.json'
         $pinJson = (Get-Content -Raw -LiteralPath $script:RcModelsPath) -replace '"role": "worker"', '"role": "mix-agy"'
         [IO.File]::WriteAllText($pinModels, $pinJson, [Text.UTF8Encoding]::new($false))
@@ -1815,7 +1832,7 @@ Describe 'role candidates' {
             '-TimeoutSec', '120', '-NoSandbox'
         ) -ExtraEnv $envAgy
         $ba = Format-DelegateResult $rAgy
-        $rAgy.Json.fallbacks[0].reason | Should -Be 'agy: not available yet' -Because $ba
+        $rAgy.Json.fallbacks[0].reason | Should -Be 'agy: read-only (P7)' -Because $ba
 
         $envNo = Get-RcEnv -Models 'm-two,m-grok,m-glm,m-hard'
         $rNo = Invoke-DelegateChild -ArgumentList @(
@@ -1884,5 +1901,581 @@ Describe 'role candidates' {
         $lines = @(Get-RunLogLines $logDir)
         $lines.Count | Should -BeGreaterThan 0 -Because $because
         ($lines[-1] | ConvertFrom-Json).role | Should -Be 'worker' -Because $because
+    }
+}
+
+Describe 'agy candidates' {
+    BeforeAll {
+        $script:AgyParent = Join-Path $TestDrive 'agy'
+        $script:AgyRepo = Join-Path $script:AgyParent 'repo'
+        $script:AgyLog = Join-Path $TestDrive 'agy-run-log'
+        $script:AgyModelsPath = Join-Path $TestDrive 'agy-models.json'
+        $script:AgyRoot = Join-Path $TestDrive 'agy-root'
+        $script:AgyExe = Join-Path $script:AgyRoot 'agy.exe'
+        $script:AgyLogin = Join-Path $TestDrive 'agy-login'
+        $script:FakeAgyScript = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\fake-agy.ps1'))
+        $script:FakeAgyLog = Join-Path $TestDrive 'fake-agy.log'
+        $script:AgyUsageFile = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\agy-usage\usage.txt'))
+        $script:AgyModelsFile = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\models.txt'))
+        New-Item -ItemType Directory -Force -Path $script:AgyLog | Out-Null
+        New-LaunchRepo $script:AgyRepo
+        $tokenDir = Join-Path $script:AgyLogin '.gemini\antigravity-cli'
+        New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+        $script:AgyTokenPath = Join-Path $tokenDir 'antigravity-oauth-token'
+        [IO.File]::WriteAllText($script:AgyTokenPath, 'login-token-v1', [Text.UTF8Encoding]::new($false))
+        $script:AgyRolesJson = @'
+{
+    "solo": [ { "agent": "agy", "model": "g-one" } ],
+    "blocked": [ { "agent": "agy", "model": "auto" } ],
+    "missing": [ { "agent": "agy", "model": "not-a-model" } ],
+    "pair": [ { "agent": "agy", "model": "g-one" }, { "agent": "agy", "model": "auto" } ],
+    "council-a": [ { "agent": "agy", "model": "g-one" } ]
+}
+'@
+        $script:WriteAgyModels = {
+            param([string]$Path, [string]$AgentsJson, [string]$RolesJson)
+            if ([string]::IsNullOrWhiteSpace($RolesJson)) { $RolesJson = $script:AgyRolesJson }
+            $json = @"
+{
+  "version": 2,
+  "agents": $AgentsJson,
+  "roles": $RolesJson,
+  "profiles": {
+    "code": { "readOnly": false, "role": "solo" },
+    "code-hard": { "readOnly": false, "role": "solo" },
+    "review": { "readOnly": true },
+    "council": { "readOnly": true }
+  },
+  "lenses": { "zoom_out": "solo" },
+  "council": { "a": "council-a" },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
+}
+"@
+            [IO.File]::WriteAllText($Path, $json.Trim() + "`n", [Text.UTF8Encoding]::new($false))
+        }
+        & $script:WriteAgyModels $script:AgyModelsPath '{ "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } }'
+        $script:AgySavedEnv = @{}
+        foreach ($name in @(
+                'XAGENT_AGY_ROOT', 'XAGENT_AGY_LOGIN', 'XAGENT_AGY_RETRY_SEC', 'XAGENT_AGY_LOCK_WAIT_SEC',
+                'FAKE_AGY_SCRIPT', 'FAKE_AGY_LOG', 'FAKE_AGY_USAGE_FILE', 'FAKE_AGY_MODELS_FILE', 'FAKE_AGY_RESULT'
+            )) {
+            $script:AgySavedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        New-FakeAgyExe -Path $script:AgyExe -Source ([IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\FakeAgy.cs')))
+        try {
+            $clear = [Threading.Mutex]::new($false, 'xagent.agy')
+            $got = $false
+            try { $got = $clear.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            if ($got) { $clear.ReleaseMutex() }
+            $clear.Dispose()
+        } catch { }
+    }
+
+    AfterAll {
+        Remove-LaunchTree -Root $script:AgyParent
+        foreach ($name in @($script:AgySavedEnv.Keys)) {
+            $old = $script:AgySavedEnv[$name]
+            if ($null -eq $old) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+            else { Set-Item -LiteralPath "Env:$name" -Value $old }
+        }
+        try {
+            $clear = [Threading.Mutex]::new($false, 'xagent.agy')
+            $got = $false
+            try { $got = $clear.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            if ($got) { $clear.ReleaseMutex() }
+            $clear.Dispose()
+        } catch { }
+    }
+
+    function Reset-FakeAgyLog {
+        foreach ($p in @($script:FakeAgyLog, ($script:FakeAgyLog + '.env'))) {
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
+    }
+
+    function Get-AgyEnv {
+        param([hashtable]$Override)
+        $map = @{
+            XAGENT_CURSOR_ROOT    = $script:SafeCursor
+            XAGENT_SANDBOX_ROOT   = $script:SafeRoot
+            XAGENT_LOG_DIR        = $script:AgyLog
+            XAGENT_MODELS_PATH    = $script:AgyModelsPath
+            XAGENT_AGY_ROOT       = $script:AgyRoot
+            XAGENT_AGY_LOGIN      = $script:AgyLogin
+            XAGENT_AGY_RETRY_SEC  = '0'
+            FAKE_AGY_SCRIPT       = $script:FakeAgyScript
+            FAKE_AGY_LOG          = $script:FakeAgyLog
+            FAKE_AGY_USAGE_FILE   = $script:AgyUsageFile
+            FAKE_AGY_MODELS_FILE  = $script:AgyModelsFile
+            FAKE_AGY_RESULT       = 'success'
+        }
+        if ($Override) {
+            foreach ($key in @($Override.Keys)) { $map[$key] = $Override[$key] }
+        }
+        return $map
+    }
+
+    function Write-AgyUsageFile([string]$Path, [int]$FiveHour, [int]$Weekly) {
+        $text = "Gemini Models`tWeekly Limit Remaining`t$Weekly%`t2026-12-09T20:25:30Z`nGemini Models`tFive Hour Limit Remaining`t$FiveHour%`t2026-12-04T01:22:19Z`n"
+        [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
+    }
+
+    function Invoke-AgyCase {
+        param(
+            [Parameter(Mandatory)][string]$TaskId,
+            [Parameter(Mandatory)][string[]]$ArgumentList,
+            [hashtable]$Override,
+            [string]$Repo
+        )
+        if ([string]::IsNullOrWhiteSpace($Repo)) { $Repo = $script:AgyRepo }
+        Reset-FakeAgyLog
+        $map = Get-AgyEnv -Override $Override
+        $full = @('-Repo', $Repo, '-TaskId', $TaskId, '-TaskFile', $script:TaskFile) + $ArgumentList
+        return Invoke-DelegateChild -ArgumentList $full -ExtraEnv $map
+    }
+
+    function Read-FakeAgyLog([string]$Log) {
+        $launches = [System.Collections.Generic.List[object]]::new()
+        $models = 0
+        $usage = 0
+        if (Test-Path -LiteralPath $Log) {
+            foreach ($line in [IO.File]::ReadAllLines($Log)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $argv = @(ConvertFrom-Json -InputObject $line)
+                if ($argv[0] -ceq '-p') { $launches.Add([object]$argv) }
+                elseif ($argv.Count -eq 1 -and $argv[0] -ceq 'models') { $models++ }
+                elseif ($argv.Count -eq 1 -and $argv[0] -ceq 'usage') { $usage++ }
+            }
+        }
+        return @{ launches = $launches; models = $models; usage = $usage }
+    }
+
+    function Enter-AgyTestMutex {
+        $m = [Threading.Mutex]::new($false, 'xagent.agy')
+        $got = $false
+        try { $got = $m.WaitOne(10000) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+        if (-not $got) { $m.Dispose(); throw 'could not acquire xagent.agy for the test' }
+        return $m
+    }
+
+    function Exit-AgyTestMutex($Mutex) {
+        if ($null -eq $Mutex) { return }
+        try { $Mutex.ReleaseMutex() } catch { }
+        try { $Mutex.Dispose() } catch { }
+    }
+
+    function Assert-NoCandidate($Result, [string]$Role, [string]$Reason) {
+        $because = Format-DelegateResult $Result
+        $Result.ExitCode | Should -Be 1 -Because $because
+        $Result.Json.ok | Should -BeFalse -Because $because
+        $Result.Json.error | Should -Be "role ${Role}: no usable candidate" -Because $because
+        $Result.Json.candidate | Should -BeNullOrEmpty -Because $because
+        $Result.Json.fallbacks[0].reason | Should -Be $Reason -Because $because
+    }
+
+    It 'skips an agy candidate for pinned, disabled, blocked, and read-only (P7)' {
+        $rPin = Invoke-AgyCase -TaskId 'agy-pin' -ArgumentList @('-Agent', 'cursor', '-Profile', 'code', '-TimeoutSec', '30')
+        Assert-NoCandidate $rPin 'solo' 'agent pinned'
+
+        $disabled = Join-Path $TestDrive 'agy-disabled.json'
+        & $script:WriteAgyModels $disabled '{ "agy": { "enabled": false, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } }'
+        $rDis = Invoke-AgyCase -TaskId 'agy-dis' -ArgumentList @('-Role', 'solo', '-Profile', 'code', '-TimeoutSec', '30') -Override @{ XAGENT_MODELS_PATH = $disabled }
+        Assert-NoCandidate $rDis 'solo' 'agent disabled'
+
+        $rBlk = Invoke-AgyCase -TaskId 'agy-blk' -ArgumentList @('-Role', 'blocked', '-Profile', 'code', '-TimeoutSec', '30')
+        Assert-NoCandidate $rBlk 'blocked' 'blocked'
+
+        $rRo = Invoke-AgyCase -TaskId 'agy-ro' -ArgumentList @('-Role', 'solo', '-Profile', 'code', '-TimeoutSec', '30')
+        Assert-NoCandidate $rRo 'solo' 'agy: read-only (P7)'
+    }
+
+    It 'skips when agy is not signed in, the model is not offered, or models are unknown' {
+        $emptyLogin = Join-Path $TestDrive 'agy-login-empty'
+        New-Item -ItemType Directory -Force -Path $emptyLogin | Out-Null
+        $rSign = Invoke-AgyCase -TaskId 'agy-sign' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ XAGENT_AGY_LOGIN = $emptyLogin }
+        Assert-NoCandidate $rSign 'solo' 'agy: not signed in; run delegate.ps1 -AgyLogin'
+
+        $rOff = Invoke-AgyCase -TaskId 'agy-off' -ArgumentList @('-Role', 'missing', '-Profile', 'review', '-TimeoutSec', '30')
+        Assert-NoCandidate $rOff 'missing' 'not offered'
+
+        $badModels = Join-Path $TestDrive 'agy-bad-models.txt'
+        [IO.File]::WriteAllText($badModels, "not a models line`n", [Text.UTF8Encoding]::new($false))
+        $rUnk = Invoke-AgyCase -TaskId 'agy-munk' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ FAKE_AGY_MODELS_FILE = $badModels }
+        Assert-NoCandidate $rUnk 'solo' 'agy: models unknown (malformed models line)'
+    }
+
+    It 'skips on the quota floor, unknown usage, configured floors, and the default floor of 5' {
+        $lowFive = Join-Path $TestDrive 'agy-usage-five.txt'
+        Write-AgyUsageFile $lowFive 5 99
+        $rFive = Invoke-AgyCase -TaskId 'agy-q5' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ FAKE_AGY_USAGE_FILE = $lowFive }
+        Assert-NoCandidate $rFive 'solo' 'quota: five-hour 5%'
+
+        $lowWeek = Join-Path $TestDrive 'agy-usage-week.txt'
+        Write-AgyUsageFile $lowWeek 80 4
+        $rWeek = Invoke-AgyCase -TaskId 'agy-qw' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ FAKE_AGY_USAGE_FILE = $lowWeek }
+        Assert-NoCandidate $rWeek 'solo' 'quota: weekly 4%'
+
+        $badUsage = Join-Path $TestDrive 'agy-usage-bad.txt'
+        [IO.File]::WriteAllText($badUsage, "not usage`n", [Text.UTF8Encoding]::new($false))
+        $rBad = Invoke-AgyCase -TaskId 'agy-qu' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ FAKE_AGY_USAGE_FILE = $badUsage }
+        Assert-NoCandidate $rBad 'solo' 'quota: unknown (missing Gemini Models usage line)'
+
+        $floor50 = Join-Path $TestDrive 'agy-floor50.json'
+        & $script:WriteAgyModels $floor50 '{ "agy": { "enabled": true, "fiveHourFloorPercent": 50, "weeklyFloorPercent": 50 } }'
+        $at40 = Join-Path $TestDrive 'agy-usage-40.txt'
+        Write-AgyUsageFile $at40 40 90
+        $r50 = Invoke-AgyCase -TaskId 'agy-q50' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ XAGENT_MODELS_PATH = $floor50; FAKE_AGY_USAGE_FILE = $at40 }
+        Assert-NoCandidate $r50 'solo' 'quota: five-hour 40%'
+
+        $noFloor = Join-Path $TestDrive 'agy-nofloor.json'
+        & $script:WriteAgyModels $noFloor '{ "agy": { "enabled": true } }'
+        $at5 = Join-Path $TestDrive 'agy-usage-def5.txt'
+        Write-AgyUsageFile $at5 5 99
+        $rDef = Invoke-AgyCase -TaskId 'agy-qdef' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{ XAGENT_MODELS_PATH = $noFloor; FAKE_AGY_USAGE_FILE = $at5 }
+        Assert-NoCandidate $rDef 'solo' 'quota: five-hour 5%'
+
+        $at6 = Join-Path $TestDrive 'agy-usage-def6.txt'
+        Write-AgyUsageFile $at6 6 99
+        $held = Enter-AgyTestMutex
+        try {
+            $rAbove = Invoke-AgyCase -TaskId 'agy-q6' -ArgumentList @('-Role', 'pair', '-Profile', 'review', '-TimeoutSec', '30') -Override @{
+                XAGENT_MODELS_PATH = $noFloor
+                FAKE_AGY_USAGE_FILE = $at6
+                XAGENT_AGY_LOCK_WAIT_SEC = '1'
+            }
+        } finally {
+            Exit-AgyTestMutex $held
+        }
+        Assert-NoCandidate $rAbove 'pair' 'agy: busy'
+    }
+
+    It 'skips with agy: busy when a later candidate exists and the mutex is held' {
+        $held = Enter-AgyTestMutex
+        try {
+            $busyModels = Join-Path $TestDrive 'agy-busy.json'
+            $busyRoles = @'
+{ "solo": [ { "agent": "agy", "model": "g-one" }, { "agent": "agy", "model": "auto" } ] }
+'@
+            & $script:WriteAgyModels $busyModels '{ "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } }' $busyRoles
+            $r = Invoke-AgyCase -TaskId 'agy-busy' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30') -Override @{
+                XAGENT_MODELS_PATH = $busyModels
+                XAGENT_AGY_LOCK_WAIT_SEC = '1'
+            }
+        } finally {
+            Exit-AgyTestMutex $held
+        }
+        Assert-NoCandidate $r 'solo' 'agy: busy'
+        $because = Format-DelegateResult $r
+        $r.Json.fallbacks[1].reason | Should -Be 'blocked' -Because $because
+    }
+
+    It 'fails with agy: busy when the mutex is held and no later candidate exists' {
+        $held = Enter-AgyTestMutex
+        try {
+            $r = Invoke-AgyCase -TaskId 'agy-bonly' -ArgumentList @('-Role', 'solo', '-Profile', 'review', '-TimeoutSec', '30')
+        } finally {
+            Exit-AgyTestMutex $held
+        }
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.error | Should -Be 'agy: busy' -Because $because
+        $r.Json.waitingForAgySec | Should -BeGreaterOrEqual 1 -Because $because
+    }
+
+    It 'records waitingForAgySec when the mutex is released during the wait' {
+        $owned = Join-Path $TestDrive 'agy-wait-owned.txt'
+        if (Test-Path -LiteralPath $owned) { Remove-Item -LiteralPath $owned -Force }
+        $held = Enter-AgyTestMutex
+        $released = $false
+        try {
+            Reset-FakeAgyLog
+            $map = Get-AgyEnv
+            $map['XAGENT_LOG_DIR'] = Join-Path $TestDrive 'agy-wait-log'
+            New-Item -ItemType Directory -Force -Path $map['XAGENT_LOG_DIR'] | Out-Null
+            $started = Start-DelegateChild -ArgumentList @(
+                '-Repo', $script:AgyRepo, '-TaskId', 'agy-wait', '-TaskFile', $script:TaskFile,
+                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60'
+            ) -ExtraEnv $map
+            $deadline = (Get-Date).AddSeconds(40)
+            $lines = 0
+            do {
+                Start-Sleep -Milliseconds 200
+                if (Test-Path -LiteralPath $script:FakeAgyLog) {
+                    $lines = @([IO.File]::ReadAllLines($script:FakeAgyLog) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+                }
+            } until ($lines -ge 2 -or (Get-Date) -gt $deadline)
+            if ($lines -lt 2) { throw 'agy pre-checks did not reach the mutex' }
+            Start-Sleep -Seconds 3
+            $held.ReleaseMutex()
+            $released = $true
+            $proc = $started.Process
+            if (-not $proc.WaitForExit(120000)) {
+                try { $proc.Kill($true) } catch { }
+                throw 'delegate.ps1 did not exit while waiting for agy'
+            }
+            $stdout = $started.Stdout.GetAwaiter().GetResult()
+            $stderr = $started.Stderr.GetAwaiter().GetResult()
+            $jsonLine = @($stdout -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') }) | Select-Object -Last 1
+            $json = $jsonLine | ConvertFrom-Json
+            $r = [pscustomobject]@{ ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; Json = $json }
+        } finally {
+            if (-not $released) { Exit-AgyTestMutex $held }
+            else { try { $held.Dispose() } catch { } }
+        }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.waitingForAgySec | Should -BeGreaterOrEqual 1 -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
+    }
+
+    It 'treats an abandoned mutex as acquired' {
+        $owned = Join-Path $TestDrive 'agy-abandon-owned.txt'
+        $holderScript = Join-Path $TestDrive 'hold-xagent-agy.ps1'
+        if (Test-Path -LiteralPath $owned) { Remove-Item -LiteralPath $owned -Force }
+        $holderBody = @'
+$m = New-Object System.Threading.Mutex($false, 'xagent.agy')
+[void]$m.WaitOne()
+Set-Content -LiteralPath 'OWNED' -Value 'owned'
+Start-Sleep -Seconds 120
+'@
+        [IO.File]::WriteAllText($holderScript, ($holderBody.Replace('OWNED', $owned)), [Text.UTF8Encoding]::new($false))
+        $holder = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList @('-NoProfile', '-File', $holderScript) -PassThru -WindowStyle Hidden
+        try {
+            $deadline = (Get-Date).AddSeconds(20)
+            while (-not (Test-Path -LiteralPath $owned) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            if (-not (Test-Path -LiteralPath $owned)) { throw 'holder did not acquire xagent.agy' }
+            Reset-FakeAgyLog
+            $map = Get-AgyEnv
+            $map['XAGENT_LOG_DIR'] = Join-Path $TestDrive 'agy-abandon-log'
+            New-Item -ItemType Directory -Force -Path $map['XAGENT_LOG_DIR'] | Out-Null
+            $started = Start-DelegateChild -ArgumentList @(
+                '-Repo', $script:AgyRepo, '-TaskId', 'agy-abn', '-TaskFile', $script:TaskFile,
+                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60'
+            ) -ExtraEnv $map
+            $deadline = (Get-Date).AddSeconds(40)
+            $lines = 0
+            do {
+                Start-Sleep -Milliseconds 200
+                if (Test-Path -LiteralPath $script:FakeAgyLog) {
+                    $lines = @([IO.File]::ReadAllLines($script:FakeAgyLog) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+                }
+            } until ($lines -ge 2 -or (Get-Date) -gt $deadline)
+            if ($lines -lt 2) { throw 'agy pre-checks did not reach the mutex' }
+            Start-Sleep -Seconds 1
+            Stop-Process -Id $holder.Id -Force
+            try { $holder.WaitForExit(10000) | Out-Null } catch { }
+            $proc = $started.Process
+            if (-not $proc.WaitForExit(120000)) {
+                try { $proc.Kill($true) } catch { }
+                throw 'delegate.ps1 did not exit after the abandoned mutex'
+            }
+            $stdout = $started.Stdout.GetAwaiter().GetResult()
+            $stderr = $started.Stderr.GetAwaiter().GetResult()
+            $jsonLine = @($stdout -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') }) | Select-Object -Last 1
+            $json = $jsonLine | ConvertFrom-Json
+            $r = [pscustomobject]@{ ExitCode = $proc.ExitCode; Stdout = $stdout; Stderr = $stderr; Json = $json }
+        } finally {
+            if (-not $holder.HasExited) { Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue }
+        }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        @($r.Json.sandboxNotes) -contains 'agy lock was abandoned by a dead run' | Should -BeTrue -Because $because
+        @($r.Json.sandboxNotes) -contains 'agy: unsandboxed until phase 4' | Should -BeTrue -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
+    }
+
+    It 'launches a review lens with the D4 flags, relative schema, token copy, and mapped usage' {
+        $logDir = Join-Path $TestDrive 'agy-lens-log'
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        $before = [IO.File]::ReadAllBytes($script:AgyTokenPath)
+        $r = Invoke-AgyCase -TaskId 'agy-lens' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ XAGENT_LOG_DIR = $logDir }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.model | Should -Be 'g-one' -Because $because
+        $r.Json.role | Should -Be 'solo' -Because $because
+        $r.Json.candidate | Should -Be 1 -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
+        $r.Json.cliStatus | Should -Be 'SUCCESS' -Because $because
+        $r.Json.sandboxed | Should -BeFalse -Because $because
+        $r.Json.PSObject.Properties.Name -contains 'waitingForAgySec' | Should -BeFalse -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+        @($r.Json.sandboxNotes) -contains 'agy: unsandboxed until phase 4' | Should -BeTrue -Because $because
+        (Split-Path $r.Json.worktree -Leaf) | Should -Be 'agy-lens-agy' -Because $because
+
+        $review = [IO.File]::ReadAllText($r.Json.reviewFile)
+        $review | Should -Match 'Verdict: ready' -Because $because
+        $review | Should -Match 'agent: agy' -Because $because
+
+        $schema = Join-Path $r.Json.worktree '.xagent\review.schema.json'
+        Test-Path -LiteralPath $schema -PathType Leaf | Should -BeTrue -Because $because
+        $src = Join-Path $script:SkillDir 'review.schema.json'
+        (Get-FileHash -LiteralPath $schema -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -Because $because
+
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.models | Should -Be 1 -Because $because
+        $seen.usage | Should -Be 1 -Because $because
+        $seen.launches.Count | Should -Be 1 -Because $because
+        $launch = @($seen.launches[0])
+        $launch.Count | Should -Be 10 -Because $because
+        $launch[0] | Should -Be '-p' -Because $because
+        $launch[2] | Should -Be '--output-format' -Because $because
+        $launch[3] | Should -Be 'json' -Because $because
+        $launch[4] | Should -Be '--json-schema' -Because $because
+        $launch[5] | Should -Be '.xagent/review.schema.json' -Because $because
+        $launch[6] | Should -Be '--model' -Because $because
+        $launch[7] | Should -Be 'g-one' -Because $because
+        $launch[8] | Should -Be '--mode' -Because $because
+        $launch[9] | Should -Be 'plan' -Because $because
+        @($launch | Where-Object { $_ -like '-*' }) | Should -Be @('-p', '--output-format', '--json-schema', '--model', '--mode') -Because $because
+        ([string]$launch[1]) | Should -Match '^\s*Read \.xagent/task-\d{8}-\d{6}\.md' -Because $because
+        ([string]$launch[1]).Contains('Do nothing') | Should -BeFalse -Because $because
+        $promptFile = Get-ChildItem -LiteralPath (Join-Path $script:AgyRepo '.xagent\runs\agy-lens') -Filter '*.prompt.txt' | Select-Object -First 1
+        [IO.File]::ReadAllText($promptFile.FullName).StartsWith([string]$launch[1]) | Should -BeTrue -Because $because
+
+        $envRows = @()
+        foreach ($line in [IO.File]::ReadAllLines($script:FakeAgyLog + '.env')) {
+            if (-not [string]::IsNullOrWhiteSpace($line)) { $envRows += ($line | ConvertFrom-Json) }
+        }
+        $loginFull = [IO.Path]::GetFullPath($script:AgyLogin).TrimEnd('\')
+        $homeFull = [IO.Path]::GetFullPath((Join-Path $r.Json.worktree '.xagent\agy-home')).TrimEnd('\')
+        $loginRow = @($envRows | Where-Object { [IO.Path]::GetFullPath([string]$_.userprofile).TrimEnd('\') -eq $loginFull })
+        $loginRow.Count | Should -BeGreaterThan 0 -Because $because
+        @($loginRow | Where-Object { $_.token -eq $true }).Count | Should -BeGreaterThan 0 -Because $because
+        $homeRow = @($envRows | Where-Object { [IO.Path]::GetFullPath([string]$_.userprofile).TrimEnd('\') -eq $homeFull })
+        $homeRow.Count | Should -Be 1 -Because $because
+        $homeRow[0].token | Should -BeTrue -Because $because
+        Test-Path -LiteralPath (Join-Path $homeFull '.gemini\antigravity-cli\antigravity-oauth-token') | Should -BeFalse -Because $because
+        Test-Path -LiteralPath $homeFull -PathType Container | Should -BeTrue -Because $because
+        $after = [IO.File]::ReadAllBytes($script:AgyTokenPath)
+        [Convert]::ToBase64String($before) | Should -Be ([Convert]::ToBase64String($after)) -Because $because
+
+        $rec = @(Get-RunLogLines $logDir)[-1] | ConvertFrom-Json
+        $rec.usage.input | Should -Be 100 -Because $because
+        $rec.usage.output | Should -Be 20 -Because $because
+        $rec.usage.reasoning | Should -Be 5 -Because $because
+        $rec.usage.cacheRead | Should -Be 7 -Because $because
+        $rec.usage.cacheWrite | Should -Be 0 -Because $because
+        $rec.usage.total | Should -Be 125 -Because $because
+        $r.Json.usage.input | Should -Be 100 -Because $because
+        $r.Json.usage.total | Should -Be 125 -Because $because
+    }
+
+    It 'ends an ordinary agy failure without falling through to another candidate' {
+        $r = Invoke-AgyCase -TaskId 'agy-fail' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_RESULT = 'fail' }
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -BeNullOrEmpty -Because $because
+        $r.Json.exitCode | Should -Be 1 -Because $because
+        $r.Json.cliStatus | Should -Be 'FAILURE' -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-2' -Because $because
+        $r.Json.candidate | Should -Be 1 -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+    }
+
+    It 'refuses the manual agy path without -NoSandbox, on a write profile, and with -Role' {
+        $cases = @(
+            @{
+                Args = @('-Agent', 'agy', '-Model', 'g-one', '-Profile', 'review', '-Persona', 'zoom_out')
+                Error = '-Agent agy -Model needs -NoSandbox (debug only); use a role'
+            }
+            @{
+                Args = @('-Agent', 'agy', '-Model', 'g-one', '-Profile', 'code', '-NoSandbox')
+                Error = '-Agent agy: read-only profiles only (P7)'
+            }
+            @{
+                Args = @('-Agent', 'agy', '-Model', 'g-one', '-Profile', 'code-hard', '-NoSandbox')
+                Error = '-Agent agy: read-only profiles only (P7)'
+            }
+            @{
+                Args = @('-Agent', 'agy', '-Model', 'g-one', '-Profile', 'code')
+                Error = '-Agent agy -Model needs -NoSandbox (debug only); use a role'
+            }
+            @{
+                Args = @('-Role', 'solo', '-Agent', 'agy', '-Profile', 'review')
+                Error = '-Role cannot be combined with -Agent or -Model'
+            }
+            @{
+                Args = @('-Role', 'solo', '-Model', 'g-one', '-Agent', 'agy', '-Profile', 'review')
+                Error = '-Role cannot be combined with -Agent or -Model'
+            }
+        )
+        foreach ($case in $cases) {
+            $r = Invoke-AgyCase -TaskId 'agy-ref' -ArgumentList ($case.Args + @('-TimeoutSec', '30'))
+            $because = Format-DelegateResult $r
+            $r.ExitCode | Should -Be 1 -Because $because
+            $r.Json.error | Should -Be $case.Error -Because $because
+        }
+    }
+
+    It 'runs the manual debug path without offered or quota checks' {
+        $models = Join-Path $TestDrive 'agy-models-other.txt'
+        [IO.File]::WriteAllText($models, "Fetching available models...`nother-model`tOther`n", [Text.UTF8Encoding]::new($false))
+        $usage = Join-Path $TestDrive 'agy-usage-zero.txt'
+        Write-AgyUsageFile $usage 0 0
+        $r = Invoke-AgyCase -TaskId 'agy-man' -ArgumentList @(
+            '-Agent', 'agy', '-Model', 'g-one', '-Profile', 'review', '-Persona', 'zoom_out', '-NoSandbox', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_MODELS_FILE = $models; FAKE_AGY_USAGE_FILE = $usage }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.role | Should -BeNullOrEmpty -Because $because
+        $r.Json.candidate | Should -BeNullOrEmpty -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.model | Should -Be 'g-one' -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.models | Should -Be 0 -Because $because
+        $seen.usage | Should -Be 0 -Because $because
+        $seen.launches.Count | Should -Be 1 -Because $because
+        @($seen.launches[0])[7] | Should -Be 'g-one' -Because $because
+        $agyHomeDir = Join-Path $r.Json.worktree '.xagent\agy-home'
+        Test-Path -LiteralPath $agyHomeDir -PathType Container | Should -BeTrue -Because $because
+        Test-Path -LiteralPath (Join-Path $agyHomeDir '.gemini\antigravity-cli\antigravity-oauth-token') | Should -BeFalse -Because $because
+    }
+
+    It 'names a council worktree by seat and passes the council schema and --conversation' {
+        $r = Invoke-AgyCase -TaskId 'agy-cou' -ArgumentList @(
+            '-Profile', 'council', '-Seat', 'a', '-Resume', 'conv-keep', '-TimeoutSec', '120'
+        )
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.seat | Should -Be 'a' -Because $because
+        $r.Json.role | Should -Be 'council-a' -Because $because
+        (Split-Path $r.Json.worktree -Leaf) | Should -Be 'agy-cou-a' -Because $because
+        $r.Json.result.verdict | Should -Be 'ready' -Because $because
+        $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
+        $schema = Join-Path $r.Json.worktree '.xagent\council.schema.json'
+        Test-Path -LiteralPath $schema -PathType Leaf | Should -BeTrue -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $launch = @($seen.launches[0])
+        $launch.Count | Should -Be 12 -Because $because
+        $launch[5] | Should -Be '.xagent/council.schema.json' -Because $because
+        $launch[8] | Should -Be '--mode' -Because $because
+        $launch[9] | Should -Be 'plan' -Because $because
+        $launch[10] | Should -Be '--conversation' -Because $because
+        $launch[11] | Should -Be 'conv-keep' -Because $because
+        ([string]$launch[1]) | Should -Match 'NEW ROUND from the lead' -Because $because
+    }
+
+    It 'removes an agy read-only worktree on -Cleanup' {
+        # git records the repo as its own toplevel spelling. Cleanup compares that spelling to the directory.
+        $gitTop = ((& git.exe -C $script:AgyRepo rev-parse --show-toplevel) | Select-Object -First 1).Trim() -replace '/', '\'
+        $wtRoot = Join-Path (Split-Path $gitTop -Parent) ((Split-Path $gitTop -Leaf) + '.xagent')
+        $wt = Join-Path $wtRoot 'agy-clean-agy'
+        New-Item -ItemType Directory -Force -Path $wtRoot | Out-Null
+        Invoke-LaunchGit -ArgumentList @('-C', $gitTop, 'worktree', 'add', '--detach', $wt, 'HEAD')
+        $r = Invoke-AgyCase -TaskId 'agy-clean' -Repo $gitTop -ArgumentList @('-Cleanup', '-Profile', 'review')
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        (Test-Path -LiteralPath $wt) | Should -BeFalse -Because $because
+        (@($r.Json.cleanup) -join "`n") | Should -Match 'agy-clean-agy' -Because $because
     }
 }
