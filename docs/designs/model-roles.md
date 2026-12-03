@@ -1,7 +1,7 @@
 # `model-roles`: swap any model in one file, and bring Gemini back
 
 *   **Author:** Eugene Chin
-*   **Status:** Draft
+*   **Status:** Approved
 *   **Date:** 2026-12-02 (revised 2026-12-03 after design review round 1)
 
 --------------------------------------------------------------------------------
