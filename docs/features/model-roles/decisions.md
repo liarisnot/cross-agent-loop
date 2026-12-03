@@ -19,3 +19,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T22:15:57Z [decision] role-loop: readiness preflight (1 blocker, 5 majors) resolved in the task file: -Model needs -Agent, refusal texts/placement, Fail extra fields, notes hoisted, launcher as run path, own Describe with fixture roles
 - 2026-12-03T22:28:54Z [decision] host runs: standing approval for this build, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-03T22:29:01Z [decision] host run: role-loop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-03T22:29:50Z [decision] host run: phase 2, approved: standing approval for this build
