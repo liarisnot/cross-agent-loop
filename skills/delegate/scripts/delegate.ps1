@@ -25,6 +25,8 @@
       and does not start a worker.
     - -SandboxEnv [-Apply] [-Rebuild <project>] reports or builds the repo's sandbox Python environments at -Base.
     - -SandboxRun -Command <cmd> runs one plain command in the sandbox with the repo's environments (no Cursor worker).
+    - -AgyLogin [-TimeoutSec <seconds>] signs agy in. It prints one JSON line, and a waiting line once the link is ready. It does not take -Repo.
+    - -AgyLogout deletes the agy login folder and prints one JSON line. It does not take -Repo.
 
   Layout:
     <repo>\.xagent\runs\<TaskId>\<stamp>-<Seat|Agent>.{prompt.txt,stdout.json,stderr.txt,pid}
@@ -46,6 +48,8 @@
   pwsh -NoProfile -File delegate.ps1 -SandboxCheck -Release
   pwsh -NoProfile -File delegate.ps1 -SandboxEnv -Repo D:\proj
   pwsh -NoProfile -File delegate.ps1 -SandboxRun -Repo D:\proj -Command "pytest -q"
+  pwsh -NoProfile -File delegate.ps1 -AgyLogin
+  pwsh -NoProfile -File delegate.ps1 -AgyLogout
 #>
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
@@ -105,6 +109,7 @@ param(
 
     [Parameter(ParameterSetName = 'Run')]
     [Parameter(ParameterSetName = 'SandboxRun')]
+    [Parameter(ParameterSetName = 'AgyLogin')]
     [ValidateRange(30, 3600)] [int]$TimeoutSec = 900,
 
     [Parameter(ParameterSetName = 'Run')]
@@ -144,7 +149,13 @@ param(
     [string[]]$Reserve,
 
     [Parameter(ParameterSetName = 'Check')]
-    [switch]$Release
+    [switch]$Release,
+
+    [Parameter(Mandatory, ParameterSetName = 'AgyLogin')]
+    [switch]$AgyLogin,
+
+    [Parameter(Mandatory, ParameterSetName = 'AgyLogout')]
+    [switch]$AgyLogout
 )
 
 $ErrorActionPreference = 'Stop'
@@ -422,6 +433,24 @@ function Test-DelegatePathEqual([string]$A, [string]$B) {
     [string]::Equals((Get-DelegateNormalizedPath $A), (Get-DelegateNormalizedPath $B), [StringComparison]::OrdinalIgnoreCase)
 }
 
+# $Login is already a full path with the trailing slash trimmed. Do not call GetFullPath on it:
+# GetFullPath('C:') is the current directory, not the drive root.
+function Test-DelegateAgyLoginDedicated([string]$Login) {
+    $full = ([string]$Login).TrimEnd('\', '/')
+    if ([string]::IsNullOrWhiteSpace($full)) { return $false }
+    $root = [IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrEmpty($root)) {
+        if ([string]::Equals($full, $root.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $profile = Get-DelegateNormalizedPath $env:USERPROFILE
+        if ([string]::Equals($full, $profile, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $prefix = $full.TrimEnd('\') + '\'
+        if ($profile.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
+}
+
 function Add-DelegateVenvExclude([string]$ExcludePath) {
     $parent = Split-Path $ExcludePath -Parent
     if (-not (Test-Path -LiteralPath $parent)) {
@@ -551,6 +580,56 @@ if ($PSCmdlet.ParameterSetName -eq 'Check') {
     $check | ConvertTo-Json -Depth 8 -Compress
     if ($check.ok) { exit 0 }
     exit 1
+}
+
+# ---------- agy login / logout ----------
+# Before $Repo is resolved. Neither branch writes runs.jsonl or a pid file.
+if ($PSCmdlet.ParameterSetName -eq 'AgyLogin') {
+    $agyTimeout = 900
+    if ($PSBoundParameters.ContainsKey('TimeoutSec')) { $agyTimeout = $TimeoutSec }
+    try {
+        Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
+        Import-DelegateSandbox
+        $result = Invoke-SandboxAgyLogin -TimeoutSec $agyTimeout -OnWaiting {
+            param($Url, $CodeFile)
+            $waiting = [ordered]@{ status = 'waiting'; url = [string]$Url; codeFile = [string]$CodeFile }
+            [Console]::Out.WriteLine(($waiting | ConvertTo-Json -Compress))
+            [Console]::Out.Flush()
+        }
+        $line = [ordered]@{ status = [string]$result.status }
+        if ($line.status -ne 'signed-in') {
+            $err = ''
+            if ($result -is [System.Collections.IDictionary] -and $result.Contains('error') -and $null -ne $result['error']) {
+                $err = [string]$result['error']
+            }
+            $line.error = $err
+        }
+        $line | ConvertTo-Json -Compress
+        if ($line.status -eq 'signed-in') { exit 0 }
+        exit 1
+    } catch {
+        [ordered]@{ status = 'failed'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+        exit 1
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'AgyLogout') {
+    try {
+        Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
+        $login = Get-AgyLoginFolder
+        if (-not (Test-DelegateAgyLoginDedicated $login)) {
+            [ordered]@{ status = 'failed'; error = "agy login folder must be a dedicated folder: $login" } | ConvertTo-Json -Compress
+            exit 1
+        }
+        if (Test-Path -LiteralPath $login) {
+            Remove-Item -LiteralPath $login -Recurse -Force
+        }
+        [ordered]@{ status = 'signed-out' } | ConvertTo-Json -Compress
+        exit 0
+    } catch {
+        [ordered]@{ status = 'failed'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+        exit 1
+    }
 }
 
 # ---------- resolve repo & worktree paths ----------

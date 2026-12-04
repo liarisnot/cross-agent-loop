@@ -1912,6 +1912,63 @@ function Copy-SandboxLoginFile([string]$Source, [string]$Destination, [bool]$Rea
     }
 }
 
+function Set-SandboxRunGrants {
+    param(
+        [Parameter(Mandatory)]$Slot,
+        [Parameter(Mandatory)][string]$Letter,
+        [Parameter(Mandatory)]$Rows,
+        [Parameter(Mandatory)]$Seen,
+        [Parameter(Mandatory)][string]$WorktreeFull,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$RuntimeVersion
+    )
+    $ledgerPath = Join-Path $script:SandboxDir "slot-$letter.json"
+    if (Test-Path -LiteralPath $ledgerPath -PathType Leaf) {
+        $old = Read-SandboxLedger -Path $ledgerPath
+        if ($null -ne $old) {
+            foreach ($row in @(Get-ObjectProperty $old 'grants')) {
+                if ($null -eq $row) { continue }
+                $oldPath = Get-ObjectProperty $row 'path'
+                $oldSpec = Get-ObjectProperty $row 'spec'
+                if ($null -eq $oldPath -or $null -eq $oldSpec) { continue }
+                Add-SandboxGrantRow $rows $seen ([string]$oldPath) ([string]$oldSpec)
+            }
+        }
+    }
+
+    Write-SandboxLedger -Path $ledgerPath -Ledger ([ordered]@{
+        slot = $letter
+        sid = [string]$Slot.sid
+        pid = $PID
+        startTime = (Get-Process -Id $PID).StartTime
+        runtimeVersion = $runtimeVersion
+        worktree = $worktreeFull
+        grants = $rows.ToArray()
+    })
+
+    # No /T. A missing path stays in the ledger; removal skips it too.
+    $sid = [string]$Slot.sid
+    Invoke-SandboxAclLocked {
+    foreach ($row in $rows) {
+        $pathText = [string]$row.path
+        if ([string]::IsNullOrWhiteSpace($pathText)) { continue }
+        if (-not (Test-Path -LiteralPath $pathText)) { continue }
+        if ([string]$row.spec -eq 'RA') {
+            try {
+                Add-SandboxAttributeAce -Path $pathText -Sid $sid
+            } catch {
+                throw "sandbox: grant failed on ${pathText}: $($_.Exception.Message)"
+            }
+            continue
+        }
+        $spec = ConvertTo-SandboxIcaclsSpec ([string]$row.spec)
+        $output = @(& icacls.exe $pathText /grant ("*${sid}:${spec}") 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw "sandbox: grant failed on ${pathText}: $(Format-SandboxIcaclsError $output)"
+        }
+    }
+    }
+}
+
 function New-SandboxRun {
     [CmdletBinding()]
     param(
@@ -1995,30 +2052,7 @@ function New-SandboxRun {
     }
 
     $letter = [string]$Slot.letter
-    $ledgerPath = Join-Path $script:SandboxDir "slot-$letter.json"
-    if (Test-Path -LiteralPath $ledgerPath -PathType Leaf) {
-        $old = Read-SandboxLedger -Path $ledgerPath
-        if ($null -ne $old) {
-            foreach ($row in @(Get-ObjectProperty $old 'grants')) {
-                if ($null -eq $row) { continue }
-                $oldPath = Get-ObjectProperty $row 'path'
-                $oldSpec = Get-ObjectProperty $row 'spec'
-                if ($null -eq $oldPath -or $null -eq $oldSpec) { continue }
-                Add-SandboxGrantRow $rows $seen ([string]$oldPath) ([string]$oldSpec)
-            }
-        }
-    }
-
     $worktreeFull = Resolve-SandboxPath $Worktree
-    Write-SandboxLedger -Path $ledgerPath -Ledger ([ordered]@{
-        slot = $letter
-        sid = [string]$Slot.sid
-        pid = $PID
-        startTime = (Get-Process -Id $PID).StartTime
-        runtimeVersion = $runtimeVersion
-        worktree = $worktreeFull
-        grants = $rows.ToArray()
-    })
 
     $runHome = Join-Path $worktreeFull '.xagent\sandbox\home'
     if ($Agent -eq 'agy') {
@@ -2043,28 +2077,7 @@ function New-SandboxRun {
         }
     }
 
-    # No /T. A missing path stays in the ledger; removal skips it too.
-    $sid = [string]$Slot.sid
-    Invoke-SandboxAclLocked {
-    foreach ($row in $rows) {
-        $pathText = [string]$row.path
-        if ([string]::IsNullOrWhiteSpace($pathText)) { continue }
-        if (-not (Test-Path -LiteralPath $pathText)) { continue }
-        if ([string]$row.spec -eq 'RA') {
-            try {
-                Add-SandboxAttributeAce -Path $pathText -Sid $sid
-            } catch {
-                throw "sandbox: grant failed on ${pathText}: $($_.Exception.Message)"
-            }
-            continue
-        }
-        $spec = ConvertTo-SandboxIcaclsSpec ([string]$row.spec)
-        $output = @(& icacls.exe $pathText /grant ("*${sid}:${spec}") 2>&1)
-        if ($LASTEXITCODE -ne 0) {
-            throw "sandbox: grant failed on ${pathText}: $(Format-SandboxIcaclsError $output)"
-        }
-    }
-    }
+    Set-SandboxRunGrants -Slot $Slot -Letter $letter -Rows $rows -Seen $seen -WorktreeFull $worktreeFull -RuntimeVersion $runtimeVersion
 
     if ($Agent -eq 'agy') {
         $agyTokenDest = Join-Path $runHome '.gemini\antigravity-cli\antigravity-oauth-token'
@@ -2930,6 +2943,211 @@ function Invoke-SandboxCanary {
     }
 }
 
+# $Login is already a full path with the trailing slash trimmed. Do not call GetFullPath on it:
+# GetFullPath('C:') is the current directory, not the drive root.
+function Test-SandboxDedicatedAgyLoginFolder([string]$Login) {
+    $full = ([string]$Login).TrimEnd('\', '/')
+    if ([string]::IsNullOrWhiteSpace($full)) { return $false }
+    $root = [IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrEmpty($root)) {
+        if ([string]::Equals($full, $root.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    $profile = Get-SandboxProfileRoot
+    if (-not [string]::IsNullOrEmpty($profile)) {
+        if (Test-SandboxPathUnder $profile $full) { return $false }
+    }
+    return $true
+}
+
+function Read-SandboxAgyLoginUrl([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $reader = New-Object IO.StreamReader($stream, [Text.UTF8Encoding]::new($false), $true)
+        try {
+            $text = $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
+    } catch {
+        return $null
+    }
+    if ([string]::IsNullOrEmpty($text)) { return $null }
+    foreach ($line in ($text -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if ($trimmed.StartsWith('https://')) { return $trimmed }
+    }
+    return $null
+}
+
+function Invoke-SandboxAgyLogin {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][int]$TimeoutSec,
+        [Parameter(Mandatory)][scriptblock]$OnWaiting
+    )
+
+    $mutex = [Threading.Mutex]::new($false, 'xagent.agy')
+    $owned = $false
+    try {
+        try {
+            $owned = $mutex.WaitOne(30000)
+        } catch [System.Threading.AbandonedMutexException] {
+            $owned = $true
+        }
+        if (-not $owned) {
+            return @{ status = 'failed'; error = 'agy: busy' }
+        }
+
+        $login = Get-AgyLoginFolder
+        if (-not (Test-SandboxDedicatedAgyLoginFolder $login)) {
+            return @{ status = 'failed'; error = "agy login folder must be a dedicated folder: $login" }
+        }
+        if (-not (Test-Path -LiteralPath $login)) {
+            New-Item -ItemType Directory -Force -Path $login | Out-Null
+        }
+        foreach ($name in @('login-url.txt', 'login-url.tmp')) {
+            $old = Join-Path $login $name
+            if (Test-Path -LiteralPath $old) {
+                Remove-Item -LiteralPath $old -Force
+            }
+        }
+
+        $scratch = Resolve-SandboxPath (Join-Path $login 'login-run')
+        $deleteScratch = $false
+        $slot = $null
+        $run = $null
+        $handle = $null
+        $result = $null
+        try {
+            if (Test-Path -LiteralPath $scratch) {
+                Remove-Item -LiteralPath $scratch -Recurse -Force
+            }
+            $deleteScratch = $true
+            New-Item -ItemType Directory -Force -Path @(
+                (Join-Path $scratch '.xagent\sandbox\home'),
+                (Join-Path $scratch '.xagent\sandbox\tmp')
+            ) | Out-Null
+
+            $slot = Get-SandboxSlot -TimeoutSec 60
+            $rows = New-Object System.Collections.Generic.List[object]
+            $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $agyExe = Get-AgyExePath
+            $agyInstall = Resolve-SandboxPath (Split-Path -Parent $agyExe)
+            Add-SandboxGrantRow $rows $seen $login '(OI)(CI)M'
+            Add-SandboxGrantRow $rows $seen $agyInstall '(OI)(CI)RX'
+            $profileRoot = Get-SandboxProfileRoot
+            foreach ($folder in @($login, $agyInstall)) {
+                $folderFull = Resolve-SandboxPath $folder
+                if ($profileRoot -and (Test-SandboxPathUnder $folderFull $profileRoot)) {
+                    $chain = Get-SandboxProfileGrantChain $folderFull $profileRoot
+                    foreach ($ancestor in $chain) {
+                        if ([string]::IsNullOrWhiteSpace([string]$ancestor)) { continue }
+                        Add-SandboxGrantRow $rows $seen ([string]$ancestor) 'RA'
+                    }
+                }
+            }
+            $letter = [string]$slot.letter
+            Set-SandboxRunGrants -Slot $slot -Letter $letter -Rows $rows -Seen $seen -WorktreeFull $scratch -RuntimeVersion ''
+
+            $letterKey = $letter.Trim().ToUpperInvariant()
+            $map = Get-SubstMap
+            if ($map.ContainsKey($letterKey)) {
+                Invoke-SandboxSubstDelete -Letter $letterKey
+            }
+            Invoke-SubstMap -Letter $letterKey -Target $scratch
+
+            $envVars = Get-SandboxEnvironment -Slot $letter -ReadList @() -PathSuffix @($agyInstall)
+            $run = [pscustomobject]@{
+                agent = 'agy'
+                slot = $letter
+                container = $slot.container
+                sid = $slot.sid
+                runtimeLetter = $null
+                runtimeVersion = $null
+                patched = $false
+                cwd = ($letter + ':\')
+                env = $envVars
+                worktree = $scratch
+            }
+
+            $helperPath = Join-Path $scratch 'agy-login.ps1'
+            [IO.File]::WriteAllText($helperPath, (Get-SandboxAgyLoginHelperText), [Text.UTF8Encoding]::new($false))
+            $startUtc = [DateTime]::UtcNow
+            $stdoutPath = Join-Path $scratch 'helper.out.txt'
+            $stderrPath = Join-Path $scratch 'helper.err.txt'
+            $handle = Start-SandboxProcess -Run $run -Exe 'C:\Program Files\PowerShell\7\pwsh.exe' -Arguments @(
+                '-NoProfile', '-File', ($letter + ':\agy-login.ps1'),
+                '-AgyExe', $agyExe,
+                '-LoginFolder', $login,
+                '-StartTicks', ([string]$startUtc.Ticks)
+            ) -StdoutPath $stdoutPath -StderrPath $stderrPath
+
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $reported = $false
+            $urlPath = Join-Path $login 'login-url.txt'
+            $codeFile = Join-Path $login 'login-code.txt'
+            $timedOut = $false
+            $exitCode = -1
+            while ($true) {
+                $done = [XagentSandbox]::Wait($handle, 1000)
+                if (-not $reported) {
+                    $url = Read-SandboxAgyLoginUrl $urlPath
+                    if (-not [string]::IsNullOrWhiteSpace($url)) {
+                        & $OnWaiting $url $codeFile
+                        $reported = $true
+                    }
+                }
+                if ($done) {
+                    $exitCode = [int][XagentSandbox]::Finish($handle)
+                    break
+                }
+                if ($clock.Elapsed.TotalSeconds -ge $TimeoutSec) {
+                    [XagentSandbox]::Kill($handle)
+                    [void][XagentSandbox]::Finish($handle)
+                    $timedOut = $true
+                    break
+                }
+            }
+
+            if ($timedOut) {
+                $result = @{ status = 'failed'; error = "timed out after $TimeoutSec s" }
+            } else {
+                $tokenPath = Join-Path $login '.gemini\antigravity-cli\antigravity-oauth-token'
+                $freshToken = $false
+                if ($exitCode -eq 0 -and (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+                    $written = (Get-Item -LiteralPath $tokenPath).LastWriteTimeUtc
+                    if ($written -gt $startUtc) { $freshToken = $true }
+                }
+                if ($freshToken) {
+                    $result = @{ status = 'signed-in' }
+                } else {
+                    $err = Get-SandboxAgyLoginError -LogPath (Join-Path $scratch 'login.log') -ExitCode $exitCode
+                    $result = @{ status = 'failed'; error = $err }
+                }
+            }
+        } finally {
+            try {
+                if ($null -ne $slot) {
+                    Stop-SandboxRun -Run $run -Slot $slot -Handle $handle | Out-Null
+                }
+            } finally {
+                if ($deleteScratch -and (Test-Path -LiteralPath $scratch)) {
+                    try { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop } catch { }
+                }
+            }
+        }
+        return $result
+    } finally {
+        if ($owned) {
+            try { $mutex.ReleaseMutex() } catch { }
+        }
+        try { $mutex.Dispose() } catch { }
+    }
+}
+
 function Get-SandboxAgyLoginError {
     param(
         [Parameter(Mandatory)][string]$LogPath,
@@ -3096,4 +3314,4 @@ exit $proc.ExitCode
 '@
 }
 
-Export-ModuleMember -Function Test-SandboxSupport, Get-SandboxRuntime, Get-SandboxConfig, Set-SandboxLetters, Initialize-SandboxLetters, Remove-SandboxGrants, Get-SandboxSlot, Remove-SandboxLetters, New-SandboxRun, Start-SandboxProcess, Stop-SandboxRun, Invoke-SandboxLocked, Invoke-SandboxCommand, Invoke-SandboxCanary, Move-SandboxChat, Resolve-SandboxReadEntry, Get-SandboxAgyLoginHelperText, Get-SandboxAgyLoginError
+Export-ModuleMember -Function Test-SandboxSupport, Get-SandboxRuntime, Get-SandboxConfig, Set-SandboxLetters, Initialize-SandboxLetters, Remove-SandboxGrants, Get-SandboxSlot, Remove-SandboxLetters, New-SandboxRun, Start-SandboxProcess, Stop-SandboxRun, Invoke-SandboxLocked, Invoke-SandboxCommand, Invoke-SandboxCanary, Move-SandboxChat, Resolve-SandboxReadEntry, Get-SandboxAgyLoginHelperText, Get-SandboxAgyLoginError, Invoke-SandboxAgyLogin
