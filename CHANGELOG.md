@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/): while the version starts with `0.`, the middle number goes up when a feature is added or a behaviour changes, and the last number goes up for fixes only.
+
+Each feature's design is in `docs/designs/`, and its test results are in `docs/test-plan.md`.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- **Model roles.** Each job a model does (worker, review lens, preflight, council seat, drift check) is a named role in `skills/delegate/models.json`. A role is an ordered list of agent and model candidates. Changing a model, or moving a role to another agent, means editing that file only. Design: `docs/designs/model-roles.md`.
+- **Gemini through Antigravity (`agy`), for read-only roles.** Under Google's 2026-12-01 terms, the unmodified `agy` runs in the AppContainer sandbox as two review lenses (`design_critic`, `codebase_details`) and a third council seat. It signs in once with `delegate.ps1 -AgyLogin`; each run gets its own `agy` home holding a copy of only the login file; and only one `agy` run happens at a time. Gemini workers are not supported yet.
+- **Quota fallback for Gemini.** Before an `agy` run, `delegate.ps1` reads `agy usage`. When the quota is at or below a floor (5% by default), or `agy` is not signed in or is busy, the run moves to the role's next candidate and the reason is reported. Paid overage is never used.
+- `delegate.ps1 -Role` and `-From <n>`. A review lens that fails twice is rerun once on its role's second candidate; council seats fall back the same way.
+- `feature.ps1 doctor` checks every role's candidates against the models Cursor and `agy` offer, and reports which role a missing model affects.
+- A three-seat council (Grok, GLM, Gemini).
+- `egm-brainstorm` and `egm-lite` vendored from EGM v0.2.0, for reference. No stage uses them yet.
+- `benchmarks/REPORT.md`: a usage report built from this repo's own `delegate` runs (`python benchmarks/bench.py usage`).
+
+### Changed
+
+- **`models.json` uses a new shape (version 2).** Files in the old shape are refused with a message naming the new one. The skill and stage text no longer name any model id.
+- Vendored EGM updated from 0.1.1 (`b7d9e27`) to v0.2.0 (`95a088f`). The personas and standards are unchanged; the draft, review, resolve and review-loop workflow text was updated.
+- Sign-off may reuse the last phase's full-suite test run when only the feature's own records changed since.
+
+### Fixed
+
+- `delegate.ps1 -SandboxRun` removes probe worktrees and pid files left behind by killed runs.
+
+## [0.1.0] - 2026-11-23
+
+First public version.
+
+### Added
+
+- **`delegate` skill.** Sends a coding task to a Cursor CLI worker in its own git worktree, runs read-only goldfish reviews of a document or diff with other model families (Grok, GLM, DeepSeek), and convenes a multi-model council on a hard decision. Claude Code reviews every result before merging. A no-context preflight checks each task file before a worker starts, and a size gate splits tasks larger than about 20 minutes or 600 lines.
+- **`feature` skill.** Takes a feature from design through review, plan and build to sign-off, with plain-language gates recorded in the repo. It resumes from disk after a killed session and ends with a drift check of the merged code against the locked design. Its design and review stages follow Google's [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (EGM 0.1.1, vendored; see `THIRD_PARTY_NOTICES.md`). It can adopt an existing design doc with `-DesignDoc`. Design: `docs/designs/feature-skill.md`.
+- **Worker sandbox.** Every Cursor worker, review lens and council seat runs in a Windows AppContainer that can write only to its own worktree. Needs Windows 11 build 26300 or later. Design: `docs/designs/worker-sandbox.md`.
+- **Python environments for sandboxed workers.** Before a worker starts, `delegate` checks whether the sandbox can reach the Python runtime and packages the repo's tests need. If it cannot, `delegate` explains why, proposes a fix with its cost, and on the user's approval builds environments the sandbox can reach. Design: `docs/designs/sandbox-env.md`.
+- **Tests run in the sandbox.** The lead's acceptance check (`feature.ps1 verify`) runs a worker's tests inside the sandbox, so code a worker wrote runs only in a container until it is reviewed and merged. A run on the host needs the user's approval each time. Design: `docs/designs/sandbox-verify.md`.
+
+[Unreleased]: https://github.com/liarisnot/cross-agent-loop/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/liarisnot/cross-agent-loop/releases/tag/v0.1.0

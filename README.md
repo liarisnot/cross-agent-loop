@@ -98,6 +98,8 @@ This removes the letter mappings, slot containers and runtime cache. It keeps th
 
 ## Status
 
+Current version: **0.2.0**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); releases are tagged `v<version>` on GitHub.
+
 - [x] Research and feasibility tests (see the [test plan](docs/test-plan.md))
 - [x] T0 Antigravity policy check (2026-12-01 terms: `agy` allowed unmodified; read-only automation in sandbox)
 - [x] `delegate` skill: workers, goldfish review lenses and a model council through the Cursor CLI
