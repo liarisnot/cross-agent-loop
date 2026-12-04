@@ -52,3 +52,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T09:41:15Z [decision] after-merge fix-up: tests released the real sandbox letters (Clear-ReservedLetters with no letters) and doctor tests ran the real agy; both fixed; letters Z,Y,X re-reserved with -SandboxCheck, canary ok
 - 2026-12-04T09:42:39Z [decision] agy-login-run: kept whole despite split verdict — the grant refactor exists only for this caller and is checked separately (Decision 6); comprehension majors pinned in Decisions 6-10
 - 2026-12-04T10:04:25Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:06:40Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
