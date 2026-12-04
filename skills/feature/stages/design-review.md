@@ -12,7 +12,7 @@ Read and follow `<skill dir>/egm/skills/egm-review/SKILL.md`, `<skill dir>/egm/s
 
 Where those files spawn a Claude reviewer, or an `egm:*` agent, do not spawn one. Run `delegate.ps1` with the model from `status.reviewRuns`, as below. Where they write `design_draft.md`, the design doc is `<design doc>`. Their question gates map to this skill's recorded gates. The only recorded gate in this stage is **design-locked**.
 
-Use each run's `model` as `status` gives it. Do not swap models except in [Failed reviewers](#failed-reviewers).
+Each run's `role` and `model` in `status` are for display. Launch without `-Agent` or `-Model`; `delegate.ps1` resolves the lens role from `models.json` `lenses`. Do not swap models except in [Failed reviewers](#failed-reviewers).
 
 ### Reviewer runs
 
@@ -21,7 +21,7 @@ Run `feature.ps1 status -Repo <repo> -Name <name>` and read `reviewRuns`. Each r
 For each run that is not done, follow the cap rule in SKILL.md. Start as many of those runs as that rule allows, in one message. For each:
 
 ```text
-delegate.ps1 -Agent cursor -Profile review -Persona <persona> -Model <model> -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <id> -TaskFile <task file>
+delegate.ps1 -Profile review -Persona <persona> [-Standard <standard>] -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <id> -TaskFile <task file>
 ```
 
 Pass `-Standard <standard>` on that command only when `standard` is not null. `-Persona` is the persona name. `-Standard` is a file name in `<delegate dir>/personas/`.
@@ -69,7 +69,7 @@ Write the synthesis once per round, after the round's last phase and its re-audi
 
 You do the synthesizer's job. Read and follow `<skill dir>/egm/agents/synthesizer.md` for how to deduplicate and rank findings. Do not spawn the subagents it describes. The lens runs already happened through `delegate.ps1`.
 
-Reviewers return Markdown with Blocker, Major and Nit findings. Write `docs/features/<name>/reviews/design-<n>.md`. `<n>` is 1 plus the number of committed `docs/features/<name>/reviews/design-*.md` files. The report lists the raw files it was built from. Nothing is dropped silently. Every finding either appears in the synthesis or is logged:
+Reviewers return Markdown with Blocker, Major and Nit findings. Write `docs/features/<name>/reviews/design-<n>.md`. `<n>` is 1 plus the number of committed `docs/features/<name>/reviews/design-*.md` files. Start the synthesis file with a table: one row per raw report with run id, persona, the `agent`/`model` that actually ran (from that run's summary), and fallbacks (reasons from the summary's `fallbacks` joined, or "none"). When a lens whose role lists `agy` first ran on a fallback instead, tell the user in one line that Gemini was not used for that lens. The report lists the raw files it was built from. Nothing is dropped silently. Every finding either appears in the synthesis or is logged:
 
 ```text
 feature.ps1 decision -Repo <repo> -Name <name> -Kind dismiss -Text "<lens>: <finding> — <reason>"
@@ -83,15 +83,17 @@ feature.ps1 commit-records -Repo <repo> -Name <name> -Message "review: design-<n
 
 ### Failed reviewers
 
-A run that fails with `ok: false` and an `error` starting with `sandbox:` is not retried: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. A lens run that ends without a report is retried once, with the same model. The retry ladder is not recorded. After a resume it starts again from the first attempt.
+A run that fails with `ok: false` and an `error` starting with `sandbox:` is not retried: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. If `error` starts with `quota stop:`, that is not a usage limit: retry once with the same command (see "Failed delegate.ps1 runs" in SKILL.md).
 
-If it fails again, rerun it once on the other judgement model and log a decision. A Grok model (`grok-4.7-medium` or `grok-4.7-high`) is rerun as `glm-5.2-high`. A GLM model (`glm-5.2-high`) is rerun as `grok-4.7-medium`. A lens that ran on `composer-2.5` or `deepseek-v41-flash-1017-medium` is rerun once on `glm-5.2-high`.
+A lens run that ends without a report is retried once with the same command. The retry ladder is not recorded. After a resume it starts again from the first attempt.
+
+If it fails again and its role has a second candidate in `models.json`, rerun once with `-From 2` on the same launch line and log a decision naming the model the summary reports:
 
 ```text
-feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "<id>: rerun on <model>"
+feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "<id>: rerun with -From 2 (<agent>/<model> from the summary)"
 ```
 
-If that fails too, the lens is recorded as **not run**, never as "no findings". Say so in the synthesis. A lens that was not run blocks **design-locked** until it is rerun or the user waives it. Waive it only on a clear yes:
+If the role has only one candidate, or that third attempt fails too, the lens is recorded as **not run**, never as "no findings". Say so in the synthesis. A lens that was not run blocks **design-locked** until it is rerun or the user waives it. Waive it only on a clear yes:
 
 ```text
 feature.ps1 decision -Repo <repo> -Name <name> -Kind dismiss -Text "<run id>: not run — <reason>"

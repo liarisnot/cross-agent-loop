@@ -47,23 +47,23 @@ Write `<repo>/.xagent/features/<name>/<id>.task.md`, where `<id>` is the one run
 
 ## 5. Drift check
 
-Take the one run from `status.reviewRuns` (persona `drift_report`, model `grok-4.7-medium`, no standard). If `done` is true, the raw report is already committed. Go to step 6.
+Take the one run from `status.reviewRuns` (persona `drift_report`, role `drift` from `models.json`, no standard). If `done` is true, the raw report is already committed. Go to step 6.
 
 If `done` is false, follow the cap rule in SKILL.md, then:
 
 ```text
-delegate.ps1 -Agent cursor -Profile review -Persona drift_report -Model <model> -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <id> -TaskFile <task file> -TargetFile <repo>/.xagent/features/<name>/final.diff
+delegate.ps1 -Profile review -Persona drift_report -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <id> -TaskFile <task file> -TargetFile <repo>/.xagent/features/<name>/final.diff
 ```
 
-`<model>` is that run's `model`. Do not pass `-Standard`. Pass `-KeepRuleFiles` on that command if `status.diffTouchesRuleFiles` is true. The reviewer runs in a worktree detached at `feature/<name>`. It is given the locked design and the diff file by path.
+Do not pass `-Standard`. Pass `-KeepRuleFiles` on that command if `status.diffTouchesRuleFiles` is true. The reviewer runs in a worktree detached at `feature/<name>`. It is given the locked design and the diff file by path.
 
-A run that fails with `ok: false` and an `error` starting with `sandbox:` is not retried: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. If it ends without a report, retry once with the same model. If that fails, run it once on `glm-5.2-high` and log a decision:
+A run that fails with `ok: false` and an `error` starting with `sandbox:` is not retried: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. If `error` starts with `quota stop:`, that is not a usage limit: retry once with the same command (see "Failed delegate.ps1 runs" in SKILL.md). If it ends without a report, retry once with the same command. If that fails and the `drift` role has a second candidate, rerun once with `-From 2` and log a decision naming the model the summary reports:
 
 ```text
-feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "<id>: rerun on glm-5.2-high"
+feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "<id>: rerun with -From 2 (<agent>/<model> from the summary)"
 ```
 
-If that fails too, the lens is recorded as not run, which blocks the gate. Never record it as "no findings". Tell the user. Rerun it, or waive it only on a clear yes:
+If the role has only one candidate, or that third attempt fails too, the lens is recorded as not run, which blocks the gate. Never record it as "no findings". Tell the user. Rerun it, or waive it only on a clear yes:
 
 ```text
 feature.ps1 decision -Repo <repo> -Name <name> -Kind dismiss -Text "<run id>: not run — <reason>"

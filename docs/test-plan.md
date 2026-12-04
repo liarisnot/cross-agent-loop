@@ -7,16 +7,34 @@ Environment as of 2026-11-08: Claude Code 2.1.319 installed. **`agent` (Cursor C
 ## T0: Policy check (Antigravity)
 
 - [x] Read the current Antigravity FAQ and ToS for consumer and Pro plans: is wrapping or automating `agy` headless allowed? Record the URL and a quote here.
-  - **Checked 2026-11-10. Answer: no, not under a consumer (Free, Plus, Pro or Ultra) login.**
-  - [FAQ](https://antigravity.google/docs/faq/), "Can I use Antigravity CLI headless mode in third-party coding agents…": "Antigravity CLI headless mode (`agy -p`) is intended for direct scripting and CI workflows. Wrapping `agy` inside third-party coding agents or applications … [is not supported] under consumer plans."
-  - FAQ, "Why can't I use third-party software (such as Claude Code, …) with my Antigravity login?": "Using third-party software, tools, or services to access Antigravity is a violation of our Terms of Service." "Such actions can result in suspension or termination of your account." "To use a third-party coding agent with Gemini, we recommend using a Gemini Enterprise or Google AI Studio API key."
-  - The Additional Terms §6 cover third-party access to the Service. On the Google forum, replies after the FAQ update (mid-October 2026) say the FAQ supersedes earlier forum answers. They say the rule applies even when the official binary runs as a local subprocess, and that a worker backend for a multi-agent framework is not supported and can trigger automated enforcement. See [forum thread](https://discuss.ai.google.dev/t/clarification-on-subscription-based-agy-p-integration-with-a-local-multi-agent-framework/196472) and [GitHub issue #1493](https://github.com/google-antigravity/antigravity-cli/issues/1493).
-  - **Our `delegate` use (Claude Code launches `agy -p` as a worker or reviewer) is exactly the unsupported case.**
-  - **Supported route:** `agy` reads a Google AI Studio key when `~/.gemini/antigravity-cli/settings.json` has `{"modelProvider":"gemini"}` and `GEMINI_API_KEY` is set (since 1.1.13, 2026-08-14). That bills per token, not against the Pro subscription.
-  - **Also found:** the Cursor CLI offers the same Gemini models (`gemini-4-argon-*`, `gemini-3.8-flash-*`), plus GPT, Kimi, GLM and DeepSeek, all on the Cursor subscription.
+  - **Checked 2026-11-10 (superseded). Answer then: no** on consumer plans for wrapping `agy` inside third-party coding agents.
+  - **Checked 2026-12-02 against the 2026-12-01 terms and FAQ.** Headless `agy -p`, `agy acp`, and running the unmodified Antigravity harness as a subagent of another harness are now described as permitted on the subscription. Wrapping still forbids modifying the runtime, using Antigravity credentials outside the official runtime, and proxying models. Section 6 forbids using credentials "directly within third-party software, or in tools or services outside the official runtime."
+  - **D-B reading (accepted risk):** our harness copies only `antigravity-oauth-token` from a machine login folder into each run's isolated `agy` home; only the unmodified `agy` binary reads that file, analogous to copying Cursor's `auth.json` into a sandbox home. Recorded in `docs/designs/model-roles.md` Risks; recheck T0 monthly.
+  - **Automation in this repo:** `delegate.ps1` starts only unmodified `agy.exe` with the documented flag list, never patches the install, never parses the token, and uses `agy usage` (not internal quota endpoints). Read-only roles only in the AppContainer; pay-per-token API keys are out of scope.
+  - Historical 2026-11-10 notes (old FAQ quotes, forum thread, Cursor Gemini models) remain in git history; the 2026-11-10 answer is no longer the operating policy.
 - [ ] Do the same check for Cursor (automation of the CLI on a Pro plan).
 
-Result:
+Result: **Go for read-only `agy` in sandbox under 2026-12-01 terms** (`model-roles`, built 2026-12-04; live checks V1–V6 pending). Workers stay Cursor-only until P7 is resolved.
+
+## model-roles probes (P1–P9, 2026-12-02/03)
+
+Summary from `docs/designs/model-roles.md` (agy 1.5.5). P9 filled in during the build:
+
+| # | What | Result |
+|---|---|---|
+| P1 | `agy -p` read a file in plan mode | Read without aborting; wrote plan artifact instead of answering (fixed with `--json-schema` in P2). |
+| P2 | `--json-schema` on read-only run | `SUCCESS`, structured output; task file by path works. |
+| P2b | stdin prompt | Not needed; dropped. |
+| P3 | Host `agy --sandbox` | Does not limit filesystem on Windows; not our boundary. |
+| P4 | `agy usage` | Documented subcommand; tab-separated Gemini quota lines. |
+| P5 | Host login from container | Fails; keyring login unreadable in AppContainer. |
+| P6 | Login inside container | File fallback token; reuse on second run works. |
+| P6b–c | Login usability | `-AgyLogin` rules (fresh link, stable code file, never delete user file). |
+| P7 | Sandboxed worker `agy` | Shell commands fail `CreateDesktop: Access is denied`; read-only file tools ok in container. |
+| P8 | Resume across slots | Works (`--conversation`). |
+| P9 | Token after >1 h in container | Sign-in inside container at 12:22; 61 min later sandboxed `agy -p` from that home succeeded in 2 s and rewrote the access token. P9b (2 h): run from first home refreshed token; run from a copy taken before refresh also succeeded — refresh token does not rotate; login folder file stays valid, no copy-back needed. |
+
+Live verification checklist for the lead after build: V1 `-AgyLogin` then a `judge-c` lens; V2 lens >1 h after login; V3 two Gemini lenses cannot see each other's homes; V4 concurrent lenses (`agy: busy`); V5 three-seat council with round-2 resume on seat `c`; V6 `doctor` after a deliberate bad model name in `models.json`.
 
 ## T1: Install
 
@@ -304,11 +322,11 @@ From `<repo>`:
 2. Run:
 
 ```powershell
-pwsh -NoProfile -File <delegate dir>/scripts/delegate.ps1 -Agent cursor -Profile review -Persona drift_report -Model grok-4.7-medium -Repo <repo> -TaskId drift-check -TaskFile .xagent/tasks/drift-check.md -TargetFile skills/feature/tests/fixtures/drift/design.md,skills/feature/tests/fixtures/drift/change.diff
+pwsh -NoProfile -File <delegate dir>/scripts/delegate.ps1 -Profile review -Persona drift_report -Repo <repo> -TaskId drift-check -TaskFile .xagent/tasks/drift-check.md -TargetFile skills/feature/tests/fixtures/drift/design.md,skills/feature/tests/fixtures/drift/change.diff
 ```
 
 3. **Pass:** the report's **Changed** list names the zero-divisor behaviour (`ValueError` vs returning `None`).
-4. `pwsh -NoProfile -File <delegate dir>/scripts/delegate.ps1 -Agent cursor -Cleanup -Profile review -Repo <repo> -TaskId drift-check`
+4. `pwsh -NoProfile -File <delegate dir>/scripts/delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId drift-check`
 5. Delete the sandbox folder(s) under `%TEMP%` when finished.
 
 ### Results, 2026-11-12: manual checklist (step 6)

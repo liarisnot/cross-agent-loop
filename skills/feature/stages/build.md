@@ -15,7 +15,7 @@ Before the first worker of the build, run `delegate.ps1 -SandboxEnv -Repo <repo>
 
 ## Picking tasks
 
-Take tasks only from `feature.ps1 schedule -Repo <repo> -Name <name>`. Read `liveRuns`, `cap` and `tasks`. Each task has `id`, `delegateTaskId`, `profile`, `model` and `files`. When `tasks` lists two, run both in the same message. Do not start a task `schedule` did not return. `code` uses that task's `model` (Composer 2.5, `composer-2.5`). `code-hard` uses that task's `model` (Grok 4.7 high, `grok-4.7-high`). Each task starts on the profile the plan gives it.
+Take tasks only from `feature.ps1 schedule -Repo <repo> -Name <name>`. Read `liveRuns`, `cap` and `tasks`. Each task has `id`, `delegateTaskId`, `profile`, `role`, `model` and `files`. When `tasks` lists two, run both in the same message. Do not start a task `schedule` did not return. Each task starts on the profile the plan gives it; `delegate.ps1` resolves the worker role from `models.json` for that profile (`model` is display-only).
 
 ## Running a task
 
@@ -24,10 +24,10 @@ Take tasks only from `feature.ps1 schedule -Repo <repo> -Name <name>`. Read `liv
 3. Run `feature.ps1 task -Repo <repo> -Name <name> -Task <id> -Status running` before the worker, then:
 
 ```text
-delegate.ps1 -Agent cursor -Model <model> -Profile <profile> -Feature <name> -Base feature/<name> -Repo <repo> -TaskId <delegateTaskId> -TaskFile <task file>
+delegate.ps1 -Profile <profile> -Feature <name> -Base feature/<name> -Repo <repo> -TaskId <delegateTaskId> -TaskFile <task file>
 ```
 
-`<model>` and `<profile>` come from `schedule.tasks`. Workers are long runs: launch them detached, the way `<delegate dir>/SKILL.md` launches long runs, and start the background wait for each in the same message as its launch. Preflights, reviews and council seats stay in the foreground.
+`<profile>` comes from `schedule.tasks`. Workers are long runs: launch them detached, the way `<delegate dir>/SKILL.md` launches long runs, and start the background wait for each in the same message as its launch. Preflights, reviews and council seats stay in the foreground.
 
 4. When the run returns with `ok: true` and `timedOut` is not true, run `feature.ps1 task -Repo <repo> -Name <name> -Task <id> -Status in-review -SessionId <sessionId> -ResultFile <worktree>/.xagent/result.json -Worktree <worktree> -BaseSha <baseSha>`. Take `sessionId`, `worktree` and `baseSha` from `delegate.ps1`'s summary. Omit `-SessionId` when the summary has none. Then do [After each worker run](#after-each-worker-run). A failed run (`ok: false` or `timedOut: true`) follows [Failed runs](#failed-runs) instead, and does not move to `in-review`. A task under council stays `in-review`.
 
@@ -36,11 +36,11 @@ delegate.ps1 -Agent cursor -Model <model> -Profile <profile> -Feature <name> -Ba
 Do this after the task file is written and before the worker command above. Run it when `delegate`'s preflight rules call for it, on the task file, following the cap rule in SKILL.md. Skip a trivial edit. For a small mechanical task, comprehension alone is enough. When both lenses are called for, run:
 
 ```text
-delegate.ps1 -Agent cursor -Profile review -Persona comprehension -Model composer-2.5 -Standard task-size-standard.md -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <delegateTaskId>-pc -TaskFile <task file>
-delegate.ps1 -Agent cursor -Profile review -Persona implementation_readiness -Model deepseek-v41-flash-1017-medium -Standard implementation-readiness-standard.md -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <delegateTaskId>-pr -TaskFile <task file>
+delegate.ps1 -Profile review -Persona comprehension -Standard task-size-standard.md -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <delegateTaskId>-pc -TaskFile <task file>
+delegate.ps1 -Profile review -Persona implementation_readiness -Standard implementation-readiness-standard.md -Feature <name> -Repo <repo> -Base feature/<name> -TaskId <delegateTaskId>-pr -TaskFile <task file>
 ```
 
-Comprehension always runs on Composer 2.5: on Grok 4.7 high it took 8.6 minutes for one task file (2026-11-14), against about 1 minute on Composer. The standard files are in `<delegate dir>/personas/`.
+Comprehension uses the `preflight` role; readiness uses `readiness` (both in `models.json`). On Grok 4.7 high, comprehension took 8.6 minutes for one task file (2026-11-14), against about 1 minute on Composer — keep comprehension on the preflight role. The standard files are in `<delegate dir>/personas/`.
 
 Read the comprehension report's **Size estimate** and its **Cohesion** answer. Preflight verdicts are advice: you decide, and you log a decision whenever you overrule one.
 
@@ -119,11 +119,12 @@ The user can also ask for a second opinion on a task. Convene this build council
 Follow `<delegate dir>/SKILL.md`, section "Council", with only the differences below. `<k>` is `councils + 1`.
 
 - **Question.** Write `<repo>/.xagent/features/<name>/<id>.council-<k>.q.md`: the task file, each failed round's review feedback, the last attempt's diff (`git -C <worktree> diff <baseSha>`), and the line "What change would make this task pass review? Name the concrete fix." Keep it neutral. Write your own position first, to `<repo>/.xagent/features/<name>/<id>.council-<k>.lead.md`, before reading the seats. Where the seats disagree on a fact, verify it yourself.
-- **Runs.** Both seats, in one message, following the cap rule in SKILL.md. At most two rounds, and round 2 only when the seats name different fixes.
+- **Runs.** All three seats, in one message, following the cap rule in SKILL.md. At least two seats must finish. At most two rounds, and round 2 only when the seats name different fixes.
 
 ```text
-delegate.ps1 -Agent cursor -Profile council -Seat grok -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
-delegate.ps1 -Agent cursor -Profile council -Seat glm -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat a -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat b -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat c -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
 ```
 
 Round 2 writes `<repo>/.xagent/features/<name>/<id>.council-<k>.r2.md` and adds `-Resume <that seat's sessionId>`, using that round-2 file as `-TaskFile`. A failed seat follows "Failed delegate.ps1 runs" in SKILL.md (read `stderrTail`, retry once, no `-Resume` after a timeout). If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem, except `sandbox: environment not ready` — run the same `-SandboxEnv ... -Apply` steps, then retry the launch once; failing again is a problem stop at once, handled like a usage limit. A usage-limit message is a problem stop at once.
@@ -137,7 +138,7 @@ delegate.ps1 -Cleanup -Profile council -Repo <repo> -TaskId <delegateTaskId>-c<k
 - **Consensus** (`delegate`'s rule: all three agree, or one concedes with a stated reason). Log `feature.ps1 decision -Repo <repo> -Name <name> -Kind council -Text "<id>: consensus — <one-line guidance>"`. Write the delta brief `<repo>/.xagent/features/<name>/<id>.council-<k>.md` (the task file, then `## Council guidance`, then `## Previous attempt` with the failed feedback). Discard the attempt: `delegate.ps1 -Cleanup -Discard -Repo <repo> -TaskId <delegateTaskId>`. Rerun the same `delegateTaskId` on `-Profile code-hard` with the delta brief and no `-Resume`:
 
 ```text
-delegate.ps1 -Agent cursor -Model grok-4.7-high -Profile code-hard -Feature <name> -Base feature/<name> -Repo <repo> -TaskId <delegateTaskId> -TaskFile <delta brief>
+delegate.ps1 -Profile code-hard -Feature <name> -Base feature/<name> -Repo <repo> -TaskId <delegateTaskId> -TaskFile <delta brief>
 ```
 
 Run `feature.ps1 task -Repo <repo> -Name <name> -Task <id> -Status running` before that rerun. The round count is 0 again, because only rounds after the latest council count. The council count never resets. Do not stop.
@@ -190,4 +191,4 @@ Stop for: a council that disagrees, or a failure after a task's second council; 
 
 1. Run `feature.ps1 decision -Repo <repo> -Name <name> -Kind resume -Text "<what was decided>"`. Read `line`. `resume` fails when no `[stop]` is open.
 2. For a `failed` task the user wants retried, run `feature.ps1 task -Repo <repo> -Name <name> -Task <id> -Status pending`.
-3. After a council stop, the retry uses the profile and brief the user chose. The default is `code-hard` with the last delta brief (`-Profile code-hard -Model grok-4.7-high -TaskFile` that brief, no `-Resume`).
+3. After a council stop, the retry uses the profile and brief the user chose. The default is `code-hard` with the last delta brief (`-Profile code-hard -TaskFile` that brief, no `-Resume`).

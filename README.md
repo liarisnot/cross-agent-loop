@@ -19,7 +19,9 @@ So we built it for native Windows and PowerShell. That includes a worker sandbox
 
 **Built with itself.** Once the first `delegate` draft worked, the skills were built with themselves while they were still being written. Cross-vendor goldfish lenses run through `delegate` reviewed the `feature` skill's design. From its second build step on, Cursor workers wrote the code through `delegate`, with a goldfish preflight on each task file. The later features (`worker-sandbox`, `sandbox-env`, `sandbox-verify`) each ran through `feature`, from design to merge. Their records are in `docs/features/`. What went wrong along the way, and what it fixed, is logged in the [test plan](docs/test-plan.md) (the "Dogfooding `delegate`" rows D1-D28 and the `feature` manual checklist).
 
-**Workers in v1:** only the Cursor CLI (`agent`). We do not call Google Antigravity (`agy`) from agents. Google's Antigravity FAQ (checked 2026-11-10, [T0 in the test plan](docs/test-plan.md#t0-policy-check-antigravity)) forbids wrapping `agy` inside third-party coding agents on consumer plans and names Claude Code as an example. That is the policy reason; the Google Pro subscription stays for your own interactive use.
+**Workers in v1:** coding tasks run on the Cursor CLI (`agent`). Google Antigravity (`agy`) runs again under the [2026-12-01 terms](docs/test-plan.md#t0-policy-check-antigravity) (FAQ wording checked 2026-12-02): the unmodified harness, in the AppContainer sandbox, for **read-only** roles only (some review lenses and the third council seat). Gemini workers that need shell commands inside the container are still out of scope (P7).
+
+**Swappable models:** every job maps to a named **role** in `skills/delegate/models.json` (version 2). Change a model or move a role to `agy` by editing that file only; skill and stage commands pass `-Profile`, `-Persona`, or `-Seat`, not model ids. Run `feature.ps1 doctor` to verify candidates.
 
 ## Results so far
 
@@ -97,12 +99,12 @@ This removes the letter mappings, slot containers and runtime cache. It keeps th
 ## Status
 
 - [x] Research and feasibility tests (see the [test plan](docs/test-plan.md))
-- [x] T0 Antigravity policy check (consumer plan: no `agy` in third-party agents)
+- [x] T0 Antigravity policy check (2026-12-01 terms: `agy` allowed unmodified; read-only automation in sandbox)
 - [x] `delegate` skill: workers, goldfish review lenses and a model council through the Cursor CLI
 - [x] `feature` skill v1: design, review, plan, build and sign-off with recorded gates
 - [x] Worker sandbox (Windows AppContainer), per-repo Python environments, tests run in the sandbox
 - [ ] First trial on a real repo outside this one
-- [ ] Swappable models through one config file (vendor-neutral role names)
+- [x] Swappable models through one config file (`models.json` roles, lenses, council map)
 - [ ] Plugin packaging
 
 ### Known issues

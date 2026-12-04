@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Delegate coding subtasks from Claude Code (as lead programmer) to Cursor CLI worker agents running locally in isolated git worktrees, then review, iterate and merge their work; run read-only goldfish reviews with other model families (Grok, GLM, DeepSeek); or convene a read-only multi-model council (Grok + GLM + Claude) on a design decision and escalate unresolved disagreements to the user. Use when the user asks to delegate, farm out, or parallelize work to Cursor or "other agents", run the cross-agent dev loop, or get a second/third opinion from other models.
+description: Delegate coding subtasks from Claude Code (as lead programmer) to Cursor CLI worker agents running locally in isolated git worktrees, then review, iterate and merge their work; run read-only goldfish reviews with other model families (Grok, GLM, DeepSeek, Gemini); or convene a read-only multi-model council on a design decision and escalate unresolved disagreements to the user. Use when the user asks to delegate, farm out, or parallelize work to Cursor or "other agents", run the cross-agent dev loop, or get a second/third opinion from other models.
 ---
 
 # delegate: cross-agent dev loop
@@ -9,36 +9,42 @@ You are the **lead**. You plan, split the work, delegate, review and merge. Work
 
 **Never call `agent` directly with `--force`. Always go through the script.** Only the script is allow-listed.
 
-**Antigravity (`-Agent agy`) is disabled.** Google's FAQ forbids wrapping `agy` inside third-party agents, Claude Code included, on consumer plans (T0 in `docs/test-plan.md` of the cross-agent-loop repo). The script refuses it unless `models.json` sets `agy.enabled: true`, which is kept only for a possible API-key setup later. Every role runs on `-Agent cursor`.
+**Antigravity (`agy`) and Gemini.** Google rewrote the Antigravity terms on 2026-12-01: the unmodified `agy` harness may run headless (`agy -p`), over ACP, or as a subagent of another harness. This skill runs only the unmodified `agy.exe` from its install folder, with the documented flags (`-p`, `--output-format json`, `--json-schema`, `--model`, `--mode plan`, `--conversation`, and the `acp --login`, `models`, `usage` subcommands). The harness never writes inside `agy`'s install folder, never reads or parses the login token except by copying it into a run home, and never calls Google except through `agy` itself. Each `agy` run uses the AppContainer sandbox; only a manual debug run with `-Agent agy`, an explicit model name, and `-NoSandbox` opts out. **`agy` is allowed only for read-only run kinds** (`review`, `council`): write-capable profiles refuse an `agy` candidate (P7: shell commands do not run inside the container yet). See T0 in `docs/test-plan.md` for the terms text checked 2026-12-02.
+
+Keep **automatic AI-credit / overage spending off** in Cursor and in your Google account settings. `delegate.ps1` uses `agy usage` and quota floors so Gemini runs do not start when the subscription window is nearly exhausted; that is not a guarantee against paid overage if a provider ignores the setting.
 
 ## Invocation
 
 `<skill dir>` below is the base directory Claude Code reports when this skill loads, with forward slashes. Use the **Bash** tool:
 
 ```bash
-pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Agent cursor -Repo D:/path/to/repo -TaskId short-kebab-id -TaskFile D:/path/to/repo/.xagent/tasks/short-kebab-id.md
+pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Repo D:/path/to/repo -TaskId short-kebab-id -TaskFile D:/path/to/repo/.xagent/tasks/short-kebab-id.md
 ```
 
 | Param | Notes |
 |---|---|
-| `-Agent` | `cursor` |
 | `-Repo` | top level of the target git repo |
 | `-TaskId` | `^[a-z0-9][a-z0-9-]{0,48}$`; becomes the branch `xagent/<id>` and the worktree `<repoParent>/<repoName>.xagent/<id>`. Read-only runs use a detached worktree `<id>-<Seat or agent>` |
 | `-TaskFile` | markdown task description (see below) |
 | `-Base` | starting ref for a new worktree (default `HEAD`) |
 | `-Resume` | `sessionId` from a previous run, to continue the same conversation |
-| `-Profile` | `code` (default), `code-hard`, `review` or `council`; picks the model from `models.json` (see below) |
+| `-Profile` | `code` (default), `code-hard`, `review` or `council`; run kind (write access, schema, read-only flag) |
 | `-Persona` | with `-Profile review`: `implementation_readiness`, `comprehension`, `design_critic`, `zoom_out`, `inventive_catalyst`, `codebase_details`, `structural`, `style` or `drift_report` (goldfish personas in `personas/`) |
 | `-Standard` | with `-Profile review`: a standard file in `personas/` to append. Without it, the persona's default from `personas/standards.json`; with neither, none |
-| `-Model` | overrides the profile's model. Claude models and Cursor `auto` are **blocked** |
-| `-Seat` | `^[a-z0-9]+$`. Names a read-only run's worktree and logs (`<id>-grok`, `<id>-glm`), so two runs with one id don't collide. With `-Profile council`, it also picks the seat's model |
+| `-Role` | resolve this named role from `models.json` (`worker`, `judge-a`, `council-c`, …). Refused together with `-Agent` or `-Model` |
+| `-From` | 1-based candidate index when resolving a role (default 1). Stage ladders use `-From 2` for the second candidate |
+| `-Agent` | optional on role-resolved runs; `cursor` or `agy`. With `-Model`, manual override (debug). Claude models and Cursor `auto` are **blocked** |
+| `-Model` | manual model override only; do not use in stage or skill commands. Blocked patterns: `claude-*`, `^auto$` |
+| `-Seat` | `^[a-z0-9]+$`. Names a read-only run's worktree and logs. With `-Profile council`, maps through `models.json` `council` (`a`, `b`, `c`) |
 | `-TargetFile` | `<path>[,<path>]`: files not in the commit (a diff, a draft) copied into the worktree's `.xagent/`; the prompt names them |
 | `-KeepRuleFiles` | read-only runs remove `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `.cursor/` and `.agents/` (at any depth) so the reviewer doesn't load project instructions. Pass this when rule files are part of what's reviewed |
 | `-Feature` | the `feature` skill's feature name, written to `runs.jsonl` and the pid file |
 | `-TimeoutSec` | default 900; the process tree is killed on timeout. **A timed-out run loses its session** (Cursor writes `session_id` and usage only at the end), so it can't be resumed: size this to the work, counting how long the test suite takes. To continue after a timeout, rerun the same `-TaskId` without `-Resume`: the worktree and its uncommitted changes are reused; hand over the original task with `-TargetFile` and say what's left |
 | `-Cleanup` | removes the worktree and deletes the branch only if it's merged; also removes every read-only worktree `<TaskId>-<label>`, restoring rule files first. Pass `-Repo` |
 | `-Cleanup -Discard` | throws away an **unmerged** worker branch (e.g. a failed attempt), saving its diff as a patch in the run logs first |
-| `-NoSandbox` | run Cursor outside the AppContainer (only when the user asks) |
+| `-NoSandbox` | run outside the AppContainer (only when the user asks, or manual `agy` debug) |
+| `-AgyLogin` | no `-Repo`. Start container sign-in for Gemini; prints JSON `waiting` then `signed-in` or `failed`. Default timeout 900 s |
+| `-AgyLogout` | no `-Repo`. Deletes the machine's agy login folder; prints `{"status":"signed-out"}` |
 | `-SandboxCheck` | check sandbox support; with `-Repo` runs the canary; use `-Reserve` or `-Release` to manage drive letters |
 | `-Reserve` | three drive letters, comma-separated (`D`–`Z`); the first is the runtime letter, the other two are slots |
 | `-Release` | remove reserved letters, slot containers and the runtime cache (only when the user asks) |
@@ -51,7 +57,7 @@ To run workers in parallel, issue several Bash calls in one message, each with i
 
 ```powershell
 $runs = '<repo>/.xagent/runs/<taskId>'; New-Item -ItemType Directory -Force $runs | Out-Null
-$a = @('-NoProfile','-File','<skill dir>/scripts/delegate.ps1','-Agent','cursor','-Repo','<repo>','-TaskId','<taskId>','-TaskFile','<task.md>','-TimeoutSec','3000')
+$a = @('-NoProfile','-File','<skill dir>/scripts/delegate.ps1','-Repo','<repo>','-TaskId','<taskId>','-TaskFile','<task.md>','-TimeoutSec','3000')
 $p = Start-Process pwsh -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput "$runs/summary.json" -RedirectStandardError "$runs/launcher.err.txt" -PassThru; $p.Id
 ```
 
@@ -63,22 +69,21 @@ f=<repo>/.xagent/runs/<taskId>/summary.json; until [ -s "$f" ] || ! powershell.e
 
 For two workers, one call can wait for both (loop until each has a summary or a dead launcher). "LAUNCHER GONE" means the run died without a summary: read `launcher.err.txt` and the run logs. The summary file holds the same JSON line as a foreground run. A detached worker keeps running if Claude Code exits; stop it early with the pid in `<logs>.pid`. Use a new summary file name per round so an old one isn't read as the new result.
 
-The script prints **one compact JSON line**: `ok, violation, profile, model, usage, agent, seat, feature, taskId, worktree, branch, baseSha, exitCode, timedOut, seconds, cliStatus, sessionId, result, reviewFile, changes, diffStat, stderrTail, logs, sandboxed, sandbox, skillDir, sandboxNotes`. `baseSha` is the commit the worktree was created from (diff against it). `sandboxed` is true or false. `sandbox` holds container, slot, runtime letter and version, and whether `node.exe` was patched. `skillDir` is the folder `delegate.ps1` ran from. `sandboxNotes` lists clean-up steps that failed, and is empty when all went well. Full logs are in `<repo>/.xagent/runs/<taskId>/`. While a run is live, `<logs>.pid` holds `{pid, startTime, childPid, childStartTime, feature}`.
+The script prints **one compact JSON line**: `ok, violation, profile, model, usage, agent, seat, feature, taskId, worktree, branch, baseSha, exitCode, timedOut, seconds, cliStatus, sessionId, result, reviewFile, changes, diffStat, stderrTail, logs, sandboxed, sandbox, skillDir, sandboxNotes`, plus **`role`**, **`candidate`**, **`fallbacks`**, and **`waitingForAgySec`** when relevant. `role` is the resolved role name (null for a manual `-Model` run). `candidate` is the 1-based index of the candidate that ran (null when none could run). `fallbacks` is a list of `{agent, model, reason}` for each candidate skipped before launch, and may include a `quota stop: …` entry when an `agy` run stopped on quota after launch. `waitingForAgySec` is seconds spent waiting for the one-at-a-time `agy` lock (only when above 0). `baseSha` is the commit the worktree was created from (diff against it). `sandboxed` is true or false. `sandbox` holds container, slot, runtime letter and version, and whether `node.exe` was patched. `skillDir` is the folder `delegate.ps1` ran from. `sandboxNotes` lists clean-up steps that failed, and is empty when all went well. Full logs are in `<repo>/.xagent/runs/<taskId>/`. While a run is live, `<logs>.pid` holds `{pid, startTime, childPid, childStartTime, feature}`.
 
 **Worker environment.** For sandboxed runs the environment is built from scratch with only the variables a run needs, so no secret variable reaches the worker. The denylist still applies to `-NoSandbox` runs. The network and the user's registry, including user environment variables, stay reachable, so never give workers anything secret there.
 
-## Models (`models.json`)
+## Roles and models (`models.json`)
 
-| Profile or seat | Model | Use for |
-|---|---|---|
-| `code` | `composer-2.5` | well-specified tasks that follow your task file (the default) |
-| `code-hard` | `grok-4.7-high` | tricky bugs, bigger refactors, or a task that failed review twice on `code` |
-| `review` | `composer-2.5` | **read-only** goldfish review with `-Persona`; comprehension preflight |
-| `council` seats | `grok` → `grok-4.7-high`, `glm` → `glm-5.2-high` | **read-only** deliberation (see Council below) |
-| `seats.readiness` | `deepseek-v41-flash-1017-medium` | `implementation_readiness` reviews (pass it with `-Model`) |
-| `seats.judgement` | `grok-4.7-medium`, `glm-5.2-high` | judgement lenses (`design_critic`, `zoom_out`, `style` …; pass with `-Model`) |
+Every automated run resolves a **role**: an ordered list of `{agent, model}` candidates in `skills/delegate/models.json` (version 2). The script picks the first candidate that passes pre-checks; later candidates run only when earlier ones are skipped before launch, or when you pass `-From 2` after a failed lens ladder step.
 
-Cursor's plan has two monthly pools: Cursor models (Composer, Grok) and other models (GLM, DeepSeek). The user doesn't want Claude models used through Cursor: Claude is already the lead, and it's expensive there. Never pass `-Model claude-*` or `auto`; the script refuses them. Edit `models.json` to change the mapping.
+**Profiles** (`code`, `code-hard`, `review`, `council`) are run kinds: they set read-only mode, schemas, and (for workers) the default role name. **Lenses** map each review `-Persona` to a role. **Council** maps `-Seat` `a` / `b` / `c` to roles. To swap a model or move a job to another agent, edit only `models.json`. `feature.ps1 doctor` checks every candidate. Never pass model ids in skill or stage commands; use `-Profile`, `-Persona`, `-Seat`, or explicit `-Role` when needed.
+
+Cursor's plan has two monthly pools: Cursor models (Composer, Grok) and other models (GLM, DeepSeek). The user doesn't want Claude models used through Cursor or `agy`: Claude is already the lead. Never pass `-Model claude-*` or `auto`; the script refuses them.
+
+## First Gemini use on a machine
+
+When a role's first candidate is `agy` and nothing is signed in yet, `delegate.ps1` skips Gemini with reason `agy: not signed in; run delegate.ps1 -AgyLogin` and runs the next candidate if there is one. Tell the user, then run `delegate.ps1 -AgyLogin` (optionally `-TimeoutSec`). When JSON prints `{"status":"waiting","url":"…","codeFile":"…"}`, show the user the URL and the code-file path. They open the link (a private window works), sign in, and save the code or the full landing-page URL into that file. Wait until the command prints `{"status":"signed-in"}`. **Never read, open, or delete the code file or the token.** Sign in once per machine (login folder `%LOCALAPPDATA%\xagent\agy-login\`); every `agy` run copies the token into its own run home and deletes the copy afterward. Later runs in that role use Gemini in the sandbox when quota allows.
 
 ## The loop
 
@@ -92,7 +97,7 @@ Cursor's plan has two monthly pools: Cursor models (Composer, Grok) and other mo
    - If the test suite is slow (minutes), give the worker a command that runs a subset while iterating (for Pester, a `New-PesterConfiguration` with `Filter.FullName`), and say to run the full suite once at the end.
    - Relevant context: interfaces, gotchas, links to code.
    - **Goldfish preflight** (see below) for anything beyond a trivial task.
-3. **Delegate** with the script. Start with `-Profile code`; escalate to `code-hard` only when needed. If a worker reports a usage limit, stop and tell the user (there is no second provider).
+3. **Delegate** with the script. Start with `-Profile code`; escalate to `code-hard` only when needed. If a worker reports a Cursor usage limit, stop and tell the user (there is no automatic fallback).
 4. **Review. Never trust the worker's `result` summary on its own.**
    - Read the actual diff in the worktree, **one file at a time** (`git -C <worktree> diff <baseSha> -- <file>`, plus untracked files from `changes`). Headroom compresses large tool outputs, so a whole diff at once may arrive cut short. If you see a compression marker (`[... compressed ...]`, `[↑NL same as …]`, `<<ccr:…>>`), read smaller chunks.
    - Rerun the test command yourself inside the worktree.
@@ -131,8 +136,8 @@ The `feature` skill builds on this section: it records the breakdown as a plan w
 You're the *elephant*: you hold the whole conversation's context, so you can't see what your task file leaves unsaid. The workers are *goldfish*: they see only the task file. Before delegating, have a goldfish with no context check the task file:
 
 ```bash
-pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Agent cursor -Profile review -Persona comprehension -Standard task-size-standard.md -Repo <repo> -TaskId <id>-pc -TaskFile <task.md>
-pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Agent cursor -Profile review -Persona implementation_readiness -Model deepseek-v41-flash-1017-medium -Repo <repo> -TaskId <id>-pr -TaskFile <task.md>
+pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Profile review -Persona comprehension -Standard task-size-standard.md -Repo <repo> -TaskId <id>-pc -TaskFile <task.md>
+pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Profile review -Persona implementation_readiness -Repo <repo> -TaskId <id>-pr -TaskFile <task.md>
 ```
 
 - **When:** tasks touching more than two files, `code-hard` tasks, and interface or validation changes. Skip it for trivial edits. Measured on real build tasks (2026-11-11): comprehension on Composer takes about 15–30 seconds and 15–30k tokens; readiness on DeepSeek about 100–135 seconds and 100–125k tokens (other-models pool). Readiness is the one that finds real gaps; for a small, mechanical task, comprehension alone is enough.
@@ -144,26 +149,26 @@ pwsh -NoProfile -File <skill dir>/scripts/delegate.ps1 -Agent cursor -Profile re
 - **Triage, don't obey blindly.** EGM's standard was written for design docs and over-asks on small tasks (exact helper names, error strings, phase plans, file-level allowlists). Fix findings where two reasonable workers could build *different behaviour or interfaces*. Ignore pure over-specification.
 - **When the task points at a document by path,** `comprehension` still judges the task file as if it had to stand alone, and reports "not reproduced here" findings. Those are noise; its paraphrase is the signal. If the paraphrase matches what you meant, the task reads right.
 - The script tells reviewers what the harness adds to a worker's prompt (the `result.json` contract), so they shouldn't flag it as missing. If one does, ignore it.
-- **Optional goldfish code review:** for risky diffs, write the diff to a file and run `-Profile review -Persona design_critic -Model glm-5.2-high -TargetFile <diff>` (a different model family from the writer). Your own review still comes first.
+- **Optional goldfish code review:** for risky diffs, write the diff to a file and run `-Profile review -Persona design_critic -TargetFile <diff>` (a different model family from the writer). Your own review still comes first.
 - Clean up with `-Cleanup -Profile review -Repo <repo> -TaskId <that id>`.
 
 ## Benchmark mode: unavailable in v1
 
-The head-to-head benchmark needs a second worker provider, and `agy` is disabled, so it is dormant; `benchmarks/bench.py` keeps it for when one exists. `python benchmarks/bench.py usage` totals this repo's runs into `benchmarks/REPORT.md` instead (runs in other repos are left out). Every delegate run still appends its token usage to `runs.jsonl` in `$env:XAGENT_LOG_DIR`, or `%LOCALAPPDATA%\xagent\` when unset, outside every repo, so usage from private projects is never committed.
+The head-to-head benchmark needs a second worker provider on equal footing; `benchmarks/bench.py` keeps head-to-head mode for when that exists. `python benchmarks/bench.py usage` totals this repo's runs into `benchmarks/REPORT.md` instead (runs in other repos are left out). Every delegate run still appends its token usage to `runs.jsonl` in `$env:XAGENT_LOG_DIR`, or `%LOCALAPPDATA%\xagent\` when unset, outside every repo, so usage from private projects is never committed.
 
-## Council: multi-model deliberation (read-only)
+## Council: read-only deliberation across models
 
-Three model families (Claude as lead, Grok and GLM via Cursor) argue a decision. The goal is to surface blind spots and real disagreements, **not** to vote.
+Four viewpoints (Claude as lead, three read-only seats from `models.json`'s `council` map) argue a decision. The goal is to surface blind spots and real disagreements, **not** to vote.
 
 **Convene a council when:** an architecture or interface decision is hard to reverse; there are data or security trade-offs; requirements are ambiguous with several reasonable readings; a bug fix has failed twice for reasons you can't pin down; or the user asks for it. **Not** for routine implementation (each seat costs about one judgement-lens run).
 
 1. **Question file:** `<repo>/.xagent/tasks/council-<id>.md` with the context, the decision(s) needed as numbered questions, the options you see, and the constraints. Keep it neutral; don't reveal your preference.
 2. **Write your own position first:** `council-<id>.lead.md`, written before reading theirs, so you aren't anchored.
-3. **Round 1:** run both seats in one message: `-Profile council -Seat grok -TaskId <id>` and `-Profile council -Seat glm -TaskId <id>` (detached worktrees, plan mode, read-only).
+3. **Round 1:** run all three seats in one message: `-Profile council -Seat a -TaskId <id>`, `-Seat b`, and `-Seat c` (detached worktrees, plan mode, read-only). The council needs **at least two seats** that finish; if only one runs, treat it as a failed council.
 4. **Fact-check:** where members disagree on a *fact*, verify it yourself (run the code, read the docs). Facts are settled by evidence, not by debate.
-5. **Round 2:** write `council-<id>.r2.md` containing the verified facts plus all three positions, labelled A/B/C (include your own and note what you concede), and the remaining open questions. Run both again with their own `-Seat` and `-Resume <sessionId>`. Usually 2 rounds is enough; never more than 3.
+5. **Round 2:** write `council-<id>.r2.md` containing the verified facts plus all four positions, labelled A/B/C/D (include your own and note what you concede), and the remaining open questions. Run all three seats again with their own `-Seat` and `-Resume <sessionId>`. Usually 2 rounds is enough; never more than 3.
 6. **Synthesize:**
-   - **Consensus** (all three agree, or one concedes with a stated reason, `changed_position: true`): adopt it and mention it briefly to the user.
+   - **Consensus** (all agree, or one concedes with a stated reason, `changed_position: true`): adopt it and mention it briefly to the user.
    - **Unresolved disagreement** on a judgment call (values, priorities, risk appetite): **stop and escalate to the user.** Don't break the tie yourself, even if you're 2-to-1.
 7. **Escalation brief** (in chat, and saved to `<repo>/.xagent/decisions/<id>.md`):
    - the decision in one line
@@ -172,13 +177,13 @@ Three model families (Claude as lead, Grok and GLM via Cursor) argue a decision.
    - what would settle it (a fact about the user's callers, product intent, etc.)
    - your recommendation, clearly labelled as one vote
    - Use AskUserQuestion when the options are crisp.
-8. `-Cleanup -Profile council -Repo <repo> -TaskId <id>` removes both seats' worktrees.
+8. `-Cleanup -Profile council -Repo <repo> -TaskId <id>` removes every seat's worktree.
 
 Council notes: Grok tends to put a preamble before its JSON (the script extracts it anyway). Headroom may compress long fields in tool output (`<<ccr:…>>`); read the specific fields from the `.stdout.json` log when you need the full text.
 
 ## Sandbox
 
-By default every Cursor worker, review lens and council seat runs in a Windows AppContainer. A run can reach:
+By default every Cursor worker, review lens, council seat and sandboxed `agy` run uses a Windows AppContainer. A run can reach:
 
 - its worktree (workers read/write; read-only runs read only);
 - that repo's `.git` data needed for `git status` and `git diff` (no `git add`, `commit`, or hooks changes);
@@ -224,4 +229,4 @@ That reserves the letters, maps them, creates the slot containers and runs the c
 
 - Never delegate secrets, credentials, deploy or publish steps, or anything outside the repo.
 - Workers must not commit or push. If one did, review its commits as part of the diff (`git -C <wt> log <baseSha>..`).
-- If `ok` is false: read `stderrTail` and the log files, then retry once unless `error` starts with `sandbox:`. That is a setup problem: report it to the user and do not retry. The one exception is `sandbox: environment not ready`: run `-SandboxEnv -Repo <repo> -Base <base> -Apply` (ask first when `proposal.needsApproval` is true), then retry the launch once. For your own test runs in the sandbox, use `-SandboxRun` instead of running the command on the host.
+- If `ok` is false: read `stderrTail` and the log files, then retry once unless `error` starts with `sandbox:`. That is a setup problem: report it to the user and do not retry. The one exception is `sandbox: environment not ready`: run `-SandboxEnv -Repo <repo> -Base <base> -Apply` (ask first when `proposal.needsApproval` is true), then retry the launch once. If `error` starts with `quota stop:`, that is **not** a usage limit and not a reason to skip the retry: rerun the same command once; when the run used a role with a later candidate, the retry's pre-check skips `agy` and launches that candidate. For your own test runs in the sandbox, use `-SandboxRun` instead of running the command on the host.
