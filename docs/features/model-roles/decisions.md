@@ -53,3 +53,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T09:42:39Z [decision] agy-login-run: kept whole despite split verdict — the grant refactor exists only for this caller and is checked separately (Decision 6); comprehension majors pinned in Decisions 6-10
 - 2026-12-04T10:04:25Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T10:06:40Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:07:27Z [decision] agy-login-run: fix-up during review — container test read the child's redirected output without shared access; host verify 19/19 incl. the real slot-container sign-in; refactor check 33/33; letters intact
