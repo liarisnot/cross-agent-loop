@@ -582,3 +582,32 @@ function New-ModelsFixture {
     Import-Module $module -Force -ErrorAction Stop -WarningAction SilentlyContinue
     return Read-ModelsConfig -Path $env:XAGENT_MODELS_PATH
 }
+
+function New-FakeAgyExe {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Source
+    )
+    $outDir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $outDir)) {
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    }
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $cmd = "Add-Type -TypeDefinition (Get-Content -Raw '$Source') -OutputAssembly '$Path' -OutputType ConsoleApplication"
+    & $ps51 -NoProfile -Command $cmd
+    if ($LASTEXITCODE -ne 0) { throw 'New-FakeAgyExe: compile failed' }
+    if (-not (Test-Path -LiteralPath $Path)) { throw 'New-FakeAgyExe: exe missing' }
+}
+
+function New-AgyOAuthTokenFile {
+    param(
+        [Parameter(Mandatory)][string]$LoginFolder
+    )
+    $tokenPath = Join-Path $LoginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+    $parent = Split-Path -Parent $tokenPath
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    [IO.File]::WriteAllText($tokenPath, 'fake-token', [Text.UTF8Encoding]::new($false))
+    return $tokenPath
+}

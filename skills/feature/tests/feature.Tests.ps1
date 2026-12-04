@@ -3635,14 +3635,14 @@ Describe 'feature.ps1 doctor' {
         }
         $r.ExitCode | Should -Be 0
         $r.Json.ok | Should -BeTrue
-        @($r.Json.checks).Count | Should -Be 20
+        @($r.Json.checks).Count | Should -Be 21
         $names = @($r.Json.checks | ForEach-Object { $_.name })
         $names | Should -Be @(
             'powershell', 'git', 'delegate', 'cursor-cli', 'cursor-login',
             'role worker', 'role worker-hard', 'role preflight', 'role readiness',
             'role judge-a', 'role judge-b', 'role judge-c',
             'role council-a', 'role council-b', 'role council-c', 'role drift',
-            'pester', 'python', 'log-dir', 'sandbox'
+            'agy login', 'pester', 'python', 'log-dir', 'sandbox'
         )
         foreach ($c in @($r.Json.checks | Where-Object { $_.name -like 'role *' })) {
             $c.ok | Should -BeFalse
@@ -3706,7 +3706,7 @@ Describe 'feature.ps1 doctor' {
             $r = Invoke-DoctorWithRepo -TargetRepo $emptyRepo
             $r.ExitCode | Should -Be 0
             $r.Json.ok | Should -BeTrue
-            @($r.Json.checks).Count | Should -Be 21
+            @($r.Json.checks).Count | Should -Be 22
             $envCheck = $r.Json.checks[-1]
             $envCheck.name | Should -Be 'sandbox-env'
             $envCheck.ok | Should -BeTrue
@@ -3806,6 +3806,229 @@ Describe 'feature.ps1 doctor' {
             @($r.Json.checks | Where-Object { $_.name -like 'role *' -and [bool]$_.ok }).Count | Should -BeGreaterThan 0
             ($r.Json.checks | Where-Object { $_.name -eq 'cursor-cli' }).ok | Should -BeTrue
             ($r.Json.checks | Where-Object { $_.name -eq 'cursor-login' }).ok | Should -BeTrue
+        }
+    }
+
+    Context 'agy doctor checks' {
+        BeforeAll {
+            $script:FakeAgyCs = Join-Path $TestDrive 'FakeAgy.cs'
+            @'
+using System;
+using System.IO;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        string fail = Environment.GetEnvironmentVariable("XAGENT_FAKE_AGY_FAIL");
+        if (!string.IsNullOrEmpty(fail))
+        {
+            return 1;
+        }
+
+        string cmd = args.Length > 0 ? args[0] : "";
+        string outputFile = Environment.GetEnvironmentVariable("XAGENT_FAKE_AGY_OUTPUT");
+        if (cmd == "models")
+        {
+            string models = Environment.GetEnvironmentVariable("XAGENT_FAKE_AGY_MODELS");
+            if (!string.IsNullOrEmpty(models)) { outputFile = models; }
+        }
+        else if (cmd == "usage")
+        {
+            string usage = Environment.GetEnvironmentVariable("XAGENT_FAKE_AGY_USAGE");
+            if (!string.IsNullOrEmpty(usage)) { outputFile = usage; }
+        }
+
+        if (!string.IsNullOrEmpty(outputFile) && File.Exists(outputFile))
+        {
+            Console.Out.Write(File.ReadAllText(outputFile));
+        }
+
+        return 0;
+    }
+}
+'@ | Set-Content -LiteralPath $script:FakeAgyCs -Encoding utf8
+            $script:FakeAgyExe = Join-Path $TestDrive 'agy-root\agy.exe'
+            New-FakeAgyExe -Path $script:FakeAgyExe -Source $script:FakeAgyCs
+            $script:AgyFixtureRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../delegate/tests/fixtures/agy-usage')).Path
+            $script:AgyDoctorCursorRoot = Join-Path $TestDrive 'agy-doctor-cursor'
+            New-Item -ItemType Directory -Force -Path $script:AgyDoctorCursorRoot | Out-Null
+            $script:AgyDoctorLogin = Join-Path $TestDrive 'agy-doctor-login'
+            New-Item -ItemType Directory -Force -Path $script:AgyDoctorLogin | Out-Null
+
+            function script:BuildAgyDoctorCursorLauncher {
+                param([hashtable]$ModelsConfig)
+                $ids = [System.Collections.Generic.List[string]]::new()
+                $seen = @{}
+                foreach ($roleName in @($ModelsConfig.roles.Keys)) {
+                    foreach ($cand in $ModelsConfig.roles[$roleName]) {
+                        if ([string]$cand.agent -cne 'cursor') { continue }
+                        $model = [string]$cand.model
+                        if ($seen.ContainsKey($model)) { continue }
+                        $seen[$model] = $true
+                        $null = $ids.Add($model)
+                    }
+                }
+                $lines = [System.Collections.Generic.List[string]]::new()
+                $null = $lines.Add('if ($args -contains ''status'') {')
+                $null = $lines.Add('    Write-Output ''Logged in as test''')
+                $null = $lines.Add('    exit 0')
+                $null = $lines.Add('}')
+                $null = $lines.Add('if ($args -contains ''--list-models'') {')
+                $null = $lines.Add('    Write-Output ''Available models''')
+                $null = $lines.Add('    Write-Output ''''')
+                foreach ($id in $ids) {
+                    $null = $lines.Add("    Write-Output '$id - $id'")
+                }
+                $null = $lines.Add('    exit 0')
+                $null = $lines.Add('}')
+                $scriptPath = Join-Path $script:AgyDoctorCursorRoot 'cursor-agent.ps1'
+                [IO.File]::WriteAllText($scriptPath, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+            }
+
+            BuildAgyDoctorCursorLauncher $script:DoctorModels
+            $script:SavedAgyDoctorEnv = @{}
+            foreach ($name in @('XAGENT_AGY_ROOT', 'XAGENT_AGY_LOGIN', 'XAGENT_CURSOR_ROOT', 'XAGENT_FAKE_AGY_OUTPUT', 'XAGENT_FAKE_AGY_MODELS', 'XAGENT_FAKE_AGY_USAGE', 'XAGENT_FAKE_AGY_FAIL')) {
+                $script:SavedAgyDoctorEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            }
+            $env:XAGENT_AGY_ROOT = Split-Path -Parent $script:FakeAgyExe
+            $env:XAGENT_AGY_LOGIN = $script:AgyDoctorLogin
+            $env:XAGENT_CURSOR_ROOT = $script:AgyDoctorCursorRoot
+            $env:XAGENT_FAKE_AGY_MODELS = Join-Path $script:AgyFixtureRoot 'models.txt'
+            $env:XAGENT_FAKE_AGY_USAGE = Join-Path $script:AgyFixtureRoot 'usage.txt'
+            Remove-Item Env:XAGENT_FAKE_AGY_FAIL -ErrorAction SilentlyContinue
+            Remove-Item Env:XAGENT_FAKE_AGY_OUTPUT -ErrorAction SilentlyContinue
+            $null = New-AgyOAuthTokenFile -LoginFolder $script:AgyDoctorLogin
+        }
+        AfterAll {
+            foreach ($name in @($script:SavedAgyDoctorEnv.Keys)) {
+                $old = $script:SavedAgyDoctorEnv[$name]
+                if ($null -eq $old) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+                else { Set-Item -Path "Env:$name" -Value $old }
+            }
+        }
+        AfterEach {
+            Remove-Item Env:XAGENT_FAKE_AGY_FAIL -ErrorAction SilentlyContinue
+            $env:XAGENT_FAKE_AGY_MODELS = Join-Path $script:AgyFixtureRoot 'models.txt'
+            $env:XAGENT_FAKE_AGY_USAGE = Join-Path $script:AgyFixtureRoot 'usage.txt'
+            $env:XAGENT_AGY_LOGIN = $script:AgyDoctorLogin
+            $null = New-ModelsFixture -Path (Join-Path $TestDrive 'doctor-models.json')
+            BuildAgyDoctorCursorLauncher $script:DoctorModels
+            $null = New-AgyOAuthTokenFile -LoginFolder $script:AgyDoctorLogin
+        }
+
+        It 'passes agy candidates when models offer them' -Tag 'Slow' {
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $judgeC = $r.Json.checks | Where-Object { $_.name -eq 'role judge-c' } | Select-Object -First 1
+            $judgeC.ok | Should -BeTrue
+            $judgeC.detail | Should -Be 'ok'
+            ($r.Json.checks | Where-Object { $_.name -eq 'agy login' }).ok | Should -BeTrue
+        }
+
+        It 'reports agy model not offered' -Tag 'Slow' {
+            $modelsPath = Join-Path $TestDrive 'agy-not-offered-models.json'
+            $cfg = New-ModelsFixture -Path $modelsPath
+            BuildAgyDoctorCursorLauncher $cfg
+            $offeredOnly = Join-Path $TestDrive 'agy-models-narrow.txt'
+            @(
+                'Fetching available models...'
+                'gemini-4-neon-high	Gemini 4 Neon (High)'
+            ) -join "`n" | Set-Content -LiteralPath $offeredOnly -Encoding utf8 -NoNewline
+            $env:XAGENT_FAKE_AGY_MODELS = $offeredOnly
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $judgeC = $r.Json.checks | Where-Object { $_.name -eq 'role judge-c' } | Select-Object -First 1
+            $judgeC.ok | Should -BeTrue
+            $judgeC.detail | Should -Be 'agy/gemini-4-neon-medium: not offered'
+            $councilC = $r.Json.checks | Where-Object { $_.name -eq 'role council-c' } | Select-Object -First 1
+            $councilC.ok | Should -BeTrue
+        }
+
+        It 'reports agy not signed in on role rows' -Tag 'Slow' {
+            $tokenPath = Join-Path $script:AgyDoctorLogin '.gemini\antigravity-cli\antigravity-oauth-token'
+            Remove-Item -LiteralPath $tokenPath -Force
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $judgeC = $r.Json.checks | Where-Object { $_.name -eq 'role judge-c' } | Select-Object -First 1
+            $judgeC.ok | Should -BeTrue
+            $judgeC.detail | Should -Be 'agy/gemini-4-neon-medium: not signed in'
+            ($r.Json.checks | Where-Object { $_.name -eq 'agy login' }).detail | Should -Be 'not signed in; run delegate.ps1 -AgyLogin'
+        }
+
+        It 'fails write roles that list an agy candidate' -Tag 'Slow' {
+            $writeJson = @'
+{
+  "version": 2,
+  "agents": { "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } },
+  "roles": {
+    "worker": [ { "agent": "agy", "model": "gemini-4-neon-medium" }, { "agent": "cursor", "model": "composer-2.5" } ]
+  },
+  "profiles": { "code": { "readOnly": false, "role": "worker" } },
+  "lenses": {},
+  "council": {},
+  "blockedModelPatterns": []
+}
+'@
+            $cfg = New-ModelsFixture -Path (Join-Path $TestDrive 'agy-write-role.json') -Json $writeJson
+            BuildAgyDoctorCursorLauncher $cfg
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $worker = $r.Json.checks | Where-Object { $_.name -eq 'role worker' } | Select-Object -First 1
+            $worker.ok | Should -BeFalse
+            $worker.detail.StartsWith('agy candidate in write role worker (P7)') | Should -BeTrue
+        }
+
+        It 'warns when lens role candidates share a family' -Tag 'Slow' {
+            $familyJson = @'
+{
+  "version": 2,
+  "agents": { "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } },
+  "roles": {
+    "drift": [ { "agent": "cursor", "model": "grok-4.7-medium" }, { "agent": "cursor", "model": "grok-4.7-high" } ]
+  },
+  "profiles": { "code": { "readOnly": false, "role": "worker" } },
+  "lenses": { "drift_report": "drift" },
+  "council": {},
+  "blockedModelPatterns": []
+}
+'@
+            $cfg = New-ModelsFixture -Path (Join-Path $TestDrive 'agy-family-warn.json') -Json $familyJson
+            BuildAgyDoctorCursorLauncher $cfg
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $drift = $r.Json.checks | Where-Object { $_.name -eq 'role drift' } | Select-Object -First 1
+            $drift.ok | Should -BeTrue
+            $drift.detail | Should -Be 'warning: candidates 1 and 2 are both grok'
+            ($r.Json.checks | Where-Object { $_.name -eq 'agy login' }) | Should -BeNullOrEmpty
+        }
+
+        It 'reports agy login row usage errors' -Tag 'Slow' {
+            $badUsage = Join-Path $TestDrive 'agy-bad-usage.txt'
+            'Gemini Models	Weekly Limit Remaining	99%	2026-12-09T20:25:30Z' | Set-Content -LiteralPath $badUsage -Encoding utf8 -NoNewline
+            $env:XAGENT_FAKE_AGY_USAGE = $badUsage
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $login = $r.Json.checks | Where-Object { $_.name -eq 'agy login' } | Select-Object -First 1
+            $login.ok | Should -BeFalse
+            $login.detail | Should -Be 'agy usage: missing Gemini Models usage line'
+        }
+
+        It 'omits agy login when agy is disabled' -Tag 'Slow' {
+            $disabledJson = @'
+{
+  "version": 2,
+  "agents": { "agy": { "enabled": false, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } },
+  "roles": {
+    "judge-c": [ { "agent": "agy", "model": "gemini-4-neon-medium" }, { "agent": "cursor", "model": "glm-5.2-high" } ]
+  },
+  "profiles": { "code": { "readOnly": false, "role": "worker" } },
+  "lenses": { "design_critic": "judge-c" },
+  "council": {},
+  "blockedModelPatterns": []
+}
+'@
+            $cfg = New-ModelsFixture -Path (Join-Path $TestDrive 'agy-disabled.json') -Json $disabledJson
+            BuildAgyDoctorCursorLauncher $cfg
+            $r = Invoke-Feature @('doctor') -WorkingDirectory $TestDrive
+            $judgeC = $r.Json.checks | Where-Object { $_.name -eq 'role judge-c' } | Select-Object -First 1
+            $judgeC.ok | Should -BeTrue
+            $judgeC.detail | Should -Be 'agy/gemini-4-neon-medium: agy disabled'
+            ($r.Json.checks | Where-Object { $_.name -eq 'agy login' }) | Should -BeNullOrEmpty
         }
     }
 
