@@ -24,6 +24,7 @@ This repository includes material from the following third-party projects.
   - `skills/feature/egm/skills/egm-review/SKILL.md` (upstream `skills/egm-review/SKILL.md`)
   - `skills/feature/egm/skills/egm-resolve/SKILL.md` (upstream `skills/egm-resolve/SKILL.md`)
   - `skills/feature/egm/skills/egm-review-loop/SKILL.md` (upstream `skills/egm-review-loop/SKILL.md`)
+  - `skills/feature/egm/skills/egm-brainstorm/SKILL.md` (upstream `skills/egm-brainstorm/SKILL.md`, vendored at `v0.2.0`; reference only, not yet routed by any stage)
   - `skills/feature/egm/skills/egm-lite/SKILL.md` (upstream `skills/egm-lite/SKILL.md`, added at `v0.2.0`; reference only, not yet routed by any stage)
   - `skills/feature/egm/resources/execution_instructions.md` (upstream `resources/execution_instructions.md`)
   - `skills/feature/egm/agents/synthesizer.md` (upstream `agents/synthesizer.md`)

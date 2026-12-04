@@ -45,6 +45,6 @@ Declare a fork (stop syncing, rename the vendored workflow, note it here) if any
 
 ## Final layout (2026-11-11)
 
-- **EGM workflow (unmodified upstream text):** `skills/feature/egm/` — draft, review, resolve, review-loop skills (plus `egm-lite`, added at v0.2.0 on 2026-12-04, not yet routed), synthesizer agent, execution instructions, and `LICENSE-egm`.
+- **EGM workflow (unmodified upstream text):** `skills/feature/egm/` — draft, review, resolve, review-loop skills (plus `egm-brainstorm` and `egm-lite`, vendored at v0.2.0 on 2026-12-04, not yet routed), synthesizer agent, execution instructions, and `LICENSE-egm`.
 - **Personas and standards (vendored into `delegate`):** `skills/delegate/personas/` — goldfish lenses, council-related files, `standards.json`, and standards markdown. **`drift_report.md` is adapted** for the sign-off diff check (three-list output, single design plus diff inputs).
 - **Upstream tracking:** each month, compare `git ls-remote https://github.com/google/elephant-goldfish-model HEAD` with the pinned commit recorded in `THIRD_PARTY_NOTICES.md`. When HEAD moves, run the sync workflow (diff vendored paths, copy or hand-merge, re-run smoke tests, bump the pin). The helper script `scripts/egm-sync.ps1` is deferred until the first upstream change after v1.
