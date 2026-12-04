@@ -75,3 +75,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T21:53:35Z [gate] signed-off: "sign off"
 - 2026-12-04T21:53:37Z [decision] finish: merge conflict in docs/HANDOFF.md; signed-off cleared
 - 2026-12-04T21:54:26Z [decision] merged main into feature at the user's request (yes go ahead) to resolve the HANDOFF conflict; kept main's EGM to-do and the feature's items (be4d32b)
+- 2026-12-04T21:55:25Z [decision] full suite: reused run at c04bc43 (632 passed) at the user's request; since then only docs/HANDOFF.md (merge from main, no test reads it) and feature records changed; rerun stopped
