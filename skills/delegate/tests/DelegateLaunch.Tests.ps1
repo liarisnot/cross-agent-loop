@@ -2823,3 +2823,279 @@ public static class Program
         }
     }
 }
+
+Describe 'agy login helper' {
+    BeforeAll {
+        Import-Module $script:ModulePath -Force
+        $script:AlhRoot = Join-Path $TestDrive 'alh-root'
+        $script:AlhExe = Join-Path $script:AlhRoot 'agy.exe'
+        $script:AlhFakeScript = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\fake-agy.ps1'))
+        $script:AlhFakeLog = Join-Path $TestDrive 'alh-fake-agy.log'
+        $script:AlhLoginCode = ('c' * 30) + 'valid-login-code-marker'
+        New-Item -ItemType Directory -Force -Path $script:AlhRoot | Out-Null
+        $alhFakeCs = Join-Path $script:AlhRoot 'StreamFakeAgy.cs'
+        [IO.File]::WriteAllText($alhFakeCs, @'
+using System;
+using System.Diagnostics;
+using System.Text;
+using System.Threading;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        string script = Environment.GetEnvironmentVariable("FAKE_AGY_SCRIPT");
+        if (string.IsNullOrEmpty(script))
+        {
+            Console.Error.WriteLine("FAKE_AGY_SCRIPT is not set");
+            return 2;
+        }
+
+        ProcessStartInfo psi = new ProcessStartInfo();
+        psi.FileName = "pwsh";
+        psi.UseShellExecute = false;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.RedirectStandardInput = true;
+        psi.CreateNoWindow = true;
+        psi.Arguments = BuildArguments(script, args);
+
+        using (Process proc = Process.Start(psi))
+        {
+            proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (!string.IsNullOrEmpty(e.Data)) { Console.Out.WriteLine(e.Data); }
+            };
+            proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            {
+                if (!string.IsNullOrEmpty(e.Data)) { Console.Error.WriteLine(e.Data); }
+            };
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            Thread stdinThread = new Thread(delegate()
+            {
+                try
+                {
+                    string line = Console.In.ReadLine();
+                    if (line != null)
+                    {
+                        proc.StandardInput.WriteLine(line);
+                    }
+                    proc.StandardInput.Close();
+                }
+                catch { try { proc.StandardInput.Close(); } catch { } }
+            });
+            stdinThread.IsBackground = true;
+            stdinThread.Start();
+
+            proc.WaitForExit();
+            stdinThread.Join(5000);
+            return proc.ExitCode;
+        }
+    }
+
+    static string BuildArguments(string script, string[] args)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("-NoProfile -File ");
+        sb.Append(Quote(script));
+        if (args != null)
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                sb.Append(' ');
+                sb.Append(Quote(args[i]));
+            }
+        }
+        return sb.ToString();
+    }
+
+    static string Quote(string value)
+    {
+        if (value == null) { value = ""; }
+        StringBuilder sb = new StringBuilder();
+        sb.Append('"');
+        int slashes = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '\\') { slashes++; continue; }
+            if (c == '"')
+            {
+                for (int j = 0; j < (slashes * 2) + 1; j++) { sb.Append('\\'); }
+                sb.Append('"');
+                slashes = 0;
+                continue;
+            }
+            for (int j = 0; j < slashes; j++) { sb.Append('\\'); }
+            slashes = 0;
+            sb.Append(c);
+        }
+        for (int j = 0; j < slashes * 2; j++) { sb.Append('\\'); }
+        sb.Append('"');
+        return sb.ToString();
+    }
+}
+'@, [Text.UTF8Encoding]::new($false))
+        $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $compile = & $ps51 -NoProfile -Command "Add-Type -TypeDefinition (Get-Content -Raw '$alhFakeCs') -OutputAssembly '$($script:AlhExe)' -OutputType ConsoleApplication" 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $script:AlhExe)) {
+            throw "agy login helper: stream fake agy compile failed: $compile"
+        }
+        $script:AlhSavedEnv = @{}
+        foreach ($name in @('FAKE_AGY_SCRIPT', 'FAKE_AGY_LOG', 'FAKE_AGY_LOGIN_CODE')) {
+            $script:AlhSavedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+    }
+
+    AfterAll {
+        foreach ($name in @($script:AlhSavedEnv.Keys)) {
+            $old = $script:AlhSavedEnv[$name]
+            if ($null -eq $old) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+            else { Set-Item -LiteralPath "Env:$name" -Value $old }
+        }
+    }
+
+    function Set-AlhFakeEnv {
+        $env:FAKE_AGY_SCRIPT = $script:AlhFakeScript
+        $env:FAKE_AGY_LOG = $script:AlhFakeLog
+        $env:FAKE_AGY_LOGIN_CODE = $script:AlhLoginCode
+        if (Test-Path -LiteralPath $script:AlhFakeLog) { Remove-Item -LiteralPath $script:AlhFakeLog -Force }
+        if (Test-Path -LiteralPath ($script:AlhFakeLog + '.env')) { Remove-Item -LiteralPath ($script:AlhFakeLog + '.env') -Force }
+    }
+
+    function New-AlhHelperRun {
+        param(
+            [Parameter(Mandatory)][string]$LoginFolder,
+            [Parameter(Mandatory)][long]$StartTicks
+        )
+        Set-AlhFakeEnv
+        $scratch = Join-Path $TestDrive ('alh-run-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Force -Path $scratch, $LoginFolder | Out-Null
+        $helperPath = Join-Path $scratch 'agy-login.ps1'
+        [IO.File]::WriteAllText($helperPath, (Get-SandboxAgyLoginHelperText), [Text.UTF8Encoding]::new($false))
+        $proc = Start-Process pwsh -ArgumentList @(
+            '-NoProfile', '-File', $helperPath,
+            '-AgyExe', $script:AlhExe,
+            '-LoginFolder', $LoginFolder,
+            '-StartTicks', $StartTicks,
+            '-PollSec', '1',
+            '-StableSec', '1'
+        ) -WorkingDirectory $scratch -PassThru -NoNewWindow
+        return [pscustomobject]@{
+            Process      = $proc
+            Scratch      = $scratch
+            LoginFolder  = $LoginFolder
+            HelperPath   = $helperPath
+        }
+    }
+
+    function Wait-AlhFile {
+        param(
+            [Parameter(Mandatory)][string]$Path,
+            [int]$TimeoutSec = 60
+        )
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (Test-Path -LiteralPath $Path -PathType Leaf) { return $true }
+            Start-Sleep -Milliseconds 200
+        }
+        return $false
+    }
+
+    It 'ignores login-code.txt saved before StartTicks then accepts a fresh code' {
+        $loginFolder = Join-Path $TestDrive ('alh-login-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Force -Path $loginFolder | Out-Null
+        $startTicks = [DateTime]::UtcNow.Ticks
+        $codePath = Join-Path $loginFolder 'login-code.txt'
+        [IO.File]::WriteAllText($codePath, 'stale-should-not-be-read-xxxx', [Text.UTF8Encoding]::new($false))
+        [IO.File]::SetLastWriteTimeUtc($codePath, [DateTime]::UtcNow.AddMinutes(-10))
+
+        $run = New-AlhHelperRun -LoginFolder $loginFolder -StartTicks $startTicks
+        try {
+            $urlPath = Join-Path $loginFolder 'login-url.txt'
+            (Wait-AlhFile -Path $urlPath -TimeoutSec 60) | Should -BeTrue
+            Start-Sleep -Seconds 3
+            $run.Process.HasExited | Should -BeFalse
+            [IO.File]::WriteAllText($codePath, $script:AlhLoginCode, [Text.UTF8Encoding]::new($false))
+            $run.Process.WaitForExit(60000) | Should -BeTrue
+            $run.Process.ExitCode | Should -Be 0
+            $urlPath | Should -FileContentMatch 'https://'
+            $tokenPath = Join-Path $loginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+            Test-Path -LiteralPath $tokenPath -PathType Leaf | Should -BeTrue
+            Test-Path -LiteralPath $codePath -PathType Leaf | Should -BeTrue
+        } finally {
+            if (-not $run.Process.HasExited) {
+                try { $run.Process.Kill() } catch { }
+            }
+            $run.Process.Dispose()
+        }
+    }
+
+    It 'accepts a full redirect URL in login-code.txt' {
+        $loginFolder = Join-Path $TestDrive ('alh-login-url-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Force -Path $loginFolder | Out-Null
+        $startTicks = [DateTime]::UtcNow.AddSeconds(-2).Ticks
+        $escaped = [Uri]::EscapeDataString($script:AlhLoginCode)
+        $urlText = "https://example.test/cb?code=$escaped&scope=x"
+        $codePath = Join-Path $loginFolder 'login-code.txt'
+        [IO.File]::WriteAllText($codePath, $urlText, [Text.UTF8Encoding]::new($false))
+
+        $run = New-AlhHelperRun -LoginFolder $loginFolder -StartTicks $startTicks
+        try {
+            $run.Process.WaitForExit(60000) | Should -BeTrue
+            $run.Process.ExitCode | Should -Be 0
+            $tokenPath = Join-Path $loginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+            Test-Path -LiteralPath $tokenPath -PathType Leaf | Should -BeTrue
+        } finally {
+            if (-not $run.Process.HasExited) {
+                try { $run.Process.Kill() } catch { }
+            }
+            $run.Process.Dispose()
+        }
+    }
+
+    It 'returns exit 1 and logs invalid_grant for a wrong code' {
+        $loginFolder = Join-Path $TestDrive ('alh-login-bad-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Force -Path $loginFolder | Out-Null
+        $startTicks = [DateTime]::UtcNow.AddSeconds(-2).Ticks
+        $wrong = ('w' * 30) + 'wrong-login-code-not-valid'
+        $codePath = Join-Path $loginFolder 'login-code.txt'
+        [IO.File]::WriteAllText($codePath, $wrong, [Text.UTF8Encoding]::new($false))
+
+        $run = New-AlhHelperRun -LoginFolder $loginFolder -StartTicks $startTicks
+        try {
+            $run.Process.WaitForExit(60000) | Should -BeTrue
+            $run.Process.ExitCode | Should -Be 1
+            $tokenPath = Join-Path $loginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+            Test-Path -LiteralPath $tokenPath -PathType Leaf | Should -BeFalse
+            $logPath = Join-Path $run.Scratch 'login.log'
+            Test-Path -LiteralPath $logPath -PathType Leaf | Should -BeTrue
+            [string](Get-Content -Raw -LiteralPath $logPath) | Should -Match 'invalid_grant'
+        } finally {
+            if (-not $run.Process.HasExited) {
+                try { $run.Process.Kill() } catch { }
+            }
+            $run.Process.Dispose()
+        }
+    }
+
+    It 'Get-SandboxAgyLoginError picks the last error-ish line' {
+        $log = Join-Path $TestDrive 'alh-err.log'
+        [IO.File]::WriteAllText($log, "Error: x`ndone`n", [Text.UTF8Encoding]::new($false))
+        Get-SandboxAgyLoginError -LogPath $log -ExitCode 1 | Should -Be 'Error: x'
+    }
+
+    It 'Get-SandboxAgyLoginError returns the last line when no error token' {
+        $log = Join-Path $TestDrive 'alh-tail.log'
+        [IO.File]::WriteAllText($log, "a`nb`n", [Text.UTF8Encoding]::new($false))
+        Get-SandboxAgyLoginError -LogPath $log -ExitCode 0 | Should -Be 'b'
+    }
+
+    It 'Get-SandboxAgyLoginError handles a missing log' {
+        $missing = Join-Path $TestDrive 'alh-missing-log-never-created.log'
+        if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Force }
+        Get-SandboxAgyLoginError -LogPath $missing -ExitCode 3 | Should -Be 'agy exited 3'
+    }
+}
