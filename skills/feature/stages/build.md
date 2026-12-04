@@ -127,7 +127,7 @@ delegate.ps1 -Profile council -Seat b -Feature <name> -Repo <repo> -TaskId <dele
 delegate.ps1 -Profile council -Seat c -Feature <name> -Repo <repo> -TaskId <delegateTaskId>-c<k> -TaskFile <question file>
 ```
 
-Round 2 writes `<repo>/.xagent/features/<name>/<id>.council-<k>.r2.md` and adds `-Resume <that seat's sessionId>`, using that round-2 file as `-TaskFile`. A failed seat follows "Failed delegate.ps1 runs" in SKILL.md (read `stderrTail`, retry once, no `-Resume` after a timeout). If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem, except `sandbox: environment not ready` — run the same `-SandboxEnv ... -Apply` steps, then retry the launch once; failing again is a problem stop at once, handled like a usage limit. A usage-limit message is a problem stop at once.
+Round 2 writes `<repo>/.xagent/features/<name>/<id>.council-<k>.r2.md` and adds `-Resume <that seat's sessionId>` and `-From <candidate>` from that seat's last summary, using that round-2 file as `-TaskFile`. A failed seat follows "Failed delegate.ps1 runs" in SKILL.md (read `stderrTail`, retry once, no `-Resume` after a timeout), then the `-From 2` rerun in "On-request and design/plan councils" in SKILL.md. If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem, except `sandbox: environment not ready` — run the same `-SandboxEnv ... -Apply` steps, then retry the launch once; failing again is a problem stop at once, handled like a usage limit. A usage-limit message is a problem stop at once.
 
 Clean up:
 
