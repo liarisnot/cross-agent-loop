@@ -14,18 +14,19 @@
       from their worktree, unless -KeepRuleFiles; they are restored before the read-only check.
     - Every prompt, stdout and stderr is logged to <repo>\.xagent\runs\<TaskId>\.
     - The worker is told not to commit or push; the lead reviews and merges.
-    - Antigravity (agy) is disabled unless models.json sets agy.enabled (T0: its FAQ forbids
-      wrapping agy in third-party agents on consumer plans). When enabled, agy runs only with -NoSandbox.
+    - agy read-only runs call agy.exe with the documented flags only, and run in the same Windows AppContainer as Cursor; only the executable and its flags differ (the manual -Agent agy -Model debug path needs -NoSandbox).
     - Cursor workers, review lenses and council seats run in a Windows AppContainer by default.
       A run can reach its worktree (read-only runs can only read it), its run home, and that repo's
       git data. Everything else on disk is denied. Drive letters and the optional read list live in
       sandbox.json under $env:XAGENT_SANDBOX_ROOT, or %LOCALAPPDATA%\xagent when that variable is unset.
-    - -NoSandbox runs Cursor as the user account, outside the AppContainer.
+    - -NoSandbox runs the agent (Cursor or agy) as the user account, outside the AppContainer.
     - -SandboxCheck [-Repo <repo>] [-Reserve a,b,c | -Release] checks the sandbox, reserves three
       drive letters (the first is the runtime letter), or releases them. It prints one JSON object
       and does not start a worker.
     - -SandboxEnv [-Apply] [-Rebuild <project>] reports or builds the repo's sandbox Python environments at -Base.
     - -SandboxRun -Command <cmd> runs one plain command in the sandbox with the repo's environments (no Cursor worker).
+    - -AgyLogin [-TimeoutSec <seconds>] signs agy in. It prints one JSON line, and a waiting line once the link is ready. It does not take -Repo.
+    - -AgyLogout deletes the agy login folder and prints one JSON line. It does not take -Repo.
 
   Layout:
     <repo>\.xagent\runs\<TaskId>\<stamp>-<Seat|Agent>.{prompt.txt,stdout.json,stderr.txt,pid}
@@ -37,8 +38,8 @@
 .EXAMPLE
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile D:\proj\.xagent\tasks\add-mul.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile review1.md -Resume <session_id>
-  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile review -Persona zoom_out -Model grok-4.7-medium -Repo D:\proj -TaskId r1-zo -TaskFile t.md
-  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat glm -Repo D:\proj -TaskId c1 -TaskFile q.md
+  pwsh -NoProfile -File delegate.ps1 -Profile review -Persona zoom_out -Repo D:\proj -TaskId r1-zo -TaskFile t.md
+  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat a -Repo D:\proj -TaskId c1 -TaskFile q.md
   pwsh -NoProfile -File delegate.ps1 -Cleanup -Repo D:\proj -TaskId add-mul
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile t.md -NoSandbox
   pwsh -NoProfile -File delegate.ps1 -SandboxCheck
@@ -47,6 +48,8 @@
   pwsh -NoProfile -File delegate.ps1 -SandboxCheck -Release
   pwsh -NoProfile -File delegate.ps1 -SandboxEnv -Repo D:\proj
   pwsh -NoProfile -File delegate.ps1 -SandboxRun -Repo D:\proj -Command "pytest -q"
+  pwsh -NoProfile -File delegate.ps1 -AgyLogin
+  pwsh -NoProfile -File delegate.ps1 -AgyLogout
 #>
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
@@ -89,7 +92,7 @@ param(
     [switch]$KeepRuleFiles,                            # read-only runs: keep AGENTS.md, .cursor/ etc. (they are the target)
 
     [Parameter(ParameterSetName = 'Run')]
-    [ValidatePattern('^[a-z0-9]+$')] [string]$Seat,    # names the read-only worktree and logs (council: grok|glm)
+    [ValidatePattern('^[a-z0-9]+$')] [string]$Seat,    # names the read-only worktree and logs (council: a|b|c)
 
     [Parameter(ParameterSetName = 'Run')]
     [Parameter(ParameterSetName = 'SandboxRun')]
@@ -99,7 +102,14 @@ param(
     [string]$Model,
 
     [Parameter(ParameterSetName = 'Run')]
+    [string]$Role,
+
+    [Parameter(ParameterSetName = 'Run')]
+    [int]$From = 1,
+
+    [Parameter(ParameterSetName = 'Run')]
     [Parameter(ParameterSetName = 'SandboxRun')]
+    [Parameter(ParameterSetName = 'AgyLogin')]
     [ValidateRange(30, 3600)] [int]$TimeoutSec = 900,
 
     [Parameter(ParameterSetName = 'Run')]
@@ -139,7 +149,13 @@ param(
     [string[]]$Reserve,
 
     [Parameter(ParameterSetName = 'Check')]
-    [switch]$Release
+    [switch]$Release,
+
+    [Parameter(Mandatory, ParameterSetName = 'AgyLogin')]
+    [switch]$AgyLogin,
+
+    [Parameter(Mandatory, ParameterSetName = 'AgyLogout')]
+    [switch]$AgyLogout
 )
 
 $ErrorActionPreference = 'Stop'
@@ -149,7 +165,223 @@ Set-StrictMode -Version Latest
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 function Out-Summary([hashtable]$h) { $h | ConvertTo-Json -Depth 6 -Compress; exit 0 }
-function Fail([string]$msg) { @{ ok = $false; error = $msg } | ConvertTo-Json -Compress; exit 1 }
+function Fail([string]$msg, [hashtable]$Extra) {
+    $h = [ordered]@{ ok = $false; error = $msg }
+    if ($null -ne $Extra) {
+        foreach ($k in $Extra.Keys) { $h[$k] = $Extra[$k] }
+    }
+    $h | ConvertTo-Json -Depth 6 -Compress; exit 1
+}
+function Invoke-DelegateCursorListModels([string]$Root) {
+    $launcher = Join-Path $Root 'cursor-agent.ps1'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        return @{ ok = $false; reason = 'Cursor CLI not found' }
+    }
+    $stdoutFile = [IO.Path]::GetTempFileName()
+    $stderrFile = [IO.Path]::GetTempFileName()
+    $prevInvoke = $env:CURSOR_INVOKED_AS
+    $env:CURSOR_INVOKED_AS = 'agent.cmd'
+    try {
+        $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $listArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher, '--list-models')
+        $proc = Start-Process -FilePath $exe -ArgumentList $listArgs -PassThru -NoNewWindow `
+            -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+        $finished = $proc.WaitForExit(30000)
+        if (-not $finished) {
+            try { $proc.Kill($true) } catch { try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch { } }
+            try { $proc.WaitForExit(10000) } catch { }
+            return @{ ok = $false; reason = 'timed out' }
+        }
+        $stdout = [IO.File]::ReadAllText($stdoutFile, [Text.UTF8Encoding]::new($false))
+        $stderr = [IO.File]::ReadAllText($stderrFile, [Text.UTF8Encoding]::new($false))
+        if ($proc.ExitCode -ne 0) {
+            return @{ ok = $false; reason = "exit $($proc.ExitCode)" }
+        }
+        $offered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($line in (($stdout + "`n" + $stderr) -split "`r?`n")) {
+            $t = $line.Trim()
+            if (-not $t) { continue }
+            $fw = ($t -split '\s+', 2)[0]
+            if ($fw) { $null = $offered.Add($fw) }
+        }
+        if ($offered.Count -eq 0) {
+            return @{ ok = $false; reason = 'no models listed' }
+        }
+        return @{ ok = $true; offered = $offered }
+    } finally {
+        if ($null -eq $prevInvoke) { Remove-Item -LiteralPath 'Env:CURSOR_INVOKED_AS' -ErrorAction SilentlyContinue }
+        else { $env:CURSOR_INVOKED_AS = $prevInvoke }
+        if (Test-Path -LiteralPath $stdoutFile) { Remove-Item -LiteralPath $stdoutFile -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $stderrFile) { Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Get-DelegateAgyFloor {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $agents = $null
+    if ($Config.Contains('agents')) { $agents = $Config['agents'] }
+    if ($agents -isnot [System.Collections.IDictionary] -or -not $agents.Contains('agy')) { return 5 }
+    $agy = $agents['agy']
+    if ($agy -isnot [System.Collections.IDictionary] -or -not $agy.Contains($Name)) { return 5 }
+    $value = $agy[$Name]
+    if ($null -eq $value -or ($value -is [string] -and [string]::IsNullOrWhiteSpace($value))) { return 5 }
+    return [int]$value
+}
+
+function Get-DelegateAgyRetrySec {
+    $raw = [Environment]::GetEnvironmentVariable('XAGENT_AGY_RETRY_SEC')
+    if ([string]::IsNullOrWhiteSpace($raw)) { return [double]5 }
+    return [double]$raw
+}
+
+function Get-DelegateAgyLockWaitSec {
+    param(
+        [Parameter(Mandatory)][bool]$HasLater,
+        [Parameter(Mandatory)][int]$TimeoutSec
+    )
+    if (-not $HasLater) { return $TimeoutSec }
+    $raw = [Environment]::GetEnvironmentVariable('XAGENT_AGY_LOCK_WAIT_SEC')
+    if ([string]::IsNullOrWhiteSpace($raw)) { return 30 }
+    return [int]$raw
+}
+
+# Skip reason for an agy candidate after the shared pinned/disabled/blocked checks, or $null when it may run.
+# Models are read once per run. Quota uses agents.agy floors (default 5).
+function Get-DelegateAgyPrecheckSkip {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Profile,
+        [Parameter(Mandatory)][string]$Model
+    )
+    if (-not (Test-AgyAllowedForProfile -Config $Config -Profile $Profile)) {
+        return 'agy: read-only (P7)'
+    }
+    $loginFolder = Get-AgyLoginFolder
+    $tokenPath = Join-Path $loginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+    if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+        return 'agy: not signed in; run delegate.ps1 -AgyLogin'
+    }
+    if ($null -eq $script:agyListed) {
+        $script:agyListed = Get-AgyModels -LoginFolder $loginFolder
+    }
+    $listed = $script:agyListed
+    if ($listed -is [System.Collections.IDictionary] -and $listed.Contains('error')) {
+        return "agy: models unknown ($($listed['error']))"
+    }
+    $offered = $false
+    foreach ($id in @($listed)) {
+        if ([string]::Equals([string]$id, $Model, [StringComparison]::Ordinal)) { $offered = $true; break }
+    }
+    if (-not $offered) { return 'not offered' }
+    $usage = Get-AgyUsage -LoginFolder $loginFolder -RetryDelaySec (Get-DelegateAgyRetrySec)
+    $quota = Test-AgyQuotaFloor -Usage $usage `
+        -FiveHourFloor (Get-DelegateAgyFloor -Config $Config -Name 'fiveHourFloorPercent') `
+        -WeeklyFloor (Get-DelegateAgyFloor -Config $Config -Name 'weeklyFloorPercent')
+    if ($quota) { return [string]$quota }
+    return $null
+}
+
+# Opens xagent.agy. AbandonedMutexException means the previous owner died holding it; that still counts as acquired.
+function Wait-DelegateAgyMutex {
+    param([Parameter(Mandatory)][int]$WaitSec)
+    $m = [Threading.Mutex]::new($false, 'xagent.agy')
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $acquired = $false
+    $abandoned = $false
+    try {
+        $acquired = $m.WaitOne([Math]::Max(0, $WaitSec) * 1000)
+    } catch [System.Threading.AbandonedMutexException] {
+        $acquired = $true
+        $abandoned = $true
+    } catch {
+        try { $m.Dispose() } catch { }
+        throw
+    }
+    $sw.Stop()
+    $waited = [int]$sw.Elapsed.TotalSeconds
+    if (-not $acquired) {
+        $m.Dispose()
+        return @{ acquired = $false; abandoned = $false; waitedSec = $waited }
+    }
+    $script:agyMutex = $m
+    $script:agyMutexHeld = $true
+    return @{ acquired = $true; abandoned = $abandoned; waitedSec = $waited }
+}
+
+function Start-DelegateAgyProcess {
+    param(
+        [Parameter(Mandatory)][string]$Worktree,
+        [Parameter(Mandatory)][string]$AgyHome,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$StdoutPath,
+        [Parameter(Mandatory)][string]$StderrPath,
+        [Parameter(Mandatory)][int]$TimeoutSec,
+        [Parameter(Mandatory)][string]$PidPath,
+        [string]$Feature
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Get-AgyExePath
+    $psi.WorkingDirectory = $Worktree
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    foreach ($arg in @($Arguments)) { $null = $psi.ArgumentList.Add([string]$arg) }
+    foreach ($key in @($psi.Environment.Keys)) { [void]$psi.Environment.Remove($key) }
+    foreach ($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {
+        $psi.Environment[[string]$entry.Key] = [string]$entry.Value
+    }
+    $psi.Environment['USERPROFILE'] = $AgyHome
+    $psi.Environment['HOME'] = $AgyHome
+    $psi.Environment['APPDATA'] = Join-Path $AgyHome 'AppData\Roaming'
+    $psi.Environment['LOCALAPPDATA'] = Join-Path $AgyHome 'AppData\Local'
+    # agy keeps its token in the Windows Credential Manager when it can, and deletes the token file after a host refresh. Force the file.
+    $psi.Environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
+
+    $proc = [Diagnostics.Process]::Start($psi)
+    $timedOut = $false
+    $exitCode = -1
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        try {
+            $me = Get-Process -Id $PID
+            $child = Get-Process -Id $proc.Id
+            [ordered]@{
+                pid            = $PID
+                startTime      = $me.StartTime.ToUniversalTime().ToString('o')
+                childPid       = $proc.Id
+                childStartTime = $child.StartTime.ToUniversalTime().ToString('o')
+                feature        = $(if ($Feature) { $Feature } else { $null })
+            } | ConvertTo-Json -Compress | Set-Content -LiteralPath $PidPath -Encoding utf8
+        } catch { }
+        $finished = $proc.WaitForExit($TimeoutSec * 1000)
+        if (-not $finished) {
+            $timedOut = $true
+            try { $proc.Kill($true) } catch {
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
+            }
+            $null = $proc.WaitForExit(10000)
+        }
+        try { $null = $proc.WaitForExit() } catch { }
+        $stdout = ''
+        $stderr = ''
+        try { $stdout = [string]$outTask.GetAwaiter().GetResult() } catch { }
+        try { $stderr = [string]$errTask.GetAwaiter().GetResult() } catch { }
+        if ($null -eq $stdout) { $stdout = '' }
+        if ($null -eq $stderr) { $stderr = '' }
+        [IO.File]::WriteAllText($StdoutPath, $stdout, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($StderrPath, $stderr, [Text.UTF8Encoding]::new($false))
+        if (-not $timedOut) { $exitCode = [int]$proc.ExitCode }
+    } finally {
+        $proc.Dispose()
+    }
+    return @{ timedOut = $timedOut; exitCode = $exitCode }
+}
+
 function Invoke-Git { param([Parameter(ValueFromRemainingArguments)] $a) $out = & git.exe @a 2>&1; if ($LASTEXITCODE -ne 0) { throw "git $($a -join ' '): $out" }; $out }
 function Remove-Worktree([string]$Path) {
     & git.exe -c core.longpaths=true -C $Repo worktree remove --force $Path 2>&1 | Out-Null
@@ -201,6 +433,24 @@ function Get-DelegateNormalizedPath([string]$Path) {
 
 function Test-DelegatePathEqual([string]$A, [string]$B) {
     [string]::Equals((Get-DelegateNormalizedPath $A), (Get-DelegateNormalizedPath $B), [StringComparison]::OrdinalIgnoreCase)
+}
+
+# $Login is already a full path with the trailing slash trimmed. Do not call GetFullPath on it:
+# GetFullPath('C:') is the current directory, not the drive root.
+function Test-DelegateAgyLoginDedicated([string]$Login) {
+    $full = ([string]$Login).TrimEnd('\', '/')
+    if ([string]::IsNullOrWhiteSpace($full)) { return $false }
+    $root = [IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrEmpty($root)) {
+        if ([string]::Equals($full, $root.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $profile = Get-DelegateNormalizedPath $env:USERPROFILE
+        if ([string]::Equals($full, $profile, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $prefix = $full.TrimEnd('\') + '\'
+        if ($profile.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return $true
 }
 
 function Add-DelegateVenvExclude([string]$ExcludePath) {
@@ -334,13 +584,68 @@ if ($PSCmdlet.ParameterSetName -eq 'Check') {
     exit 1
 }
 
+# ---------- agy login / logout ----------
+# Before $Repo is resolved. Neither branch writes runs.jsonl or a pid file.
+if ($PSCmdlet.ParameterSetName -eq 'AgyLogin') {
+    $agyTimeout = 900
+    if ($PSBoundParameters.ContainsKey('TimeoutSec')) { $agyTimeout = $TimeoutSec }
+    try {
+        Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
+        Import-DelegateSandbox
+        $result = Invoke-SandboxAgyLogin -TimeoutSec $agyTimeout -OnWaiting {
+            param($Url, $CodeFile)
+            $waiting = [ordered]@{ status = 'waiting'; url = [string]$Url; codeFile = [string]$CodeFile }
+            [Console]::Out.WriteLine(($waiting | ConvertTo-Json -Compress))
+            [Console]::Out.Flush()
+        }
+        $line = [ordered]@{ status = [string]$result.status }
+        if ($line.status -ne 'signed-in') {
+            $err = ''
+            if ($result -is [System.Collections.IDictionary] -and $result.Contains('error') -and $null -ne $result['error']) {
+                $err = [string]$result['error']
+            }
+            $line.error = $err
+        }
+        $line | ConvertTo-Json -Compress
+        if ($line.status -eq 'signed-in') { exit 0 }
+        exit 1
+    } catch {
+        [ordered]@{ status = 'failed'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+        exit 1
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'AgyLogout') {
+    try {
+        Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
+        $login = Get-AgyLoginFolder
+        if (-not (Test-DelegateAgyLoginDedicated $login)) {
+            [ordered]@{ status = 'failed'; error = "agy login folder must be a dedicated folder: $login" } | ConvertTo-Json -Compress
+            exit 1
+        }
+        if (Test-Path -LiteralPath $login) {
+            Remove-Item -LiteralPath $login -Recurse -Force
+        }
+        [ordered]@{ status = 'signed-out' } | ConvertTo-Json -Compress
+        exit 0
+    } catch {
+        [ordered]@{ status = 'failed'; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+        exit 1
+    }
+}
+
 # ---------- resolve repo & worktree paths ----------
 if (-not (Test-Path -LiteralPath $Repo -PathType Container)) { Fail "-Repo not found: $Repo" }
 $Repo = (Resolve-Path -LiteralPath $Repo).Path.TrimEnd('\')
 $top = @(& git -C $Repo rev-parse --show-toplevel 2>$null)
 if ($LASTEXITCODE -ne 0 -or $top.Count -eq 0) { Fail "-Repo is not a git repo: $Repo" }
 $top = "$($top[0])" -replace '/', '\'
-if ($top.TrimEnd('\') -ne $Repo) { Fail "Repo must be the top level of a git repo (got $top)" }
+# git and Resolve-Path can spell the same directory differently (subst or mount).
+# --show-prefix is empty only at the worktree root, so a subdirectory still fails.
+$prefixOut = @(& git -C $Repo rev-parse --show-prefix 2>$null)
+if ($LASTEXITCODE -ne 0) { Fail "-Repo is not a git repo: $Repo" }
+$prefixText = (($prefixOut | ForEach-Object { "$_" }) -join '').Trim()
+if ($prefixText) { Fail "Repo must be the top level of a git repo (got $top)" }
 
 $repoName = Split-Path $Repo -Leaf
 $wtRoot = Join-Path (Split-Path $Repo -Parent) "$repoName.xagent"
@@ -487,7 +792,9 @@ $runDir = Join-Path $Repo ".xagent\runs\$TaskId"
 
 # ---------- model profile ----------
 $skillDir = Split-Path $PSScriptRoot -Parent
-$cfg = Get-Content -Raw -LiteralPath (Join-Path $skillDir 'models.json') | ConvertFrom-Json
+Import-Module -Name (Join-Path $PSScriptRoot 'Roles.psm1') -Force -ErrorAction Stop
+Import-Module -Name (Join-Path $PSScriptRoot 'AgyUsage.psm1') -Force -ErrorAction Stop
+$cfg = Read-ModelsConfig
 $prof = $cfg.profiles.$Profile
 $readOnly = [bool]$prof.readOnly
 $isReview = ($Profile -eq 'review')
@@ -556,25 +863,132 @@ if ($Cleanup) {
     Out-Summary @{ ok = $true; cleanup = $notes }
 }
 
-if (-not $Agent) { Fail '-Agent is required (cursor)' }
-if ($Agent -eq 'agy' -and -not ($cfg.PSObject.Properties['agy'] -and $cfg.agy.enabled)) {
-    Fail "-Agent agy is disabled: $($cfg.agy.reason). Use -Agent cursor."
+if ($PSBoundParameters.ContainsKey('Role') -and ($PSBoundParameters.ContainsKey('Agent') -or $PSBoundParameters.ContainsKey('Model'))) {
+    Fail '-Role cannot be combined with -Agent or -Model'
 }
-if ($Agent -eq 'agy' -and -not $NoSandbox) { Fail '-Agent agy runs only with -NoSandbox' }
+if ($PSBoundParameters.ContainsKey('Model') -and $PSBoundParameters.ContainsKey('From')) {
+    Fail '-From cannot be combined with -Model'
+}
+if ($Agent -eq 'agy' -and $PSBoundParameters.ContainsKey('Model')) {
+    if (-not $NoSandbox) { Fail '-Agent agy -Model needs -NoSandbox (debug only); use a role' }
+    if (-not (Test-AgyAllowedForProfile -Config $cfg -Profile $Profile)) {
+        Fail '-Agent agy: read-only profiles only (P7)'
+    }
+}
 if (-not $TaskFile) { Fail '-TaskFile is required' }
 if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { Fail "-TaskFile not found: $TaskFile" }
 $TaskFile = (Resolve-Path -LiteralPath $TaskFile).Path
 
-if (-not $Model) {
-    if ($Profile -eq 'council') {
-        if (-not $Seat) { Fail "-Profile council needs -Seat (one of: $(($prof.seats.PSObject.Properties.Name) -join ', ')) or -Model" }
-        if (-not $prof.seats.PSObject.Properties[$Seat]) { Fail "No council seat '$Seat' in models.json (seats: $(($prof.seats.PSObject.Properties.Name) -join ', '))" }
-        $Model = $prof.seats.$Seat
-    } elseif ($prof.PSObject.Properties['model']) { $Model = $prof.model }
+$sandboxNotes = @()
+$cursorRoot = if ($env:XAGENT_CURSOR_ROOT) { $env:XAGENT_CURSOR_ROOT } else { Join-Path $env:LOCALAPPDATA 'cursor-agent' }
+$roleName = $null
+$candidateIndex = $null
+$fallbacks = @()
+$cursorOffered = $null
+$agyMutex = $null
+$agyMutexHeld = $false
+$waitingForAgySec = 0
+$script:agyListed = $null
+
+try {
+if ($PSBoundParameters.ContainsKey('Model')) {
+    if (-not $Agent) { Fail '-Agent is required with -Model (cursor)' }
+} else {
+    try {
+        $roleName = Get-DefaultRole -Config $cfg -Profile $Profile -Persona $Persona -Seat $Seat -Role $Role
+        $candidates = Resolve-RoleCandidates -Config $cfg -Role $roleName -From $From
+    } catch {
+        Fail $_.Exception.Message
+    }
+    $pinnedAgent = if ($PSBoundParameters.ContainsKey('Agent')) { $Agent } else { $null }
+    $picked = $null
+    $candList = @($candidates)
+    for ($ci = 0; $ci -lt $candList.Count; $ci++) {
+        $cand = $candList[$ci]
+        $cAgent = [string]$cand.agent
+        $cModel = [string]$cand.model
+        $skipReason = $null
+        if ($pinnedAgent -and $cAgent -cne $pinnedAgent) {
+            $skipReason = 'agent pinned'
+        } elseif (-not (Get-AgentEnabled -Config $cfg -Agent $cAgent)) {
+            $skipReason = 'agent disabled'
+        } elseif (Test-ModelBlocked -Config $cfg -Model $cModel) {
+            $skipReason = 'blocked'
+        } elseif ($cAgent -ceq 'agy') {
+            $skipReason = Get-DelegateAgyPrecheckSkip -Config $cfg -Profile $Profile -Model $cModel
+            if (-not $skipReason) {
+                $hasLater = ($ci + 1) -lt $candList.Count
+                $waitSec = Get-DelegateAgyLockWaitSec -HasLater ([bool]$hasLater) -TimeoutSec $TimeoutSec
+                $lockResult = Wait-DelegateAgyMutex -WaitSec $waitSec
+                if ($lockResult.abandoned) { $sandboxNotes += 'agy lock was abandoned by a dead run' }
+                if ([int]$lockResult.waitedSec -gt 0) { $waitingForAgySec += [int]$lockResult.waitedSec }
+                if (-not $lockResult.acquired) {
+                    if ($hasLater) {
+                        $skipReason = 'agy: busy'
+                    } else {
+                        $busyExtra = $null
+                        if ($waitingForAgySec -gt 0) { $busyExtra = @{ waitingForAgySec = [int]$waitingForAgySec } }
+                        Fail 'agy: busy' $busyExtra
+                    }
+                }
+            }
+        } elseif ($cAgent -ceq 'cursor') {
+            if ($null -eq $cursorOffered) {
+                $listed = Invoke-DelegateCursorListModels -Root $cursorRoot
+                if ($listed.ok) {
+                    $cursorOffered = $listed.offered
+                } else {
+                    $cursorOffered = $false
+                    $noteReason = [string]$listed.reason
+                    if ($noteReason -eq 'timed out') { $sandboxNotes += 'list-models failed: timed out' }
+                    elseif ($noteReason -like 'exit *') { $sandboxNotes += "list-models failed: $noteReason" }
+                    elseif ($noteReason -eq 'no models listed') { $sandboxNotes += 'list-models failed: no models listed' }
+                    else { $sandboxNotes += "list-models failed: $noteReason" }
+                }
+            }
+            if ($cursorOffered -is [System.Collections.Generic.HashSet[string]] -and -not $cursorOffered.Contains($cModel)) {
+                $skipReason = 'not offered'
+            }
+        }
+        if ($skipReason) {
+            $fallbacks += [ordered]@{ agent = $cAgent; model = $cModel; reason = $skipReason }
+            continue
+        }
+        $picked = $cand
+        break
+    }
+    if (-not $picked) {
+        $noneExtra = @{ role = $roleName; candidate = $null; fallbacks = @($fallbacks) }
+        if ($waitingForAgySec -gt 0) { $noneExtra['waitingForAgySec'] = [int]$waitingForAgySec }
+        Fail "role ${roleName}: no usable candidate" $noneExtra
+    }
+    $Agent = [string]$picked.agent
+    $Model = [string]$picked.model
+    $candidateIndex = [int]$picked.index
 }
-if (-not $Model) { Fail "No model configured for profile '$Profile' in models.json; pass -Model" }
-foreach ($pat in $cfg.blockedModelPatterns) {
-    if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
+$blockedPatterns = @()
+if ($cfg.Contains('blockedModelPatterns')) { $blockedPatterns = @($cfg['blockedModelPatterns']) }
+if ($PSBoundParameters.ContainsKey('Model')) {
+    foreach ($pat in $blockedPatterns) {
+        if ($pat -isnot [string] -or [string]::IsNullOrEmpty($pat)) { continue }
+        if ($Model -match $pat) { Fail "Model '$Model' is blocked by models.json (pattern '$pat')" }
+    }
+}
+if ($PSBoundParameters.ContainsKey('Model') -and $Agent -ceq 'agy') {
+    $lockResult = Wait-DelegateAgyMutex -WaitSec $TimeoutSec
+    if ($lockResult.abandoned) { $sandboxNotes += 'agy lock was abandoned by a dead run' }
+    if ([int]$lockResult.waitedSec -gt 0) { $waitingForAgySec += [int]$lockResult.waitedSec }
+    if (-not $lockResult.acquired) {
+        $busyExtra = $null
+        if ($waitingForAgySec -gt 0) { $busyExtra = @{ waitingForAgySec = [int]$waitingForAgySec } }
+        Fail 'agy: busy' $busyExtra
+    }
+}
+# Read-only worktree label: -Seat, otherwise the candidate that actually runs (cursor or agy).
+if (-not $Seat) { $suffix = if ($Agent) { $Agent } else { 'cursor' } }
+if ($readOnly) {
+    $wt = Join-Path $wtRoot "$TaskId-$suffix"
+    $branch = $null
 }
 $targets = @()
 foreach ($t in @($TargetFile | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
@@ -600,20 +1014,20 @@ if ($isReview) {
 
 $envGate = $null; $envLinks = $null; $gateSha = $null
 # ---------- sandbox setup (before any worktree, so a failure leaves none) ----------
-$cursorRoot = if ($env:XAGENT_CURSOR_ROOT) { $env:XAGENT_CURSOR_ROOT } else { Join-Path $env:LOCALAPPDATA 'cursor-agent' }
-$sandboxed = ($Agent -eq 'cursor' -and -not $NoSandbox)
+$sandboxed = -not $NoSandbox
 $runtime = $null
 if ($sandboxed) {
     Import-DelegateSandbox
     try {
-        $support = Test-SandboxSupport
+        if ($Agent -ceq 'agy') { $support = Test-SandboxSupport -SkipCursor }
+        else { $support = Test-SandboxSupport }
     } catch {
         Fail $_.Exception.Message
     }
     if (-not $support.ok) { Fail ('sandbox: ' + (@($support.problems) -join '; ')) }
     try {
         Initialize-SandboxLetters | Out-Null
-        $runtime = Get-SandboxRuntime
+        if ($Agent -ceq 'cursor') { $runtime = Get-SandboxRuntime }
     } catch {
         Fail $_.Exception.Message
     }
@@ -646,8 +1060,14 @@ if (-not (Test-Path $wt)) {
     }
     $created = $true
 }
-$wtTop = (Invoke-Git -C $wt rev-parse --show-toplevel | Select-Object -First 1) -replace '/', '\'
-if ($wtTop.TrimEnd('\') -ne $wt -or $wt -eq $Repo) { Fail "Safety check failed: worktree toplevel is $wtTop, expected $wt" }
+$wtTop = ("$((Invoke-Git -C $wt rev-parse --show-toplevel | Select-Object -First 1))").Trim() -replace '/', '\'
+$repoTop = ("$((Invoke-Git -C $Repo rev-parse --show-toplevel | Select-Object -First 1))").Trim() -replace '/', '\'
+$wtPrefix = ("$((Invoke-Git -C $wt rev-parse --show-prefix | Select-Object -First 1))").Trim()
+# Same directory can be spelled two ways (the mount and the path git stores). Reject a
+# subdirectory, and reject a worktree that is the repo itself.
+if ($wtPrefix -or ($wtTop.TrimEnd('\') -eq $repoTop.TrimEnd('\'))) {
+    Fail "Safety check failed: worktree toplevel is $wtTop, expected $wt"
+}
 
 if ($null -ne $envGate) {
     $hasReadyProject = $false
@@ -721,6 +1141,10 @@ $prompt = if ($isReview) {
 } else {
     "You are a sub-agent working in this git worktree. Your task is in .xagent/$taskName - read it and complete it.$targetNote " + $contract
 }
+if ($Agent -ceq 'agy' -and $readOnly) {
+    # Plan mode denies shell commands; a model that reads files with the shell gets no output (V1, 2026-12-04).
+    $prompt += ' Read files only with your file-reading tools: shell commands are denied in this mode.'
+}
 
 $logBase = Join-Path $runDir "$stamp-$suffix"
 $stdoutF = "$logBase.stdout.json"; $stderrF = "$logBase.stderr.txt"; $pidF = "$logBase.pid"
@@ -746,26 +1170,10 @@ switch ($Agent) {
         }
     }
     'agy' {
-        # Reachable only with agy.enabled in models.json (e.g. a future API-key setup).
-        $exe = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
-        if (-not (Test-Path $exe)) { Fail "Antigravity CLI not found at $exe" }
-        if ($readOnly) {
-            # Headless plan mode auto-denies shell tools, and flash models like to `ls`/`cat` the hand-off file,
-            # which aborts the run. So embed the file in the prompt itself. Not via stdin: with --mode plan agy
-            # wraps the prompt as "/plan <prompt>" and takes "-" literally.
-            $embedded = ($prompt +
-                "`n`nIMPORTANT: shell/terminal commands are disabled in this session and any attempt aborts the run. Do NOT run commands. " +
-                "You may use file viewing/search tools to read repository files if needed.`n`n" +
-                "The full contents of .xagent/$taskName follow (already loaded for you; no need to open the file):`n`n" + (Get-Content -Raw -LiteralPath (Join-Path $xDir $taskName)))
-            if ($embedded.Length -gt 28000) { Fail "Embedded review/council prompt too long for the Windows command line ($($embedded.Length) chars); shorten the target document" }
-            $cliArgs = @('-p', $embedded, '--output-format', 'json', '--model', $Model)
-        } else {
-            $cliArgs = @('-p', $prompt, '--output-format', 'json', '--model', $Model)
-        }
-        # a schema is also what lets plan mode finish with a reply instead of attempting a plan write
-        $schema = Join-Path $skillDir $(if ($isReview) { 'review.schema.json' } elseif ($readOnly) { 'council.schema.json' } else { 'result.schema.json' })
-        $cliArgs += @('--json-schema', $schema)
-        if ($readOnly) { $cliArgs += @('--mode', 'plan') } else { $cliArgs += '--dangerously-skip-permissions' }
+        # D4: only these flags. The schema is copied beside the task file and named relative to the worktree.
+        $schemaName = if ($isReview) { 'review.schema.json' } else { 'council.schema.json' }
+        Copy-Item -LiteralPath (Join-Path $skillDir $schemaName) -Destination (Join-Path $xDir $schemaName) -Force
+        $cliArgs = @('-p', $prompt, '--output-format', 'json', '--json-schema', ".xagent/$schemaName", '--model', $Model, '--mode', 'plan')
         if ($Resume) { $cliArgs += @('--conversation', $Resume) }
     }
 }
@@ -778,11 +1186,11 @@ foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
 
 # ---------- run with timeout ----------
 $ruleFilesRemoved = @()
-$sandboxNotes = @()
 $run = $null
 $slot = $null
 $h = $null
 $launchError = $null
+$agyTokenCopy = $null
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $timedOut = $false; $exitCode = -1
 try {
@@ -795,29 +1203,42 @@ try {
         $wtName = [IO.Path]::GetFileName(((Get-Content -Raw -LiteralPath (Join-Path $wt '.git')) -replace '^gitdir:\s*', '').Trim())
         $runArgs = @{
             Slot     = $slot
-            Runtime  = $runtime
             Repo     = $Repo
             Worktree = $wt
             WtName   = $wtName
             ReadOnly = $readOnly
+            Agent    = $Agent
         }
+        if ($Agent -ceq 'cursor') { $runArgs.Runtime = $runtime }
         if ($null -ne $envLinks) {
             $runArgs.EnvPaths = $envLinks.envPaths
             $runArgs.ExtraEnv = $envLinks.extraEnv
             $runArgs.PathSuffix = $envLinks.pathSuffix
         }
-        $run = New-SandboxRun @runArgs
-        # The workspace is the slot letter, not the real path. With D:\... Cursor's permission check refused
-        # every file write ("Blocked by permissions configuration") and its shell started in D:\..., where
-        # PowerShell file commands walk the denied drive root. The slot letter maps the same worktree.
-        $cursorArgs[[Array]::IndexOf($cursorArgs, '--workspace') + 1] = "$($run.slot):\"
-        if ($Resume) {
-            try {
-                $null = Move-SandboxChat -Worktree $wt -Slot $run.slot -SessionId $Resume
-            } catch { $sandboxNotes += "could not move chat ${Resume} to slot $($run.slot): $($_.Exception.Message)" }
+        if ($Agent -ceq 'agy') {
+            # File-only token storage (see Start-DelegateAgyProcess).
+            $agyEnv = @{}
+            if ($runArgs.ContainsKey('ExtraEnv') -and $null -ne $runArgs.ExtraEnv) { foreach ($k in @($runArgs.ExtraEnv.Keys)) { $agyEnv[$k] = $runArgs.ExtraEnv[$k] } }
+            $agyEnv['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
+            $runArgs.ExtraEnv = $agyEnv
         }
-        $sandboxExe = "$($run.runtimeLetter):\$($run.runtimeVersion)\node.exe"
-        $sandboxArgs = [string[]](@("$($run.runtimeLetter):\$($run.runtimeVersion)\index.js") + $cursorArgs)
+        $run = New-SandboxRun @runArgs
+        if ($Agent -ceq 'cursor') {
+            # The workspace is the slot letter, not the real path. With D:\... Cursor's permission check refused
+            # every file write ("Blocked by permissions configuration") and its shell started in D:\..., where
+            # PowerShell file commands walk the denied drive root. The slot letter maps the same worktree.
+            $cursorArgs[[Array]::IndexOf($cursorArgs, '--workspace') + 1] = "$($run.slot):\"
+            if ($Resume) {
+                try {
+                    $null = Move-SandboxChat -Worktree $wt -Slot $run.slot -SessionId $Resume
+                } catch { $sandboxNotes += "could not move chat ${Resume} to slot $($run.slot): $($_.Exception.Message)" }
+            }
+            $sandboxExe = "$($run.runtimeLetter):\$($run.runtimeVersion)\node.exe"
+            $sandboxArgs = [string[]](@("$($run.runtimeLetter):\$($run.runtimeVersion)\index.js") + $cursorArgs)
+        } else {
+            $sandboxExe = Get-AgyExePath
+            $sandboxArgs = [string[]]$cliArgs
+        }
         $h = Start-SandboxProcess -Run $run -Exe $sandboxExe -Arguments $sandboxArgs -StdoutPath $stdoutF -StderrPath $stderrF
         try {
             $me = Get-Process -Id $PID
@@ -836,6 +1257,19 @@ try {
             $timedOut = $true
             $exitCode = -1
         }
+    } elseif ($Agent -ceq 'agy') {
+        $agyHome = Join-Path $wt '.xagent\agy-home'
+        $tokenSrc = Join-Path (Get-AgyLoginFolder) '.gemini\antigravity-cli\antigravity-oauth-token'
+        $agyTokenCopy = Join-Path $agyHome '.gemini\antigravity-cli\antigravity-oauth-token'
+        if (-not (Test-Path -LiteralPath $tokenSrc -PathType Leaf)) {
+            throw 'agy: not signed in; run delegate.ps1 -AgyLogin'
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $agyTokenCopy) | Out-Null
+        Copy-Item -LiteralPath $tokenSrc -Destination $agyTokenCopy -Force
+        $agyRun = Start-DelegateAgyProcess -Worktree $wt -AgyHome $agyHome -Arguments $cliArgs `
+            -StdoutPath $stdoutF -StderrPath $stderrF -TimeoutSec $TimeoutSec -PidPath $pidF -Feature $Feature
+        $timedOut = [bool]$agyRun.timedOut
+        $exitCode = [int]$agyRun.exitCode
     } else {
         $proc = Start-Process -FilePath $exe -ArgumentList (($cliArgs | ForEach-Object { Quote $_ }) -join ' ') `
             -WorkingDirectory $wt -RedirectStandardOutput $stdoutF -RedirectStandardError $stderrF -NoNewWindow -PassThru
@@ -855,6 +1289,9 @@ try {
     $launchError = $_.Exception.Message
 } finally {
     $sw.Stop()
+    if ($agyTokenCopy) {
+        Remove-Item -LiteralPath $agyTokenCopy -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $slot) {
         try {
             $sandboxNotes += @(Stop-SandboxRun -Run $run -Slot $slot -Handle $h)
@@ -942,7 +1379,7 @@ $usage.total = $usage.input + $usage.output + $usage.reasoning   # Cursor's own 
 try {
     $logDir = if ($env:XAGENT_LOG_DIR) { $env:XAGENT_LOG_DIR } else { Join-Path $env:LOCALAPPDATA 'xagent' }
     New-Item -ItemType Directory -Force $logDir | Out-Null
-    $rec = [ordered]@{ ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss'); repo = $Repo; taskId = $TaskId; agent = $Agent; profile = $Profile; model = $Model }
+    $rec = [ordered]@{ ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss'); repo = $Repo; taskId = $TaskId; agent = $Agent; profile = $Profile; model = $Model; role = $(if ($roleName) { $roleName } else { $null }) }
     if ($Seat) { $rec.seat = $Seat }
     if ($Feature) { $rec.feature = $Feature }
     $rec.resumed = [bool]$Resume; $rec.seconds = [int]$sw.Elapsed.TotalSeconds; $rec.exitCode = $exitCode; $rec.timedOut = $timedOut; $rec.usage = $usage
@@ -978,10 +1415,42 @@ if ($readOnly) {
     if ($tracked.Count -gt 0) { $violation = "read-only run modified tracked files: $($tracked -join '; ')" }
 }
 
-Out-Summary @{
-    ok          = (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
+$agyQuotaStopError = $null
+if ($Agent -ceq 'agy' -and ($timedOut -or ($exitCode -ne 0) -or ($cliStatus -cne 'SUCCESS'))) {
+    $loginFolder = Get-AgyLoginFolder
+    $usageAfterFail = Get-AgyUsage -LoginFolder $loginFolder -RetryDelaySec (Get-DelegateAgyRetrySec)
+    $quotaAfterFail = Test-AgyQuotaFloor -Usage $usageAfterFail `
+        -FiveHourFloor (Get-DelegateAgyFloor -Config $cfg -Name 'fiveHourFloorPercent') `
+        -WeeklyFloor (Get-DelegateAgyFloor -Config $cfg -Name 'weeklyFloorPercent')
+    if ($quotaAfterFail -and ($quotaAfterFail.StartsWith('quota: five-hour ') -or $quotaAfterFail.StartsWith('quota: weekly '))) {
+        $stopText = $quotaAfterFail.Substring(7)
+        $agyQuotaStopError = "quota stop: $stopText"
+        $fallbacks += [ordered]@{ agent = 'agy'; model = $Model; reason = $agyQuotaStopError }
+    } elseif ($quotaAfterFail -and $quotaAfterFail.StartsWith('quota: unknown')) {
+        $sandboxNotes += "agy usage after failure: $($quotaAfterFail.Substring(7))"
+    }
+}
+
+# agy can end with status SUCCESS and an empty response when plan mode denied a tool it needed.
+$agyNoOutputError = $null
+if ($Agent -ceq 'agy' -and -not $timedOut -and $exitCode -eq 0 -and $cliStatus -ceq 'SUCCESS' -and -not $result -and [string]::IsNullOrWhiteSpace([string]$finalText)) {
+    $denied = @()
+    if ($j -and $j.PSObject.Properties['denied_actions'] -and $j.denied_actions) { $denied = @($j.denied_actions | ForEach-Object { [string]$_.action }) }
+    $agyNoOutputError = if ($denied.Count -gt 0) { "agy: no output (denied: $($denied -join ', '))" } else { 'agy: no output' }
+}
+$runOk = if ($Agent -ceq 'agy') {
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS' -and -not $agyNoOutputError)
+} else {
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
+}
+
+$summaryOut = @{
+    ok          = $runOk
     violation   = $violation
     profile     = $Profile
+    role        = $(if ($roleName) { $roleName } else { $null })
+    candidate   = $candidateIndex
+    fallbacks   = @($fallbacks)
     model       = $Model
     usage       = $usage
     agent       = $Agent
@@ -1006,4 +1475,18 @@ Out-Summary @{
     sandbox      = $sandboxInfo
     skillDir     = $skillDir
     sandboxNotes = @($sandboxNotes)
+}
+if ($agyQuotaStopError) { $summaryOut['error'] = $agyQuotaStopError }
+elseif ($agyNoOutputError) { $summaryOut['error'] = $agyNoOutputError }
+if ($waitingForAgySec -gt 0) { $summaryOut['waitingForAgySec'] = [int]$waitingForAgySec }
+Out-Summary $summaryOut
+} finally {
+    if ($agyMutexHeld -and $null -ne $agyMutex) {
+        try { $agyMutex.ReleaseMutex() } catch { }
+        $agyMutexHeld = $false
+    }
+    if ($null -ne $agyMutex) {
+        try { $agyMutex.Dispose() } catch { }
+        $agyMutex = $null
+    }
 }

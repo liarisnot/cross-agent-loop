@@ -520,3 +520,94 @@ function New-OverlapTestPlan {
         )
     }
 }
+
+function New-ModelsFixture {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Json
+    )
+    if ([string]::IsNullOrWhiteSpace($Json)) {
+        $Json = @'
+{
+  "version": 2,
+  "agents": {
+    "agy": { "enabled": true,
+             "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 }
+  },
+  "roles": {
+    "worker":      [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "worker-hard": [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "preflight":   [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "readiness":   [ { "agent": "cursor", "model": "deepseek-v41-flash-1017-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-a":     [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-b":     [ { "agent": "cursor", "model": "glm-5.2-high" },
+                     { "agent": "cursor", "model": "grok-4.7-medium" } ],
+    "judge-c":     [ { "agent": "agy",    "model": "gemini-4-neon-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-a":   [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "council-b":   [ { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-c":   [ { "agent": "agy",    "model": "gemini-4-neon-high" },
+                     { "agent": "cursor", "model": "deepseek-v41-flash-1017-medium" } ],
+    "drift":       [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ]
+  },
+  "profiles": {
+    "code":      { "readOnly": false, "role": "worker" },
+    "code-hard": { "readOnly": false, "role": "worker-hard" },
+    "review":    { "readOnly": true },
+    "council":   { "readOnly": true }
+  },
+  "lenses": {
+    "comprehension": "preflight", "implementation_readiness": "readiness",
+    "zoom_out": "judge-a", "structural": "judge-a", "codebase_details": "judge-c",
+    "inventive_catalyst": "judge-b", "design_critic": "judge-c", "style": "judge-b",
+    "drift_report": "drift"
+  },
+  "council": { "a": "council-a", "b": "council-b", "c": "council-c" },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
+}
+'@
+    }
+    $parent = Split-Path -Parent $Path
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $text = $Json.Replace("`r`n", "`n").Replace("`r", "`n")
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
+    $env:XAGENT_MODELS_PATH = [IO.Path]::GetFullPath($Path)
+    $module = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/Roles.psm1'))
+    Import-Module $module -Force -ErrorAction Stop -WarningAction SilentlyContinue
+    return Read-ModelsConfig -Path $env:XAGENT_MODELS_PATH
+}
+
+function New-FakeAgyExe {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Source
+    )
+    $outDir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $outDir)) {
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    }
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $cmd = "Add-Type -TypeDefinition (Get-Content -Raw '$Source') -OutputAssembly '$Path' -OutputType ConsoleApplication"
+    & $ps51 -NoProfile -Command $cmd
+    if ($LASTEXITCODE -ne 0) { throw 'New-FakeAgyExe: compile failed' }
+    if (-not (Test-Path -LiteralPath $Path)) { throw 'New-FakeAgyExe: exe missing' }
+}
+
+function New-AgyOAuthTokenFile {
+    param(
+        [Parameter(Mandatory)][string]$LoginFolder
+    )
+    $tokenPath = Join-Path $LoginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+    $parent = Split-Path -Parent $tokenPath
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    [IO.File]::WriteAllText($tokenPath, 'fake-token', [Text.UTF8Encoding]::new($false))
+    return $tokenPath
+}

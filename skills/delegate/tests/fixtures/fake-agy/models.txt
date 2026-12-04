@@ -1,0 +1,3 @@
+Fetching available models...
+g-one	Gemini Test
+gemini-test	Gemini Test Medium

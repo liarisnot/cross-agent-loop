@@ -99,11 +99,12 @@
           "id": { "type": "string" },
           "phase": { "type": ["integer", "null"] },
           "persona": { "type": "string" },
+          "role": { "type": "string" },
           "model": { "type": "string" },
           "standard": { "type": ["string", "null"] },
           "done": { "type": "boolean" }
         },
-        "required": ["id", "phase", "persona", "model", "standard", "done"]
+        "required": ["id", "phase", "persona", "role", "model", "standard", "done"]
       }
     },
     "diffTouchesRuleFiles": { "type": "boolean" },

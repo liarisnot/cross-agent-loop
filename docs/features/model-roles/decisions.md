@@ -1,0 +1,79 @@
+# Decisions: model-roles
+
+Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by feature.ps1.
+
+- 2026-12-03T05:06:31Z [stage] design -> design-review
+- 2026-12-03T20:32:19Z [decision] design review 1: Gemini candidate 1 from day one (first features' reviews are the trial); gpt block dropped; P7 showed agy shell blocked in container (CreateDesktop) so agy is read-only roles only, desktop investigation in a separate session; P8 resume across slots works; all FIX items applied
+- 2026-12-03T20:34:04Z [decision] review design-2: declined by the user
+- 2026-12-03T20:34:06Z [gate] design-locked: "we can lock the design now and move on"
+- 2026-12-03T20:34:07Z [stage] design-review -> plan
+- 2026-12-03T20:51:16Z [dismiss] comprehension: Profile column undefined — it is the task's -Profile (code/code-hard), stated in each generated task file; plan format shared by all features
+- 2026-12-03T20:51:17Z [dismiss] comprehension: lead notes in plan summary may confuse workers — the summary is the lead's; task files carry only the brief
+- 2026-12-03T21:11:14Z [gate] plan-approved: "approve the plan and build it"
+- 2026-12-03T21:11:14Z [decision] checkin: on-problems
+- 2026-12-03T21:11:15Z [stage] plan -> build
+- 2026-12-03T21:16:08Z [fix-up] roles-module: 1 file, 1 line — parenthesize the two Test-RolesDictHasKey calls joined by -or
+- 2026-12-03T21:16:08Z [fix-up] agy-usage: 1 file, about 10 lines — read agy output asynchronously before waiting, kill tree on timeout, guard short usage lines
+- 2026-12-03T21:31:57Z [decision] models-v2: preflight (readiness 2 blockers, 7 majors) resolved in the task file: first cursor candidate until agy launch, -Agent agy refused, doctor rows/counts 20 and 21, XAGENT_CURSOR_ROOT for doctor, New-ModelsFixture contract
+- 2026-12-03T21:36:15Z [decision] host run: phase 1, approved: yes run the tests on host and continue
+- 2026-12-03T22:15:57Z [decision] role-loop: readiness preflight (1 blocker, 5 majors) resolved in the task file: -Model needs -Agent, refusal texts/placement, Fail extra fields, notes hoisted, launcher as run path, own Describe with fixture roles
+- 2026-12-03T22:28:54Z [decision] host runs: standing approval for this build, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-03T22:29:01Z [decision] host run: role-loop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-03T22:29:50Z [decision] host run: phase 2, approved: standing approval for this build
+- 2026-12-03T22:33:28Z [decision] agy-launch: split into agy-launch and agy-quota-stop — seam: pre-launch checks, lock and launch vs the per-candidate relaunch after a quota stop (readiness finding 3, the largest structural change)
+- 2026-12-03T22:34:02Z [decision] agy-launch: readiness preflight (2 blockers, 8 majors) resolved in the task file: check order, existing test update, manual path read-only only, mutex in a try/finally, ProcessStartInfo child env, fake agy contract, test strategy with an all-agy role
+- 2026-12-03T23:26:00Z [decision] host run: agy-launch, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-03T23:36:04Z [stop] agy-quota-stop: relaunching the next candidate inside one run after a post-launch quota stop needs a large restructure of delegate.ps1 (readiness: 3 blockers, 11 majors); proposing a simpler design (classify and fail, the retry falls back via the pre-check) for the author's decision
+- 2026-12-04T06:53:44Z [resume] agy-quota-stop: author chose option (a): a post-launch quota stop ends the run (ok:false, quota stop error, fallback recorded); the lead's retry falls back via the pre-check; amend D5 via go back to the design
+- 2026-12-04T06:53:45Z [stage] build -> design-review: author chose simpler post-launch quota stop (option a); amend D5
+- 2026-12-04T06:58:56Z [decision] review design-3: declined by the user (one-line D5 amendment)
+- 2026-12-04T06:58:57Z [gate] design-locked: "yes lock the design"
+- 2026-12-04T06:58:58Z [stage] design-review -> plan
+- 2026-12-04T08:15:19Z [decision] review plan-3: declined by the user
+- 2026-12-04T08:15:20Z [gate] plan-approved: "yes plan aproved"
+- 2026-12-04T08:15:20Z [decision] checkin: on-problems
+- 2026-12-04T08:15:21Z [stage] plan -> build
+- 2026-12-04T08:17:00Z [decision] agy-quota-stop: preflight (comprehension only; brief had plan-2 readiness) fits, 1 major fixed (two-candidate test role), nits pinned in task Decisions
+- 2026-12-04T08:21:55Z [decision] host run: agy-quota-stop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:24:29Z [decision] host run: phase 3, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:37:56Z [decision] agy-sandbox: split into agy-sbx-module, agy-sbx-launch — seam: Sandbox.psm1 -Agent agy functions are the interface delegate.ps1 calls; readiness preflight found 4 blockers and 9 majors, resolved in the two task files
+- 2026-12-04T08:40:15Z [decision] agy-sbx-module: kept whole despite split verdict — the halves (signatures vs New-SandboxRun agy) are one interface proven together by the run lifecycle test; size only
+- 2026-12-04T08:40:16Z [decision] phase 3 host test passed (540); preflights: agy-sbx-module 4 majors, doctor-agy 7 majors, all pinned in task Decisions
+- 2026-12-04T08:44:52Z [decision] host run: agy-sbx-module, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:45:27Z [decision] host run: doctor-agy, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:46:14Z [decision] doctor-agy: fix-up during review — renamed reused $loginOk to $agyLoginOk
+- 2026-12-04T08:54:09Z [decision] agy-sbx-launch: preflight fits; readiness 1 blocker (fake models line needs a tab) and 5 majors, comprehension 4 majors, all pinned in task Decisions 10-20
+- 2026-12-04T09:10:47Z [decision] host run: agy-sbx-launch, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T09:15:15Z [decision] agy-sbx-launch: host verify 39 pass; container Describe 'agy in the sandbox' ran both cases on host (token present then deleted, no agy-home, CUJ 4 denied); it needs 'agy candidates' to run first (Decision 11)
+- 2026-12-04T09:23:45Z [decision] agy-login: split into agy-login-helper, agy-login-run — seam: the helper script and its code-file rules are host-testable alone; the container and commands build on it; readiness 1 blocker, 5 majors pinned in the two task files
+- 2026-12-04T09:34:49Z [decision] host run: agy-login-helper, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T09:36:24Z [decision] host run: agy-login-helper, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T09:36:50Z [decision] agy-login-helper: fix-up during review — two host tests recorded StartTicks in the same instant they wrote the code file (coarse file times), so the file was ignored and the run hung; StartTicks now 2 s earlier; host verify 6/6
+- 2026-12-04T09:41:15Z [decision] after-merge fix-up: tests released the real sandbox letters (Clear-ReservedLetters with no letters) and doctor tests ran the real agy; both fixed; letters Z,Y,X re-reserved with -SandboxCheck, canary ok
+- 2026-12-04T09:42:39Z [decision] agy-login-run: kept whole despite split verdict — the grant refactor exists only for this caller and is checked separately (Decision 6); comprehension majors pinned in Decisions 6-10
+- 2026-12-04T10:04:25Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:06:40Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:07:27Z [decision] agy-login-run: fix-up during review — container test read the child's redirected output without shared access; host verify 19/19 incl. the real slot-container sign-in; refactor check 33/33; letters intact
+- 2026-12-04T10:07:28Z [decision] host run: phase 4, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:22:31Z [decision] phase 4 host test passed (562); letters intact; no real agy calls
+- 2026-12-04T10:23:47Z [decision] skill-docs: preflight fits; comprehension 6 majors pinned in Decisions 4-10
+- 2026-12-04T10:35:04Z [decision] host run: skill-docs, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:43:21Z [decision] skill-docs: fix-up during review — test-plan said signed off; now 'built 2026-12-04; live checks V1-V6 pending'; acceptance ok, feature tests 231 pass
+- 2026-12-04T10:43:22Z [decision] host run: phase 5, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T11:03:51Z [decision] phase 5 host full suite passed (631, 0 failed); letters intact; no real agy calls
+- 2026-12-04T11:03:51Z [stage] build -> signoff
+- 2026-12-04T19:14:29Z [decision] full suite: reused phase 5 run at 19cbc30, only feature records changed since
+- 2026-12-04T19:24:27Z [decision] sign-off V1 found host agy pre-check deletes the login token (Credential Manager refresh); fixed with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 (603e205); new sign-in and full suite needed
+- 2026-12-04T19:46:16Z [decision] V1 pass after fixes: Gemini judge-c lens sandboxed, 78 s, review written; first try found empty-answer-as-ok bug and shell file reads, fixed in b3c058d
+- 2026-12-04T19:46:16Z [decision] V3: agy's own headless permissions denied read_file outside the workspace (agy: no output (denied: read_file)); container denial covered by the host-run 'agy in the sandbox' test (CUJ 4)
+- 2026-12-04T19:46:17Z [decision] V4 pass: two judge-c lenses together, one Gemini, the other waited 30 s and fell back to cursor/glm-5.2-high with agy: busy
+- 2026-12-04T19:46:18Z [decision] V5 pass: three-seat council (c on gemini-4-neon-high), round 2 resumed seat c's conversation; seats suggest -From 2 after agy: no output for council seats too (follow-up)
+- 2026-12-04T19:46:19Z [decision] V6 pass: doctor flags judge-c agy/gemini-4-nonexistent: not offered; role stays ok on its cursor fallback; models.json restored
+- 2026-12-04T20:07:05Z [decision] full suite rerun on host at b3c058d after sign-off fixes: 632 passed, 0 failed; letters intact; login token unchanged
+- 2026-12-04T20:35:49Z [decision] V2 pass: Gemini lens 61 min after sign-in, 89 s, review written; host pre-check refreshed the token file in place (file storage forced)
+- 2026-12-04T21:23:15Z [decision] full suite rerun on host at c04bc43 after council fallback text: 632 passed, 0 failed; letters intact
+- 2026-12-04T21:53:35Z [gate] signed-off: "sign off"
+- 2026-12-04T21:53:37Z [decision] finish: merge conflict in docs/HANDOFF.md; signed-off cleared
+- 2026-12-04T21:54:26Z [decision] merged main into feature at the user's request (yes go ahead) to resolve the HANDOFF conflict; kept main's EGM to-do and the feature's items (be4d32b)
+- 2026-12-04T21:55:25Z [decision] full suite: reused run at c04bc43 (632 passed) at the user's request; since then only docs/HANDOFF.md (merge from main, no test reads it) and feature records changed; rerun stopped
+- 2026-12-04T21:55:46Z [gate] signed-off: "sign off"

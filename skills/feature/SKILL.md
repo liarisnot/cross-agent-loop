@@ -190,14 +190,17 @@ Read and follow `<delegate dir>/SKILL.md`, section "Council", with these values:
 - `<name12>` is `<name>` cut to 12 characters. If that ends with `-`, drop the trailing `-`.
 - The run id is `<name12>-dc<k>` in `design` or `design-review`, and `<name12>-pc<k>` otherwise.
 - The question file is `<repo>/.xagent/features/<name>/council-<run id>.md`. Keep it neutral. Do not reveal your preference. Write your own position first, to `<repo>/.xagent/features/<name>/council-<run id>.lead.md`, before reading the seats.
-- Follow the cap rule in this file before the seats. Run both seats in one message:
+- Follow the cap rule in this file before the seats, then run the seats:
 
 ```text
-delegate.ps1 -Agent cursor -Profile council -Seat grok -Feature <name> -Repo <repo> -TaskId <run id> -TaskFile <question file>
-delegate.ps1 -Agent cursor -Profile council -Seat glm -Feature <name> -Repo <repo> -TaskId <run id> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat a -Feature <name> -Repo <repo> -TaskId <run id> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat b -Feature <name> -Repo <repo> -TaskId <run id> -TaskFile <question file>
+delegate.ps1 -Profile council -Seat c -Feature <name> -Repo <repo> -TaskId <run id> -TaskFile <question file>
 ```
 
-- Round 2 writes `<repo>/.xagent/features/<name>/council-<run id>.r2.md`. It adds `-Resume <that seat's sessionId>` and uses that round-2 file as `-TaskFile`. Usually 2 rounds is enough. Never more than 3.
+Run the three seats in one message. The council map in `models.json` names the role for each seat. The council needs at least two seats that finish.
+
+- Round 2 writes `<repo>/.xagent/features/<name>/council-<run id>.r2.md`. It adds `-Resume <that seat's sessionId>` and `-From <candidate>` from that seat's last summary, and uses that round-2 file as `-TaskFile`. `-From` keeps the seat on the model that holds the conversation, also when round 1 fell back before launch (for example `agy: busy`). Usually 2 rounds is enough. Never more than 3.
 - Fact-check, synthesize, and write the escalation brief the way that Council section says. Save the brief to `<repo>/.xagent/decisions/<run id>.md`.
 - Log the outcome:
 
@@ -213,14 +216,14 @@ Use `plan: <outcome>` instead of `design: <outcome>` outside `design` and `desig
 delegate.ps1 -Cleanup -Profile council -Repo <repo> -TaskId <run id>
 ```
 
-A failed seat (`ok: false` or `timedOut: true`): read `stderrTail` and the logs under `<repo>/.xagent/runs/<run id>/`, then retry once with the same command. If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. After a timeout, do not pass `-Resume`. A usage-limit message is a problem stop at once (see [Failed delegate.ps1 runs](#failed-delegateps1-runs)).
+A failed seat (`ok: false` or `timedOut: true`): read `stderrTail` and the logs under `<repo>/.xagent/runs/<run id>/`, then retry once with the same command. If the retry fails too and the seat's role has a second candidate in `models.json`, rerun the seat once with `-From 2`, as a failed review lens does, and log a decision naming the model the summary reports: `feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "<run id> seat <seat>: rerun with -From 2 (<agent>/<model> from the summary)"`. A `-From 2` rerun is a different model, so it never takes `-Resume`: in round 2 or later, pass the round-1 question file with `-TargetFile` beside the round-2 file. If that run fails too, or the role has only one candidate, the seat did not finish. If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. After a timeout, do not pass `-Resume`. A usage-limit message is a problem stop at once (see [Failed delegate.ps1 runs](#failed-delegateps1-runs)).
 
 ## Rules for every stage
 
 - Never merge `feature/<name>` into `main` without **signed-off**. Only `feature.ps1 finish` does that merge, and only from `stages/signoff.md`.
 - Call the scripts through `<skill dir>` and `<delegate dir>` as above. Do not put an absolute path in a command.
 - Never use a Claude model for a worker or a goldfish. Do not pass a Claude model or `auto` as `-Model`.
-- Never use the Antigravity agent (`agy`) with `delegate.ps1`.
+- **Gemini through `agy`.** Under the 2026-12-01 Antigravity terms, `delegate.ps1` may run the unmodified `agy` harness in the sandbox with only the documented flags; the harness never patches `agy`, never parses the login token, and never calls Google except through `agy`. **`agy` is only for read-only roles** (`review`, `council`); workers stay on Cursor (P7).
 - Every `delegate.ps1 -Cleanup` call passes `-Repo <repo>`.
 - If a command fails because the setup is incomplete, run `feature.ps1 doctor` and show what it prints, including the permission rules to add.
 - If a writing command fails with "another session is working on this feature", show that and stop.
@@ -234,6 +237,8 @@ Before any `delegate.ps1` run that does not come from `feature.ps1 schedule` (pr
 
 ## Failed delegate.ps1 runs
 
-If `ok` is false or `timedOut` is true, read `stderrTail` and the logs, then retry once with the same command. If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. After a timeout, do not pass `-Resume`. A usage-limit message (in `stderrTail`, `error`, or the summary) is a problem stop at once: do not retry it, do not switch models, and do not wait on a timer. In `build`, follow the problem-stop steps in `stages/build.md`. In any other stage, log it with `feature.ps1 decision -Repo <repo> -Name <name> -Kind stop -Text "<what was running>: usage limit"`, report it, and end the turn.
+If `ok` is false or `timedOut` is true, read `stderrTail` and the logs, then retry once with the same command. If `error` starts with `sandbox:`, do not retry: it is a sandbox setup problem. Report it to the user; it is a problem stop at once, handled like a usage limit. After a timeout, do not pass `-Resume`.
+If `error` starts with `quota stop:`, that is not a usage limit: retry once with the same command; when the run used a role with a later candidate, the retry's pre-check skips `agy` and runs that candidate.
+A Cursor usage-limit message (in `stderrTail`, `error`, or the summary) is a problem stop at once: do not retry it, do not switch models, and do not wait on a timer. In `build`, follow the problem-stop steps in `stages/build.md`. In any other stage, log it with `feature.ps1 decision -Repo <repo> -Name <name> -Kind stop -Text "<what was running>: usage limit"`, report it, and end the turn.
 
 In `build`, a worker or a task preflight that fails again after that one retry is handled in `stages/build.md`: set the task to `failed`, and if that task's `failures` in `status.tasks` is then 2, make a problem stop. Review lenses, after the one retry, follow the ladder in `stages/design-review.md`. The sign-off lens follows the ladder in `stages/signoff.md`.

@@ -1,15 +1,40 @@
 {
-  "_comment": "Model profiles and seats for delegate.ps1. Every run goes through the Cursor CLI. Models are always pinned: Cursor's default is 'auto' and it offers Claude models, so an unpinned worker could silently use Claude (both are blocked below). profiles.<p>.model is the worker or reviewer model; council runs pick profiles.council.seats.<seat> with -Seat; -Model overrides either. seats.readiness and seats.judgement are read by feature.ps1 for review lenses (judgement[0] is Grok, [1] is GLM). Check model ids with: agent --list-models",
+  "version": 2,
+  "agents": {
+    "agy": { "enabled": true,
+             "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 }
+  },
+  "roles": {
+    "worker":      [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "worker-hard": [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "preflight":   [ { "agent": "cursor", "model": "composer-2.5" } ],
+    "readiness":   [ { "agent": "cursor", "model": "deepseek-v41-flash-1017-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-a":     [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "judge-b":     [ { "agent": "cursor", "model": "glm-5.2-high" },
+                     { "agent": "cursor", "model": "grok-4.7-medium" } ],
+    "judge-c":     [ { "agent": "agy",    "model": "gemini-4-neon-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-a":   [ { "agent": "cursor", "model": "grok-4.7-high" } ],
+    "council-b":   [ { "agent": "cursor", "model": "glm-5.2-high" } ],
+    "council-c":   [ { "agent": "agy",    "model": "gemini-4-neon-high" },
+                     { "agent": "cursor", "model": "deepseek-v41-flash-1017-medium" } ],
+    "drift":       [ { "agent": "cursor", "model": "grok-4.7-medium" },
+                     { "agent": "cursor", "model": "glm-5.2-high" } ]
+  },
   "profiles": {
-    "code":      { "readOnly": false, "model": "composer-2.5" },
-    "code-hard": { "readOnly": false, "model": "grok-4.7-high" },
-    "review":    { "readOnly": true,  "model": "composer-2.5" },
-    "council":   { "readOnly": true,  "seats": { "grok": "grok-4.7-high", "glm": "glm-5.2-high" } }
+    "code":      { "readOnly": false, "role": "worker" },
+    "code-hard": { "readOnly": false, "role": "worker-hard" },
+    "review":    { "readOnly": true },
+    "council":   { "readOnly": true }
   },
-  "seats": {
-    "readiness": "deepseek-v41-flash-1017-medium",
-    "judgement": ["grok-4.7-medium", "glm-5.2-high"]
+  "lenses": {
+    "comprehension": "preflight", "implementation_readiness": "readiness",
+    "zoom_out": "judge-a", "structural": "judge-a", "codebase_details": "judge-c",
+    "inventive_catalyst": "judge-b", "design_critic": "judge-c", "style": "judge-b",
+    "drift_report": "drift"
   },
-  "agy": { "enabled": false, "reason": "T0: Antigravity FAQ forbids wrapping agy in third-party agents on consumer plans" },
-  "blockedModelPatterns": ["claude", "^auto$"]
+  "council": { "a": "council-a", "b": "council-b", "c": "council-c" },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
 }
