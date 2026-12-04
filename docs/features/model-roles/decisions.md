@@ -74,3 +74,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T21:23:15Z [decision] full suite rerun on host at c04bc43 after council fallback text: 632 passed, 0 failed; letters intact
 - 2026-12-04T21:53:35Z [gate] signed-off: "sign off"
 - 2026-12-04T21:53:37Z [decision] finish: merge conflict in docs/HANDOFF.md; signed-off cleared
+- 2026-12-04T21:54:26Z [decision] merged main into feature at the user's request (yes go ahead) to resolve the HANDOFF conflict; kept main's EGM to-do and the feature's items (be4d32b)
