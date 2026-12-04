@@ -49,6 +49,8 @@ function Invoke-AgyHostCommand {
     $psi.Environment['HOME'] = $login
     $psi.Environment['APPDATA'] = $appData
     $psi.Environment['LOCALAPPDATA'] = $localAppData
+    # agy keeps its token in the Windows Credential Manager when it can, and deletes the token file after a host refresh. Force the file.
+    $psi.Environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
 
     $proc = [Diagnostics.Process]::Start($psi)
     try {

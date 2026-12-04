@@ -3245,6 +3245,7 @@ $psi.Environment['USERPROFILE'] = $LoginFolder
 $psi.Environment['HOME'] = $LoginFolder
 $psi.Environment['APPDATA'] = $roaming
 $psi.Environment['LOCALAPPDATA'] = $local
+$psi.Environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
 
 $proc = [System.Diagnostics.Process]::Start($psi)
 if ($null -eq $proc) { throw 'Failed to start agy acp --login' }

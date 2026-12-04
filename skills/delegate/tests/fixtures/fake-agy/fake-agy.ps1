@@ -14,7 +14,7 @@ if (-not [string]::IsNullOrWhiteSpace($log)) {
     }
     $encodedProfile = ConvertTo-Json -Compress -InputObject $userProfile
     $tokenJson = if ($tokenExists) { 'true' } else { 'false' }
-    Add-Content -LiteralPath ($log + '.env') -Value ('{"token":' + $tokenJson + ',"userprofile":' + $encodedProfile + '}') -Encoding utf8
+    Add-Content -LiteralPath ($log + '.env') -Value ('{"token":' + $tokenJson + ',"userprofile":' + $encodedProfile + ',"filestore":' + (ConvertTo-Json -Compress -InputObject ([string]$env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE)) + '}') -Encoding utf8
 }
 
 function Write-FakeAgyFile([string]$Path) {

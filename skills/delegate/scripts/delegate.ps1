@@ -38,7 +38,7 @@
 .EXAMPLE
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile D:\proj\.xagent\tasks\add-mul.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile review1.md -Resume <session_id>
-  pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile review -Persona zoom_out -Model grok-4.7-medium -Repo D:\proj -TaskId r1-zo -TaskFile t.md
+  pwsh -NoProfile -File delegate.ps1 -Profile review -Persona zoom_out -Repo D:\proj -TaskId r1-zo -TaskFile t.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat a -Repo D:\proj -TaskId c1 -TaskFile q.md
   pwsh -NoProfile -File delegate.ps1 -Cleanup -Repo D:\proj -TaskId add-mul
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile t.md -NoSandbox
@@ -338,6 +338,8 @@ function Start-DelegateAgyProcess {
     $psi.Environment['HOME'] = $AgyHome
     $psi.Environment['APPDATA'] = Join-Path $AgyHome 'AppData\Roaming'
     $psi.Environment['LOCALAPPDATA'] = Join-Path $AgyHome 'AppData\Local'
+    # agy keeps its token in the Windows Credential Manager when it can, and deletes the token file after a host refresh. Force the file.
+    $psi.Environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
 
     $proc = [Diagnostics.Process]::Start($psi)
     $timedOut = $false
@@ -1208,6 +1210,13 @@ try {
             $runArgs.EnvPaths = $envLinks.envPaths
             $runArgs.ExtraEnv = $envLinks.extraEnv
             $runArgs.PathSuffix = $envLinks.pathSuffix
+        }
+        if ($Agent -ceq 'agy') {
+            # File-only token storage (see Start-DelegateAgyProcess).
+            $agyEnv = @{}
+            if ($runArgs.ContainsKey('ExtraEnv') -and $null -ne $runArgs.ExtraEnv) { foreach ($k in @($runArgs.ExtraEnv.Keys)) { $agyEnv[$k] = $runArgs.ExtraEnv[$k] } }
+            $agyEnv['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
+            $runArgs.ExtraEnv = $agyEnv
         }
         $run = New-SandboxRun @runArgs
         if ($Agent -ceq 'cursor') {

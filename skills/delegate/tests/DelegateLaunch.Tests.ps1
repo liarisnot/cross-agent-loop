@@ -2366,6 +2366,7 @@ Start-Sleep -Seconds 120
         $homeRow = @($envRows | Where-Object { [IO.Path]::GetFullPath([string]$_.userprofile).TrimEnd('\') -eq $homeFull })
         $homeRow.Count | Should -Be 1 -Because $because
         $homeRow[0].token | Should -BeTrue -Because $because
+        @($envRows | Where-Object { $_.filestore -ne '1' }).Count | Should -Be 0 -Because 'every agy call forces file token storage'
         Test-Path -LiteralPath (Join-Path $homeFull '.gemini\antigravity-cli\antigravity-oauth-token') | Should -BeFalse -Because $because
         Test-Path -LiteralPath $homeFull -PathType Container | Should -BeTrue -Because $because
         $after = [IO.File]::ReadAllBytes($script:AgyTokenPath)
