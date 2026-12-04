@@ -42,7 +42,7 @@ This feature does both. Each job a model does becomes a named **role** that maps
 *   **G3. `doctor` catches a dead model before a run does.** It checks every configured candidate against `agent --list-models` (Cursor) and `agy models` (Antigravity), and reports which role is affected.
 *   **G4. `agy` runs again, within the 2026-12-01 terms.** The unmodified `agy` binary is called through `agy -p` with documented flags only. No patches, no host credentials, no calls to its internal quota endpoints. The T0 entry in `docs/test-plan.md` records the new terms text we relied on and the date checked.
 *   **G5. Gemini reviews from day one, and the first features measure it.** Gemini 4 Neon is candidate 1 for two judgement lenses and the third council seat. The reviews of the first features after this one are the trial: the author then decides which roles keep it (D8).
-*   **G6. Gemini quota exhaustion degrades, it does not stop.** An `agy` candidate that is skipped before launch (quota floor, not signed in, busy) or stops on quota moves the run to the role's next candidate and logs why. Paid overage is never used.
+*   **G6. Gemini quota exhaustion degrades, it does not stop.** An `agy` candidate that is skipped before launch (quota floor, not signed in, busy) moves the run to the role's next candidate and logs why. An `agy` run that stops on quota after launch ends with a `quota stop` error, and the lead's retry then skips `agy` before launch (D5). Paid overage is never used.
 
 ## Non-Goals
 
@@ -128,7 +128,7 @@ P1–P4 ran on the host in a throwaway git repo in the session's scratch folder;
    |  Roles.psm1: role -> candidates [{agent, model}, ...]   roles, profiles, lenses, council, agents
    |  for each candidate: pre-check (enabled, offered, agy: read-only kind,
    |                      signed in, usage floor, one-run lock)
-   |  launch; agy quota stop -> next candidate
+   |  launch; agy quota stop -> ok:false (retry skips agy)
    v
  Sandbox.psm1  New-SandboxRun -Agent cursor|agy
    |  cursor: runtime copy + JS patches + Cursor login copies (as today)
@@ -200,7 +200,7 @@ P1–P4 ran on the host in a throwaway git repo in the session's scratch folder;
 *   **One resolution order** (`Get-DefaultRole`): explicit `-Role`; else `profiles.<profile>.role`; else for `review`, `lenses[<persona>]`; else for `council`, `council[<seat>]`. `council` without `-Seat`, and `review` with a persona not in `lenses`, are errors.
 *   **`-Seat`** stays a short label matching `^[a-z0-9]+$` (`a`, `b`, `c`), so `-Cleanup`'s `^<TaskId>-[a-z0-9]+$` pattern is unchanged. Worktree and log label: `-Seat` when given, else the resolved candidate's agent (`cursor` or `agy`).
 *   `-From <n>` starts at candidate `n` (1-based). The stage files use it for the "lens ended without a report" ladder: rerun once with `-From 2` instead of naming a model.
-*   **Candidate loop.** Candidate N+1 runs only when candidate N was skipped before launch (agent disabled, model blocked, model not offered, `agy` on a write-capable kind, `agy` not signed in, quota floor, `agy` busy) or classified as an `agy` quota stop (D5). Any other failure ends the run with `ok: false`, and the lead's existing retry rules apply. A fallback after launch reuses the same worktree without `-Resume`, after the first candidate's container is released.
+*   **Candidate loop.** Candidate N+1 runs only when candidate N was skipped before launch (agent disabled, model blocked, model not offered, `agy` on a write-capable kind, `agy` not signed in, quota floor, `agy` busy). There is no fallback after launch: any failure after launch, an `agy` quota stop included (D5), ends the run with `ok: false`, and the lead's existing retry rules apply.
 *   The summary JSON gains `role`, `candidate` (1-based index used), `fallbacks` (a list of `{agent, model, reason}`) and, when the run waited for the `agy` lock, `waitingForAgySec`. `agent` and `model` report the candidate that ran. `runs.jsonl` gets `role` too.
 *   `-Agent agy -NoSandbox` stays allowed as a manual debug path; it is refused with `-Role`.
 *   `-Status <taskId>` is **not** part of this feature (it is the plugin-packaging follow-up).
@@ -234,7 +234,7 @@ Written into `delegate.ps1` and both SKILL.md files, and checked by tests:
 *   **`agy usage` runs with one identity.** `AgyUsage.psm1` runs `agy usage` and `agy models` on the host with `USERPROFILE`, `HOME`, `APPDATA` and `LOCALAPPDATA` pointed at the login folder, as `-AgyLogin` does. The host keyring login is never used.
 *   **Format (P4).** Tab-separated lines. A line counts only if field 1 is `Gemini Models`, field 2 is `Weekly Limit Remaining` or `Five Hour Limit Remaining`, field 3 matches `^\d{1,3}%$` and field 4 parses as a time. Both lines must be present, or the result is `unknown`. Record: `{fiveHourPercent, weeklyPercent, fiveHourReset, weeklyReset}`. The exact P4 output is the test fixture.
 *   **Before an `agy` candidate runs:** `Test-AgyQuotaFloor -Usage -FiveHourFloor -WeeklyFloor`. At or below a floor, skip with reason `quota: five-hour <n>%` or `quota: weekly <n>%`. `unknown` retries once after 5 seconds, then skips with `quota: unknown (<reason>)` (fail closed). This is also the overage guard.
-*   **After an `agy` run fails** (`status` not `SUCCESS`, or a non-zero exit with no result): read `agy usage` again. If a window is now at or below its floor, the failure is a quota stop: record it in `fallbacks` and run the next candidate. Otherwise it is an ordinary failed run.
+*   **After an `agy` run fails** (`status` not `SUCCESS`, or a non-zero exit with no result): read `agy usage` again. If a window is now at or below its floor, the failure is a quota stop: the run ends with `ok: false`, `error` `quota stop: five-hour <n>%` (or `weekly`), and the stop recorded in `fallbacks`. The next candidate does not run in the same run: the lead's one retry runs the same command, and its pre-check skips `agy` at the floor, so the next candidate runs then. Otherwise it is an ordinary failed run. (Amended 2026-12-04: relaunching inside one run needed a large restructure of `delegate.ps1` for the same outcome; Gemini runs are read-only, so nothing carries over either way.)
 *   **Floors.** Percent is the only number `agy usage` gives. P1–P6 measured 16–18k tokens per short run and about 1% of a 5-hour window for five runs, so 1% is on the order of 100k tokens, and a lens (0.3–1M) needs 3–10%. Defaults: five-hour 5%, weekly 5%; rechecked after the D8 trial.
 *   **Cursor** keeps today's behaviour (Non-Goals).
 *   The user's AI-credit setting is outside our control. The SKILL.md and README tell the user to keep AI credits from being spent automatically, and the floor keeps runs from starting when the quota is nearly used up.
