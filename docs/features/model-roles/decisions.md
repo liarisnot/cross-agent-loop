@@ -28,3 +28,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T06:53:45Z [stage] build -> design-review: author chose simpler post-launch quota stop (option a); amend D5
 - 2026-12-04T06:58:56Z [decision] review design-3: declined by the user (one-line D5 amendment)
 - 2026-12-04T06:58:57Z [gate] design-locked: "yes lock the design"
+- 2026-12-04T06:58:58Z [stage] design-review -> plan
