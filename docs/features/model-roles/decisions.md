@@ -25,3 +25,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-03T23:26:00Z [decision] host run: agy-launch, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-03T23:36:04Z [stop] agy-quota-stop: relaunching the next candidate inside one run after a post-launch quota stop needs a large restructure of delegate.ps1 (readiness: 3 blockers, 11 majors); proposing a simpler design (classify and fail, the retry falls back via the pre-check) for the author's decision
 - 2026-12-04T06:53:44Z [resume] agy-quota-stop: author chose option (a): a post-launch quota stop ends the run (ok:false, quota stop error, fallback recorded); the lead's retry falls back via the pre-check; amend D5 via go back to the design
+- 2026-12-04T06:53:45Z [stage] build -> design-review: author chose simpler post-launch quota stop (option a); amend D5
