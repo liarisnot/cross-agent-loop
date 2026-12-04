@@ -59,3 +59,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T10:23:47Z [decision] skill-docs: preflight fits; comprehension 6 majors pinned in Decisions 4-10
 - 2026-12-04T10:35:04Z [decision] host run: skill-docs, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T10:43:21Z [decision] skill-docs: fix-up during review — test-plan said signed off; now 'built 2026-12-04; live checks V1-V6 pending'; acceptance ok, feature tests 231 pass
+- 2026-12-04T10:43:22Z [decision] host run: phase 5, approved: yes you can have my standing approve for this build to run tasks and tests on the host
