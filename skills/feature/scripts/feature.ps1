@@ -48,6 +48,7 @@ $script:SchemaState = Join-Path $script:SkillDir 'schemas/state.schema.json'
 $script:SchemaVerify = Join-Path $script:SkillDir 'schemas/verify.schema.json'
 $script:TaskStatuses = @('pending', 'preflight', 'running', 'in-review', 'merged', 'failed')
 $null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/Roles.psm1'))) -Force -ErrorAction Stop -WarningAction SilentlyContinue
+$null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/AgyUsage.psm1'))) -Force -ErrorAction Stop -WarningAction SilentlyContinue
 $script:TemplateDecisions = Join-Path $script:SkillDir 'templates/decisions.md'
 $script:LockHeld = $false
 $script:LockPath = $null
@@ -3221,6 +3222,44 @@ function Get-DoctorSandboxDetail($Support) {
     return $detail
 }
 
+function Get-DoctorAgyOAuthTokenPath {
+    param([Parameter(Mandatory)][string]$LoginFolder)
+    return Join-Path $LoginFolder '.gemini\antigravity-cli\antigravity-oauth-token'
+}
+
+function Test-DoctorAgyCandidate {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$Model,
+        [bool]$AgyGloballyEnabled,
+        [string]$AgyExePath,
+        [string]$AgyTokenPath,
+        [System.Collections.Generic.HashSet[string]]$AgyModelsSet,
+        [object]$AgyModelsResult
+    )
+
+    if (-not $AgyGloballyEnabled) {
+        return @{ pass = $false; fragment = "agy/${Model}: agy disabled" }
+    }
+    if (-not (Test-Path -LiteralPath $AgyExePath -PathType Leaf)) {
+        return @{ pass = $false; fragment = "agy/${Model}: agy.exe missing" }
+    }
+    if (Test-ModelBlocked -Config $Config -Model $Model) {
+        return @{ pass = $false; fragment = "agy/${Model}: blocked" }
+    }
+    if (-not (Test-Path -LiteralPath $AgyTokenPath -PathType Leaf)) {
+        return @{ pass = $false; fragment = "agy/${Model}: not signed in" }
+    }
+    if ($null -ne $AgyModelsResult -and $AgyModelsResult -is [System.Collections.IDictionary] -and $AgyModelsResult.Contains('error')) {
+        $err = [string]$AgyModelsResult['error']
+        return @{ pass = $false; fragment = "agy/${Model}: agy models unknown ($err)" }
+    }
+    if ($null -eq $AgyModelsSet -or -not $AgyModelsSet.Contains($Model)) {
+        return @{ pass = $false; fragment = "agy/${Model}: not offered" }
+    }
+    return @{ pass = $true; fragment = $null }
+}
+
 function Invoke-DoctorFeature {
     $checks = [System.Collections.Generic.List[object]]::new()
     $permissionRules = @()
@@ -3346,6 +3385,60 @@ function Invoke-DoctorFeature {
                 }
             }
 
+            $agyGloballyEnabled = $false
+            $writeRoles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $lensRoles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            $anyAgyCandidateInConfig = $false
+            if ($null -ne $modelsConfig) {
+                $agyGloballyEnabled = Get-AgentEnabled -Config $modelsConfig -Agent 'agy'
+                $profilesMap = $modelsConfig['profiles']
+                if ($null -ne $profilesMap) {
+                    foreach ($profileKey in @($profilesMap.Keys)) {
+                        $prof = $profilesMap[$profileKey]
+                        if ($null -eq $prof) { continue }
+                        $readOnly = $prof['readOnly']
+                        if ($readOnly -is [bool] -and $readOnly) { continue }
+                        if ($prof.ContainsKey('role')) {
+                            $null = $writeRoles.Add([string]$prof['role'])
+                        }
+                    }
+                }
+                $lensesMap = $modelsConfig['lenses']
+                if ($null -ne $lensesMap) {
+                    foreach ($lensKey in @($lensesMap.Keys)) {
+                        $lensRole = $lensesMap[$lensKey]
+                        if ($null -ne $lensRole) { $null = $lensRoles.Add([string]$lensRole) }
+                    }
+                }
+                foreach ($rn in $roleNames) {
+                    $cands = Resolve-RoleCandidates -Config $modelsConfig -Role ([string]$rn)
+                    foreach ($c in $cands) {
+                        if ([string]$c.agent -ceq 'agy') { $anyAgyCandidateInConfig = $true; break }
+                    }
+                    if ($anyAgyCandidateInConfig) { break }
+                }
+            }
+
+            $agyLoginFolder = $null
+            $agyTokenPath = $null
+            $agyExePath = $null
+            $agyModelsResult = $null
+            $agyModelsSet = $null
+            if ($agyGloballyEnabled -and $anyAgyCandidateInConfig -and $null -ne $modelsConfig) {
+                $agyLoginFolder = Get-AgyLoginFolder
+                $agyTokenPath = Get-DoctorAgyOAuthTokenPath -LoginFolder $agyLoginFolder
+                $agyExePath = Get-AgyExePath
+                if (Test-Path -LiteralPath $agyExePath -PathType Leaf) {
+                    $agyModelsResult = Get-AgyModels -LoginFolder $agyLoginFolder
+                    if (-not ($agyModelsResult -is [System.Collections.IDictionary] -and $agyModelsResult.Contains('error'))) {
+                        $agyModelsSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        foreach ($modelId in @($agyModelsResult)) {
+                            if ($null -ne $modelId) { $null = $agyModelsSet.Add([string]$modelId) }
+                        }
+                    }
+                }
+            }
+
             if ($roleNames.Count -eq 0) {
                 $detail = if ($sharedDetail) { $sharedDetail } elseif ($modelsError) { $modelsError } else { 'models.json missing' }
                 $checks.Add(@{ name = 'models'; ok = $false; required = $true; detail = $detail }) | Out-Null
@@ -3358,12 +3451,18 @@ function Invoke-DoctorFeature {
                     }
                     $candidates = Resolve-RoleCandidates -Config $modelsConfig -Role $roleLabel
                     $parts = [System.Collections.Generic.List[string]]::new()
-                    $anyCursorOk = $false
+                    $anyCandidateOk = $false
+                    $roleHasAgyCandidate = $false
                     foreach ($cand in $candidates) {
                         $agentName = [string]$cand.agent
                         $modelName = [string]$cand.model
                         if ($agentName -ceq 'agy') {
-                            $null = $parts.Add('agy: checked later')
+                            $roleHasAgyCandidate = $true
+                            $agyCheck = Test-DoctorAgyCandidate -Config $modelsConfig -Model $modelName `
+                                -AgyGloballyEnabled $agyGloballyEnabled -AgyExePath $agyExePath -AgyTokenPath $agyTokenPath `
+                                -AgyModelsSet $agyModelsSet -AgyModelsResult $agyModelsResult
+                            if ($agyCheck.fragment) { $null = $parts.Add([string]$agyCheck.fragment) }
+                            if ($agyCheck.pass) { $anyCandidateOk = $true }
                             continue
                         }
                         if ($agentName -cne 'cursor') {
@@ -3378,10 +3477,40 @@ function Invoke-DoctorFeature {
                             $null = $parts.Add("${modelName}: not offered")
                             continue
                         }
-                        $anyCursorOk = $true
+                        $anyCandidateOk = $true
                     }
-                    $detail = if ($parts.Count -eq 0) { 'ok' } else { ($parts -join '; ') }
-                    $checks.Add(@{ name = "role $roleLabel"; ok = $anyCursorOk; required = $true; detail = $detail }) | Out-Null
+                    if ($lensRoles.Contains($roleLabel) -and $candidates.Count -ge 2) {
+                        $family1 = Get-RoleFamily -Model ([string]$candidates[0].model)
+                        $family2 = Get-RoleFamily -Model ([string]$candidates[1].model)
+                        if ($family1 -ceq $family2) {
+                            $null = $parts.Add("warning: candidates 1 and 2 are both $family1")
+                        }
+                    }
+                    $rowOk = $anyCandidateOk
+                    if ($writeRoles.Contains($roleLabel) -and $roleHasAgyCandidate) {
+                        $rowOk = $false
+                        $prefix = "agy candidate in write role $roleLabel (P7)"
+                        $detail = if ($parts.Count -eq 0) { $prefix } else { "$prefix; $($parts -join '; ')" }
+                    } else {
+                        $detail = if ($parts.Count -eq 0) { 'ok' } else { ($parts -join '; ') }
+                    }
+                    $checks.Add(@{ name = "role $roleLabel"; ok = $rowOk; required = $true; detail = $detail }) | Out-Null
+                }
+
+                if ($agyGloballyEnabled -and $anyAgyCandidateInConfig) {
+                    $agyLoginOk = $false
+                    $loginDetail = 'not signed in; run delegate.ps1 -AgyLogin'
+                    if ($null -ne $agyTokenPath -and (Test-Path -LiteralPath $agyTokenPath -PathType Leaf) -and
+                        (Test-Path -LiteralPath $agyExePath -PathType Leaf)) {
+                        $usage = Get-AgyUsage -LoginFolder $agyLoginFolder -RetryDelaySec 0
+                        if ($usage -is [System.Collections.IDictionary] -and $usage.Contains('error')) {
+                            $loginDetail = 'agy usage: ' + [string]$usage['error']
+                        } else {
+                            $agyLoginOk = $true
+                            $loginDetail = 'signed in'
+                        }
+                    }
+                    $checks.Add(@{ name = 'agy login'; ok = $agyLoginOk; required = $true; detail = $loginDetail }) | Out-Null
                 }
             }
         } catch {
