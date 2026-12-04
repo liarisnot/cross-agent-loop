@@ -310,6 +310,21 @@ Describe 'Test-SandboxSupport' {
         $result.patternCount | Should -BeNullOrEmpty
         @($result.problems) | Should -Contain 'Cursor 2026.04.05-abc123: cannot read libuv version from node.exe (exit code 3)'
     }
+
+    It 'with -SkipCursor skips Cursor version, libuv, and pipe checks' {
+        $cursor = Join-Path $TestDrive 'skipcursor-empty'
+        New-Item -ItemType Directory -Force -Path $cursor | Out-Null
+        $cache = Join-Path $TestDrive 'skipcursor-cache'
+        $result = Test-SandboxSupport -CursorRoot $cursor -CacheRoot $cache -UvProbe { '1.52.1' } -SkipCursor
+        $result.cursorVersion | Should -BeNullOrEmpty
+        $result.uv | Should -BeNullOrEmpty
+        $result.patternCount | Should -BeNullOrEmpty
+        @($result.problems) | Should -Not -Contain "Cursor CLI not found at $(Join-Path $cursor 'versions') (no version folder matches)"
+
+        $result2 = Test-SandboxSupport -CursorRoot $cursor -CacheRoot $cache -UvProbe { '1.52.1' }
+        $result2.ok | Should -BeFalse
+        @($result2.problems) | Should -Contain "Cursor CLI not found at $(Join-Path $cursor 'versions') (no version folder matches)"
+    }
 }
 
 Describe 'Get-SandboxRuntime' {
@@ -879,6 +894,36 @@ Describe 'read list and environment' {
         $ssh | Should -Match '\.ssh$'
     }
 
+    It 'refuses a read-list entry under the agy login folder' {
+        $agyLogin = Join-Path $TestDrive 'read-agy-login'
+        New-Item -ItemType Directory -Force -Path (Join-Path $agyLogin 'nested') | Out-Null
+        $saved = $env:XAGENT_AGY_LOGIN
+        try {
+            $env:XAGENT_AGY_LOGIN = $agyLogin
+            $agyFull = [IO.Path]::GetFullPath($agyLogin).TrimEnd('\', '/')
+            $entryPath = Join-Path $agyFull 'nested\tool'
+            $expected = Get-ReadProblemText $entryPath "is under a protected folder ($agyFull)"
+            $thrown = InModuleScope Sandbox -Parameters @{ Entry = $entryPath } {
+                param($Entry)
+                try {
+                    Test-SandboxReadList -Entries @([pscustomobject]@{ path = $Entry }) | Out-Null
+                    return $null
+                } catch {
+                    return $_.Exception.Message
+                }
+            }
+            $thrown | Should -Be "sandbox: $expected"
+            Set-ReadConfig @(@{ path = $entryPath })
+            @((Get-ReadSupport).problems) | Should -Be @($expected)
+        } finally {
+            if ($null -eq $saved) {
+                Remove-Item Env:XAGENT_AGY_LOGIN -ErrorAction SilentlyContinue
+            } else {
+                $env:XAGENT_AGY_LOGIN = $saved
+            }
+        }
+    }
+
     It 'refuses a malformed entry and a relative path in both message forms' {
         $malformed = "read-list entry '' is not a valid path; edit sandbox.json"
         $thrown = InModuleScope Sandbox {
@@ -1325,6 +1370,75 @@ Describe 'grant list and ledger' {
                 }
             }
             $message | Should -Be "sandbox: invalid worktree name '$name'"
+        }
+    }
+
+    It 'requires runtime parameters for cursor and AgentRoot for agy' {
+        $cursorMsg = InModuleScope Sandbox {
+            try {
+                Get-SandboxGrantList -Repo 'D:\repo' -Worktree 'D:\wt' -WtName 'wt' -ReadList $null | Out-Null
+                return $null
+            } catch {
+                return $_.Exception.Message
+            }
+        }
+        $cursorMsg | Should -Be 'Get-SandboxGrantList: -RuntimeRoot and -RuntimeVersion are required for -Agent cursor'
+
+        $agyMsg = InModuleScope Sandbox {
+            try {
+                Get-SandboxGrantList -Agent agy -Repo 'D:\repo' -Worktree 'D:\wt' -WtName 'wt' -ReadList $null | Out-Null
+                return $null
+            } catch {
+                return $_.Exception.Message
+            }
+        }
+        $agyMsg | Should -Be 'Get-SandboxGrantList: -AgentRoot is required for -Agent agy'
+    }
+
+    It 'agy grant list has AgentRoot RX and no runtime rows' {
+        $agentRoot = Join-Path $TestDrive 'agy-grant-install'
+        New-Item -ItemType Directory -Force -Path $agentRoot | Out-Null
+        $rows = InModuleScope Sandbox -Parameters @{
+            Repo = $script:GrantRepo
+            Worktree = $script:GrantWorktree
+            WtName = $script:GrantWtName
+            AgentRoot = $agentRoot
+        } {
+            param($Repo, $Worktree, $WtName, $AgentRoot)
+            Get-SandboxGrantList -Agent agy -Repo $Repo -Worktree $Worktree -WtName $WtName -AgentRoot $AgentRoot -ReadList $null
+        }
+        $agentFull = Resolve-GrantPath $agentRoot
+        @($rows | Where-Object { $_.path -eq $script:GrantRuntime -or $_.path.StartsWith($script:GrantRuntime + '\', [StringComparison]::OrdinalIgnoreCase) }).Count | Should -Be 0
+        $rx = @($rows | Where-Object { [string]::Equals($_.path, $agentFull, [StringComparison]::OrdinalIgnoreCase) -and $_.spec -eq '(OI)(CI)RX' })
+        $rx.Count | Should -Be 1
+    }
+
+    It 'agy grant list adds profile chain rows when AgentRoot is under the profile' {
+        $under = InModuleScope Sandbox -Parameters @{ Path = [string]$TestDrive } {
+            param($Path)
+            $profile = Get-SandboxProfileRoot
+            if (-not $profile) { return $false }
+            Test-SandboxPathUnder (Resolve-SandboxPath $Path) $profile
+        }
+        if (-not $under) { Set-ItResult -Skipped -Because 'TestDrive not under the user profile'; return }
+
+        $agentRoot = Join-Path $TestDrive 'agy-grant-profile-agent'
+        New-Item -ItemType Directory -Force -Path $agentRoot | Out-Null
+        $rows = InModuleScope Sandbox -Parameters @{
+            Repo = $script:GrantRepo
+            Worktree = $script:GrantWorktree
+            WtName = $script:GrantWtName
+            AgentRoot = $agentRoot
+        } {
+            param($Repo, $Worktree, $WtName, $AgentRoot)
+            Get-SandboxGrantList -Agent agy -Repo $Repo -Worktree $Worktree -WtName $WtName -AgentRoot $AgentRoot -ReadList $null
+        }
+        $profile = Get-GrantProfileRoot
+        $agentFull = Resolve-GrantPath $agentRoot
+        $expectedChain = @(Get-ProfileGrantChain $agentFull $profile)
+        foreach ($ancestor in $expectedChain) {
+            $hits = @($rows | Where-Object { $_.spec -eq 'RA' -and [string]::Equals($_.path, $ancestor, [StringComparison]::OrdinalIgnoreCase) })
+            $hits.Count | Should -Be 1 -Because "agent ancestor $ancestor"
         }
     }
 
@@ -2404,6 +2518,83 @@ Describe 'run functions' {
         }
     }
 
+    It 'deletes the agy token from the run object and from a ledger worktree' {
+        $wt = [IO.Path]::GetFullPath((Join-Path $TestDrive 'agy-token-wt'))
+        $tokenDir = Join-Path $wt '.xagent\sandbox\home\.gemini\antigravity-cli'
+        New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+        $token = Join-Path $tokenDir 'antigravity-oauth-token'
+        $keep = Join-Path $tokenDir 'keep.txt'
+        [IO.File]::WriteAllText($token, 'placeholder')
+        [IO.File]::WriteAllText($keep, 'keep')
+        $ledger = Get-RunLedgerPath
+        $slot = New-RunSlot
+        try {
+            $notes = Stop-SandboxRun -Run ([pscustomobject]@{ worktree = $wt }) -Slot $slot
+            $notes -is [array] | Should -BeTrue
+            $notes.Count | Should -Be 0
+            Test-Path -LiteralPath $token | Should -BeFalse
+            Test-Path -LiteralPath $keep | Should -BeTrue
+        } finally {
+            Release-RunSlot $slot
+        }
+
+        [IO.File]::WriteAllText($token, 'placeholder')
+        $slot2 = New-RunSlot
+        try {
+            $start = (Get-Process -Id $PID).StartTime
+            InModuleScope Sandbox -Parameters @{
+                LedgerPath = $ledger
+                Worktree = $wt
+                ProcessId = $PID
+                StartTime = $start
+            } {
+                param($LedgerPath, $Worktree, $ProcessId, $StartTime)
+                Write-SandboxLedger -Path $LedgerPath -Ledger ([ordered]@{
+                    slot = 'Q'
+                    sid = 'S-1-15-2-1'
+                    pid = $ProcessId
+                    startTime = $StartTime
+                    runtimeVersion = 'test'
+                    worktree = $Worktree
+                    grants = @()
+                })
+            }
+            $notes2 = Stop-SandboxRun -Run $null -Slot $slot2
+            $notes2 -is [array] | Should -BeTrue
+            $notes2.Count | Should -Be 0
+            Test-Path -LiteralPath $token | Should -BeFalse
+            Test-Path -LiteralPath $keep | Should -BeTrue
+            Test-Path -LiteralPath $ledger | Should -BeFalse
+        } finally {
+            Remove-Item -LiteralPath $ledger -Force -ErrorAction SilentlyContinue
+            Release-RunSlot $slot2
+        }
+    }
+
+    It 'throws when the agy login token is missing and writes no ledger' {
+        $agyLogin = Join-Path $TestDrive 'agy-run-no-token'
+        New-Item -ItemType Directory -Force -Path $agyLogin | Out-Null
+        $agyRoot = Join-Path $TestDrive 'agy-run-fake-install'
+        New-Item -ItemType Directory -Force -Path $agyRoot | Out-Null
+        [IO.File]::WriteAllText((Join-Path $agyRoot 'agy.exe'), '')
+        $savedLogin = $env:XAGENT_AGY_LOGIN
+        $savedRoot = $env:XAGENT_AGY_ROOT
+        $slot = New-RunSlot
+        try {
+            $env:XAGENT_AGY_LOGIN = $agyLogin
+            $env:XAGENT_AGY_ROOT = $agyRoot
+            $message = Get-ThrownMessage {
+                New-SandboxRun -Agent agy -Slot $slot -Repo 'D:\xagent-agy\repo' -Worktree 'D:\xagent-agy\wt' -WtName 'wt'
+            }
+            $message | Should -Be 'sandbox: agy login copy failed'
+            Test-Path -LiteralPath (Get-RunLedgerPath) | Should -BeFalse
+        } finally {
+            if ($null -eq $savedLogin) { Remove-Item Env:XAGENT_AGY_LOGIN -ErrorAction SilentlyContinue } else { $env:XAGENT_AGY_LOGIN = $savedLogin }
+            if ($null -eq $savedRoot) { Remove-Item Env:XAGENT_AGY_ROOT -ErrorAction SilentlyContinue } else { $env:XAGENT_AGY_ROOT = $savedRoot }
+            Release-RunSlot $slot
+        }
+    }
+
     It 'throws when no letters are reserved and writes no ledger' {
         $slot = New-RunSlot
         try {
@@ -2862,6 +3053,51 @@ function Get-RunAccessOutcome([string]$Path) {
             $env:XAGENT_SANDBOX_ROOT = Join-Path $TestDrive 'root'
             $env:XAGENT_CURSOR_ROOT = Join-Path $TestDrive 'cursor'
             Import-Module $script:ModulePath -Force
+        }
+    }
+
+    It 'New-SandboxRun -Agent agy copies login files and Stop-SandboxRun removes the token' -Skip:$script:RunSkip {
+        $agyInstall = Join-Path $script:RunTestRoot 'agy-install'
+        $agyLogin = Join-Path $script:RunTestRoot 'agy-login'
+        New-Item -ItemType Directory -Force -Path $agyInstall | Out-Null
+        [IO.File]::WriteAllText((Join-Path $agyInstall 'agy.exe'), '', [Text.UTF8Encoding]::new($false))
+        $tokenDir = Join-Path $agyLogin '.gemini\antigravity-cli'
+        New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $tokenDir 'antigravity-oauth-token'), 'token-placeholder', [Text.UTF8Encoding]::new($false))
+        $savedAgyRoot = $env:XAGENT_AGY_ROOT
+        $savedAgyLogin = $env:XAGENT_AGY_LOGIN
+        $slot = $null
+        $run = $null
+        try {
+            $env:XAGENT_AGY_ROOT = $agyInstall
+            $env:XAGENT_AGY_LOGIN = $agyLogin
+            $slot = Get-SandboxSlot
+            $run = New-SandboxRun -Agent agy -Slot $slot -Repo $script:RunRepo -Worktree $script:RunWorktree -WtName $script:RunWtName
+            $runHome = Join-Path $script:RunWorktree '.xagent\sandbox\home'
+            $runToken = Join-Path $runHome '.gemini\antigravity-cli\antigravity-oauth-token'
+            Test-Path -LiteralPath $runToken | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $runHome '.gitconfig') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $runHome '.cursor\cli-config.json') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $runHome 'AppData\Roaming\Cursor\auth.json') | Should -BeFalse
+            $run.agent | Should -Be 'agy'
+            $run.runtimeLetter | Should -BeNullOrEmpty
+            $run.runtimeVersion | Should -BeNullOrEmpty
+            $run.patched | Should -BeFalse
+            $pathLine = @($run.env | Where-Object { $_ -like 'PATH=*' })[0]
+            $pathLine | Should -Match ([regex]::Escape($agyInstall) + '$')
+            (Get-IcaclsText $agyInstall) | Should -Match ([regex]::Escape([string]$run.sid))
+            $notes = Stop-SandboxRun -Run $run -Slot $slot
+            @($notes).Count | Should -Be 0
+            Test-Path -LiteralPath $runToken | Should -BeFalse
+            $slot = $null
+        } finally {
+            if ($null -ne $slot -and $null -ne $run) {
+                try { Stop-SandboxRun -Run $run -Slot $slot } catch { }
+            } elseif ($null -ne $slot) {
+                try { Stop-SandboxRun -Run $null -Slot $slot } catch { }
+            }
+            if ($null -eq $savedAgyRoot) { Remove-Item Env:XAGENT_AGY_ROOT -ErrorAction SilentlyContinue } else { $env:XAGENT_AGY_ROOT = $savedAgyRoot }
+            if ($null -eq $savedAgyLogin) { Remove-Item Env:XAGENT_AGY_LOGIN -ErrorAction SilentlyContinue } else { $env:XAGENT_AGY_LOGIN = $savedAgyLogin }
         }
     }
 

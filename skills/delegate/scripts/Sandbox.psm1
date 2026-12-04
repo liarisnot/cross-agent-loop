@@ -22,6 +22,8 @@ if (-not ('XagentSandbox' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'SandboxNative.cs')
 }
 
+Import-Module (Join-Path $PSScriptRoot 'AgyUsage.psm1') -DisableNameChecking
+
 function Parse-VersionString {
     param(
         [string]$versionString
@@ -702,6 +704,10 @@ function Add-SandboxProtectedFolders($Folders) {
     if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         $Folders.Add([IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'cursor-agent')).TrimEnd('\', '/'))
     }
+    $agyLogin = Get-AgyLoginFolder
+    if (-not [string]::IsNullOrWhiteSpace($agyLogin)) {
+        $Folders.Add($agyLogin)
+    }
 }
 
 # reason is $null when the entry is allowed. path is the message text when refused, and the normalized full path when allowed.
@@ -920,7 +926,8 @@ function Test-SandboxSupport {
     param(
         [string]$CursorRoot,
         [string]$CacheRoot,
-        [scriptblock]$UvProbe
+        [scriptblock]$UvProbe,
+        [switch]$SkipCursor
     )
     if ($env:XAGENT_SANDBOX_FORCE_FAIL) {
         return (New-SupportResult -Ok $false -Build (Get-WindowsBuild) -CursorVersion $null -Uv $null -PatternCount $null -Letters (New-EmptyLetters) -Problems @('forced failure (XAGENT_SANDBOX_FORCE_FAIL)'))
@@ -940,29 +947,31 @@ function Test-SandboxSupport {
     $cursorVersion = $null
     $uvRaw = $null
     $patternCount = $null
-    $version = Get-CursorVersionName -CursorRoot $CursorRoot
-    if (-not $version) {
-        $problems.Add((Get-VersionMissingMessage $CursorRoot))
-    } else {
-        $cursorVersion = $version
-        $sourceNode = Join-Path (Join-Path (Join-Path $CursorRoot 'versions') $version) 'node.exe'
-        $uv = Read-NodeUv -NodeExe $sourceNode -UvProbe $UvProbe
-        if (-not $uv.ok) {
-            $problems.Add("Cursor ${version}: cannot read libuv version from node.exe ($($uv.reason))")
+    if (-not $SkipCursor) {
+        $version = Get-CursorVersionName -CursorRoot $CursorRoot
+        if (-not $version) {
+            $problems.Add((Get-VersionMissingMessage $CursorRoot))
         } else {
-            $uvRaw = [string]$uv.raw
-            if (Test-UvAtLeast153 $uv.version) {
-                $patternCount = $null
+            $cursorVersion = $version
+            $sourceNode = Join-Path (Join-Path (Join-Path $CursorRoot 'versions') $version) 'node.exe'
+            $uv = Read-NodeUv -NodeExe $sourceNode -UvProbe $UvProbe
+            if (-not $uv.ok) {
+                $problems.Add("Cursor ${version}: cannot read libuv version from node.exe ($($uv.reason))")
             } else {
-                try {
-                    $offsets = Get-PipePatternOffsets -Path $sourceNode
-                    $patternCount = @($offsets).Count
-                } catch {
-                    $problems.Add("Cursor ${version}: cannot read node.exe ($($_.Exception.Message))")
+                $uvRaw = [string]$uv.raw
+                if (Test-UvAtLeast153 $uv.version) {
                     $patternCount = $null
-                }
-                if ($null -ne $patternCount -and $patternCount -ne 1) {
-                    $problems.Add((Get-PatternProblem -Version $version -Count $patternCount))
+                } else {
+                    try {
+                        $offsets = Get-PipePatternOffsets -Path $sourceNode
+                        $patternCount = @($offsets).Count
+                    } catch {
+                        $problems.Add("Cursor ${version}: cannot read node.exe ($($_.Exception.Message))")
+                        $patternCount = $null
+                    }
+                    if ($null -ne $patternCount -and $patternCount -ne 1) {
+                        $problems.Add((Get-PatternProblem -Version $version -Count $patternCount))
+                    }
                 }
             }
         }
@@ -1268,12 +1277,25 @@ function Get-SandboxGrantList {
         [Parameter(Mandatory)][string]$Repo,
         [Parameter(Mandatory)][string]$Worktree,
         [Parameter(Mandatory)][AllowEmptyString()][AllowNull()][string]$WtName,
-        [Parameter(Mandatory)][string]$RuntimeRoot,
-        [Parameter(Mandatory)][string]$RuntimeVersion,
+        [ValidateSet('cursor', 'agy')]
+        [string]$Agent = 'cursor',
+        [string]$AgentRoot,
+        [string]$RuntimeRoot,
+        [string]$RuntimeVersion,
         [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][object[]]$ReadList,
         [AllowNull()][AllowEmptyCollection()][object[]]$EnvPaths,
         [switch]$ReadOnly
     )
+    if ($Agent -eq 'cursor') {
+        if ([string]::IsNullOrWhiteSpace($RuntimeRoot) -or [string]::IsNullOrWhiteSpace($RuntimeVersion)) {
+            throw 'Get-SandboxGrantList: -RuntimeRoot and -RuntimeVersion are required for -Agent cursor'
+        }
+    } elseif ($Agent -eq 'agy') {
+        if ([string]::IsNullOrWhiteSpace($AgentRoot)) {
+            throw 'Get-SandboxGrantList: -AgentRoot is required for -Agent agy'
+        }
+        $AgentRoot = [IO.Path]::GetFullPath($AgentRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    }
     if ([string]::IsNullOrEmpty($WtName) -or $WtName -eq '.' -or $WtName -eq '..' -or $WtName.Contains('\') -or $WtName.Contains('/')) {
         throw "sandbox: invalid worktree name '$WtName'"
     }
@@ -1305,11 +1327,23 @@ function Get-SandboxGrantList {
         Add-SandboxGrantRow $rows $seen $ancestor 'RA'
     }
 
-    $runtime = Resolve-SandboxPath $RuntimeRoot
-    $versionDir = Join-Path $runtime $RuntimeVersion
-    Add-SandboxGrantRow $rows $seen $runtime 'RA'
-    Add-SandboxGrantRow $rows $seen $versionDir '(OI)(CI)RX'
-    Add-SandboxGrantRow $rows $seen (Join-Path $versionDir '.running') '(OI)(CI)M'
+    if ($Agent -eq 'cursor') {
+        $runtime = Resolve-SandboxPath $RuntimeRoot
+        $versionDir = Join-Path $runtime $RuntimeVersion
+        Add-SandboxGrantRow $rows $seen $runtime 'RA'
+        Add-SandboxGrantRow $rows $seen $versionDir '(OI)(CI)RX'
+        Add-SandboxGrantRow $rows $seen (Join-Path $versionDir '.running') '(OI)(CI)M'
+    } else {
+        $agentFull = Resolve-SandboxPath $AgentRoot
+        Add-SandboxGrantRow $rows $seen $agentFull '(OI)(CI)RX'
+        $profile = Get-SandboxProfileRoot
+        if ($profile -and (Test-SandboxPathUnder $agentFull $profile)) {
+            $chain = Get-SandboxProfileGrantChain $agentFull $profile
+            foreach ($ancestor in $chain) {
+                Add-SandboxGrantRow $rows $seen $ancestor 'RA'
+            }
+        }
+    }
 
     if ($null -ne $ReadList) {
         $profile = Get-SandboxProfileRoot
@@ -1882,19 +1916,32 @@ function New-SandboxRun {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$Slot,
-        [Parameter(Mandatory)]$Runtime,
+        $Runtime,
         [Parameter(Mandatory)][string]$Repo,
         [Parameter(Mandatory)][string]$Worktree,
         [Parameter(Mandatory)][string]$WtName,
+        [ValidateSet('cursor', 'agy')]
+        [string]$Agent = 'cursor',
         [AllowNull()][AllowEmptyCollection()][object[]]$EnvPaths,
         [AllowNull()][hashtable]$ExtraEnv,
         [AllowNull()][AllowEmptyCollection()][string[]]$PathSuffix,
         [switch]$ReadOnly
     )
 
+    if ($Agent -eq 'agy') {
+        $agyTokenSource = Join-Path (Get-AgyLoginFolder) '.gemini\antigravity-cli\antigravity-oauth-token'
+        if (-not (Test-Path -LiteralPath $agyTokenSource -PathType Leaf)) {
+            throw 'sandbox: agy login copy failed'
+        }
+    }
+
     # On a throw, leave the ledger and any grants. The caller's finally calls Stop-SandboxRun.
     Assert-SandboxOutsideProfile -Path $Worktree
     Assert-SandboxOutsideProfile -Path (Join-Path $Repo '.git')
+
+    if ($Agent -eq 'cursor' -and $null -eq $Runtime) {
+        throw 'New-SandboxRun: -Runtime is required for -Agent cursor'
+    }
 
     $cfg = Get-SandboxConfig
     $readValue = Get-ObjectProperty $cfg 'read'
@@ -1914,15 +1961,27 @@ function New-SandboxRun {
     }
     $runtimeLetter = [string]$shape.runtime
 
-    $runtimeRoot = [string](Get-ObjectProperty $Runtime 'root')
-    $runtimeVersion = [string](Get-ObjectProperty $Runtime 'version')
+    $runtimeRoot = ''
+    $runtimeVersion = ''
+    $agentRoot = $null
+    if ($Agent -eq 'cursor') {
+        $runtimeRoot = [string](Get-ObjectProperty $Runtime 'root')
+        $runtimeVersion = [string](Get-ObjectProperty $Runtime 'version')
+    } else {
+        $agentRoot = Split-Path -Parent (Get-AgyExePath)
+    }
     $grantArgs = @{
         Repo = $Repo
         Worktree = $Worktree
         WtName = $WtName
-        RuntimeRoot = $runtimeRoot
-        RuntimeVersion = $runtimeVersion
+        Agent = $Agent
         ReadList = $read
+    }
+    if ($Agent -eq 'cursor') {
+        $grantArgs['RuntimeRoot'] = $runtimeRoot
+        $grantArgs['RuntimeVersion'] = $runtimeVersion
+    } else {
+        $grantArgs['AgentRoot'] = $agentRoot
     }
     if ($null -ne $EnvPaths) { $grantArgs['EnvPaths'] = $EnvPaths }
     if ($ReadOnly) { $grantArgs['ReadOnly'] = $true }
@@ -1962,15 +2021,26 @@ function New-SandboxRun {
     })
 
     $runHome = Join-Path $worktreeFull '.xagent\sandbox\home'
-    $versionDir = Join-Path (Resolve-SandboxPath $runtimeRoot) $runtimeVersion
-    foreach ($dir in @(
-        (Join-Path $runHome '.cursor'),
-        (Join-Path $runHome 'AppData\Roaming\Cursor'),
-        (Join-Path $runHome 'AppData\Local'),
-        (Join-Path $worktreeFull '.xagent\sandbox\tmp'),
-        (Join-Path $versionDir '.running')
-    )) {
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    if ($Agent -eq 'agy') {
+        foreach ($dir in @(
+            (Join-Path $runHome 'AppData\Roaming'),
+            (Join-Path $runHome 'AppData\Local'),
+            (Join-Path $runHome '.gemini\antigravity-cli'),
+            (Join-Path $worktreeFull '.xagent\sandbox\tmp')
+        )) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        }
+    } else {
+        $versionDir = Join-Path (Resolve-SandboxPath $runtimeRoot) $runtimeVersion
+        foreach ($dir in @(
+            (Join-Path $runHome '.cursor'),
+            (Join-Path $runHome 'AppData\Roaming\Cursor'),
+            (Join-Path $runHome 'AppData\Local'),
+            (Join-Path $worktreeFull '.xagent\sandbox\tmp'),
+            (Join-Path $versionDir '.running')
+        )) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        }
     }
 
     # No /T. A missing path stays in the ledger; removal skips it too.
@@ -1996,9 +2066,15 @@ function New-SandboxRun {
     }
     }
 
-    Copy-SandboxLoginFile (Join-Path $script:LoginProfile '.cursor\cli-config.json') (Join-Path $runHome '.cursor\cli-config.json') $false
-    Copy-SandboxLoginFile (Join-Path $script:LoginAppData 'Cursor\auth.json') (Join-Path $runHome 'AppData\Roaming\Cursor\auth.json') $false
-    Copy-SandboxLoginFile (Join-Path $script:LoginProfile '.gitconfig') (Join-Path $runHome '.gitconfig') $true
+    if ($Agent -eq 'agy') {
+        $agyTokenDest = Join-Path $runHome '.gemini\antigravity-cli\antigravity-oauth-token'
+        Copy-SandboxLoginFile $agyTokenSource $agyTokenDest $false
+        Copy-SandboxLoginFile (Join-Path $script:LoginProfile '.gitconfig') (Join-Path $runHome '.gitconfig') $true
+    } else {
+        Copy-SandboxLoginFile (Join-Path $script:LoginProfile '.cursor\cli-config.json') (Join-Path $runHome '.cursor\cli-config.json') $false
+        Copy-SandboxLoginFile (Join-Path $script:LoginAppData 'Cursor\auth.json') (Join-Path $runHome 'AppData\Roaming\Cursor\auth.json') $false
+        Copy-SandboxLoginFile (Join-Path $script:LoginProfile '.gitconfig') (Join-Path $runHome '.gitconfig') $true
+    }
 
     $letterKey = $letter.Trim().ToUpperInvariant()
     $map = Get-SubstMap
@@ -2014,9 +2090,34 @@ function New-SandboxRun {
         ReadList = $read
     }
     if ($mergedExtra.Count -gt 0) { $envParams['ExtraEnv'] = $mergedExtra }
-    if ($null -ne $PathSuffix) { $envParams['PathSuffix'] = $PathSuffix }
+    $pathSuffixes = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $PathSuffix) {
+        foreach ($suffix in @($PathSuffix)) {
+            if (-not [string]::IsNullOrWhiteSpace($suffix)) { $pathSuffixes.Add([string]$suffix) }
+        }
+    }
+    if ($Agent -eq 'agy') {
+        $pathSuffixes.Add([string]$agentRoot)
+    }
+    if ($pathSuffixes.Count -gt 0) { $envParams['PathSuffix'] = $pathSuffixes.ToArray() }
     $envVars = Get-SandboxEnvironment @envParams
+
+    if ($Agent -eq 'agy') {
+        return [pscustomobject]@{
+            agent = 'agy'
+            slot = $letter
+            container = $Slot.container
+            sid = $Slot.sid
+            runtimeLetter = $null
+            runtimeVersion = $null
+            patched = $false
+            cwd = ($letter + ':\')
+            env = $envVars
+            worktree = $worktreeFull
+        }
+    }
     return [pscustomobject]@{
+        agent = 'cursor'
         slot = $letter
         container = $Slot.container
         sid = $Slot.sid
@@ -2134,6 +2235,23 @@ function Stop-SandboxRun {
         }
     } catch {
         $notes.Add("delete auth.json: $($_.Exception.Message)")
+    }
+
+    try {
+        $worktree = $null
+        if ($null -ne $Run) {
+            $worktree = Get-ObjectProperty $Run 'worktree'
+        } else {
+            $worktree = $ledgerWorktree
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$worktree)) {
+            $agyTokenPath = Join-Path ([string]$worktree) '.xagent\sandbox\home\.gemini\antigravity-cli\antigravity-oauth-token'
+            if (Test-Path -LiteralPath $agyTokenPath) {
+                Remove-Item -LiteralPath $agyTokenPath -Force
+            }
+        }
+    } catch {
+        $notes.Add("delete agy token: $($_.Exception.Message)")
     }
 
     try {
