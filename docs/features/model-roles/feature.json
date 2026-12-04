@@ -1,6 +1,6 @@
 {
   "name": "model-roles",
-  "stage": "build",
+  "stage": "signoff",
   "checkin": "on-problems",
   "designDoc": "docs/designs/model-roles.md",
   "gates": {
