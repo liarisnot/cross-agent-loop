@@ -70,3 +70,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T19:46:18Z [decision] V5 pass: three-seat council (c on gemini-4-neon-high), round 2 resumed seat c's conversation; seats suggest -From 2 after agy: no output for council seats too (follow-up)
 - 2026-12-04T19:46:19Z [decision] V6 pass: doctor flags judge-c agy/gemini-4-nonexistent: not offered; role stays ok on its cursor fallback; models.json restored
 - 2026-12-04T20:07:05Z [decision] full suite rerun on host at b3c058d after sign-off fixes: 632 passed, 0 failed; letters intact; login token unchanged
+- 2026-12-04T20:35:49Z [decision] V2 pass: Gemini lens 61 min after sign-in, 89 s, review written; host pre-check refreshed the token file in place (file storage forced)

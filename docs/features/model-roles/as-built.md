@@ -9,6 +9,8 @@ Findings from the build and sign-off that the locked design does not say. Each i
 - **D3, Q2: plan mode and file reads (found in sign-off V1, 2026-12-04).** Q2's "no longer aborts on a file read" holds only when the model uses its file tools. `gemini-4-neon-medium` tried to read the task file with a shell command; plan mode denied it and agy ended with `status: SUCCESS`, an empty `response` and `denied_actions`. Read-only agy prompts now say to read files with file tools only, and an empty answer is a failed run with `error: agy: no output (denied: <actions>)`, so the lens ladder's retry and `-From 2` apply. Commit b3c058d.
 - **CUJ 4 (V3):** a Gemini lens asked to list another run's home is stopped first by agy's own headless permissions (`read_file` outside the workspace is denied), before the container's ACLs are reached.
 
+- **Q5, V2:** a lens 61 minutes after sign-in ran on Gemini. The login folder's token file was not unchanged: the host pre-check found the one-hour access token expired, refreshed it and, with file storage forced, wrote it back to the same file (12:34:01). No token is copied back from the container; the host refresh keeps later runs signed in.
+
 ## Accepted additions (from the drift check)
 
 - **D2:** `-Agent` without `-Model` resolves the profile's role and skips candidates of another agent (`agent pinned`).
