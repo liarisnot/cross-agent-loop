@@ -14,12 +14,12 @@
       from their worktree, unless -KeepRuleFiles; they are restored before the read-only check.
     - Every prompt, stdout and stderr is logged to <repo>\.xagent\runs\<TaskId>\.
     - The worker is told not to commit or push; the lead reviews and merges.
-    - agy read-only runs call agy.exe with the documented flags only, and run unsandboxed until phase 4.
+    - agy read-only runs call agy.exe with the documented flags only, and run in the same Windows AppContainer as Cursor; only the executable and its flags differ (the manual -Agent agy -Model debug path needs -NoSandbox).
     - Cursor workers, review lenses and council seats run in a Windows AppContainer by default.
       A run can reach its worktree (read-only runs can only read it), its run home, and that repo's
       git data. Everything else on disk is denied. Drive letters and the optional read list live in
       sandbox.json under $env:XAGENT_SANDBOX_ROOT, or %LOCALAPPDATA%\xagent when that variable is unset.
-    - -NoSandbox runs Cursor as the user account, outside the AppContainer.
+    - -NoSandbox runs the agent (Cursor or agy) as the user account, outside the AppContainer.
     - -SandboxCheck [-Repo <repo>] [-Reserve a,b,c | -Release] checks the sandbox, reserves three
       drive letters (the first is the runtime letter), or releases them. It prints one JSON object
       and does not start a worker.
@@ -909,7 +909,6 @@ if ($readOnly) {
     $wt = Join-Path $wtRoot "$TaskId-$suffix"
     $branch = $null
 }
-if ($Agent -ceq 'agy') { $sandboxNotes += 'agy: unsandboxed until phase 4' }
 $targets = @()
 foreach ($t in @($TargetFile | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
     if (-not (Test-Path -LiteralPath $t.Trim() -PathType Leaf)) { Fail "-TargetFile not found: $t" }
@@ -934,19 +933,20 @@ if ($isReview) {
 
 $envGate = $null; $envLinks = $null; $gateSha = $null
 # ---------- sandbox setup (before any worktree, so a failure leaves none) ----------
-$sandboxed = ($Agent -eq 'cursor' -and -not $NoSandbox)
+$sandboxed = -not $NoSandbox
 $runtime = $null
 if ($sandboxed) {
     Import-DelegateSandbox
     try {
-        $support = Test-SandboxSupport
+        if ($Agent -ceq 'agy') { $support = Test-SandboxSupport -SkipCursor }
+        else { $support = Test-SandboxSupport }
     } catch {
         Fail $_.Exception.Message
     }
     if (-not $support.ok) { Fail ('sandbox: ' + (@($support.problems) -join '; ')) }
     try {
         Initialize-SandboxLetters | Out-Null
-        $runtime = Get-SandboxRuntime
+        if ($Agent -ceq 'cursor') { $runtime = Get-SandboxRuntime }
     } catch {
         Fail $_.Exception.Message
     }
@@ -1118,29 +1118,35 @@ try {
         $wtName = [IO.Path]::GetFileName(((Get-Content -Raw -LiteralPath (Join-Path $wt '.git')) -replace '^gitdir:\s*', '').Trim())
         $runArgs = @{
             Slot     = $slot
-            Runtime  = $runtime
             Repo     = $Repo
             Worktree = $wt
             WtName   = $wtName
             ReadOnly = $readOnly
+            Agent    = $Agent
         }
+        if ($Agent -ceq 'cursor') { $runArgs.Runtime = $runtime }
         if ($null -ne $envLinks) {
             $runArgs.EnvPaths = $envLinks.envPaths
             $runArgs.ExtraEnv = $envLinks.extraEnv
             $runArgs.PathSuffix = $envLinks.pathSuffix
         }
         $run = New-SandboxRun @runArgs
-        # The workspace is the slot letter, not the real path. With D:\... Cursor's permission check refused
-        # every file write ("Blocked by permissions configuration") and its shell started in D:\..., where
-        # PowerShell file commands walk the denied drive root. The slot letter maps the same worktree.
-        $cursorArgs[[Array]::IndexOf($cursorArgs, '--workspace') + 1] = "$($run.slot):\"
-        if ($Resume) {
-            try {
-                $null = Move-SandboxChat -Worktree $wt -Slot $run.slot -SessionId $Resume
-            } catch { $sandboxNotes += "could not move chat ${Resume} to slot $($run.slot): $($_.Exception.Message)" }
+        if ($Agent -ceq 'cursor') {
+            # The workspace is the slot letter, not the real path. With D:\... Cursor's permission check refused
+            # every file write ("Blocked by permissions configuration") and its shell started in D:\..., where
+            # PowerShell file commands walk the denied drive root. The slot letter maps the same worktree.
+            $cursorArgs[[Array]::IndexOf($cursorArgs, '--workspace') + 1] = "$($run.slot):\"
+            if ($Resume) {
+                try {
+                    $null = Move-SandboxChat -Worktree $wt -Slot $run.slot -SessionId $Resume
+                } catch { $sandboxNotes += "could not move chat ${Resume} to slot $($run.slot): $($_.Exception.Message)" }
+            }
+            $sandboxExe = "$($run.runtimeLetter):\$($run.runtimeVersion)\node.exe"
+            $sandboxArgs = [string[]](@("$($run.runtimeLetter):\$($run.runtimeVersion)\index.js") + $cursorArgs)
+        } else {
+            $sandboxExe = Get-AgyExePath
+            $sandboxArgs = [string[]]$cliArgs
         }
-        $sandboxExe = "$($run.runtimeLetter):\$($run.runtimeVersion)\node.exe"
-        $sandboxArgs = [string[]](@("$($run.runtimeLetter):\$($run.runtimeVersion)\index.js") + $cursorArgs)
         $h = Start-SandboxProcess -Run $run -Exe $sandboxExe -Arguments $sandboxArgs -StdoutPath $stdoutF -StderrPath $stderrF
         try {
             $me = Get-Process -Id $PID

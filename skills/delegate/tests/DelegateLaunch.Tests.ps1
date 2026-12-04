@@ -494,6 +494,8 @@ BeforeAll {
     $script:NsParent = $null
     $script:SbLetters = $null
     $script:SbTestRoot = $null
+    $script:AgySbLetters = $null
+    $script:AgySbTestRoot = $null
     $script:ZeroParent = $null
     $script:LiveLetters = $null
     $script:LiveTestRoot = $null
@@ -502,11 +504,13 @@ BeforeAll {
 AfterAll {
     try {
         Clear-ReservedLetters -Letters $script:SbLetters
+        Clear-ReservedLetters -Letters $script:AgySbLetters
         Clear-ReservedLetters -Letters $script:LiveLetters
     } finally {
         try {
             Remove-LaunchTree -Root $script:NsParent
             Remove-LaunchTree -Root $script:SbTestRoot
+            Remove-LaunchTree -Root $script:AgySbTestRoot
             Remove-LaunchTree -Root $script:ZeroParent
             Remove-LaunchTree -Root $script:LiveTestRoot
         } finally {
@@ -2027,12 +2031,14 @@ Describe 'agy candidates' {
             [Parameter(Mandatory)][string]$TaskId,
             [Parameter(Mandatory)][string[]]$ArgumentList,
             [hashtable]$Override,
-            [string]$Repo
+            [string]$Repo,
+            [switch]$Sandboxed
         )
         if ([string]::IsNullOrWhiteSpace($Repo)) { $Repo = $script:AgyRepo }
         Reset-FakeAgyLog
         $map = Get-AgyEnv -Override $Override
         $full = @('-Repo', $Repo, '-TaskId', $TaskId, '-TaskFile', $script:TaskFile) + $ArgumentList
+        if (-not $Sandboxed -and @($ArgumentList) -notcontains '-NoSandbox') { $full += '-NoSandbox' }
         return Invoke-DelegateChild -ArgumentList $full -ExtraEnv $map
     }
 
@@ -2201,7 +2207,7 @@ Describe 'agy candidates' {
             New-Item -ItemType Directory -Force -Path $map['XAGENT_LOG_DIR'] | Out-Null
             $started = Start-DelegateChild -ArgumentList @(
                 '-Repo', $script:AgyRepo, '-TaskId', 'agy-wait', '-TaskFile', $script:TaskFile,
-                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60'
+                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60', '-NoSandbox'
             ) -ExtraEnv $map
             $deadline = (Get-Date).AddSeconds(40)
             $lines = 0
@@ -2258,7 +2264,7 @@ Start-Sleep -Seconds 120
             New-Item -ItemType Directory -Force -Path $map['XAGENT_LOG_DIR'] | Out-Null
             $started = Start-DelegateChild -ArgumentList @(
                 '-Repo', $script:AgyRepo, '-TaskId', 'agy-abn', '-TaskFile', $script:TaskFile,
-                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60'
+                '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '60', '-NoSandbox'
             ) -ExtraEnv $map
             $deadline = (Get-Date).AddSeconds(40)
             $lines = 0
@@ -2288,7 +2294,6 @@ Start-Sleep -Seconds 120
         $because = Format-DelegateResult $r
         $r.Json.ok | Should -BeTrue -Because $because
         @($r.Json.sandboxNotes) -contains 'agy lock was abandoned by a dead run' | Should -BeTrue -Because $because
-        @($r.Json.sandboxNotes) -contains 'agy: unsandboxed until phase 4' | Should -BeTrue -Because $because
         $r.Json.sessionId | Should -Be 'fake-conv-1' -Because $because
     }
 
@@ -2310,7 +2315,6 @@ Start-Sleep -Seconds 120
         $r.Json.sandboxed | Should -BeFalse -Because $because
         $r.Json.PSObject.Properties.Name -contains 'waitingForAgySec' | Should -BeFalse -Because $because
         @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
-        @($r.Json.sandboxNotes) -contains 'agy: unsandboxed until phase 4' | Should -BeTrue -Because $because
         (Split-Path $r.Json.worktree -Leaf) | Should -Be 'agy-lens-agy' -Because $because
 
         $review = [IO.File]::ReadAllText($r.Json.reviewFile)
@@ -2559,11 +2563,22 @@ Start-Sleep -Seconds 120
             }
         )
         foreach ($case in $cases) {
-            $r = Invoke-AgyCase -TaskId 'agy-ref' -ArgumentList ($case.Args + @('-TimeoutSec', '30'))
+            $r = Invoke-AgyCase -Sandboxed -TaskId 'agy-ref' -ArgumentList ($case.Args + @('-TimeoutSec', '30'))
             $because = Format-DelegateResult $r
             $r.ExitCode | Should -Be 1 -Because $because
             $r.Json.error | Should -Be $case.Error -Because $because
         }
+    }
+
+    It 'stops a sandboxed agy run before a worktree when the sandbox is forced to fail' {
+        $r = Invoke-AgyCase -Sandboxed -TaskId 'agy-force' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '30'
+        ) -Override @{ XAGENT_SANDBOX_FORCE_FAIL = '1' }
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.error | Should -BeLike 'sandbox: forced failure*' -Because $because
+        Test-Path -LiteralPath (Get-LaunchWorktree $script:AgyRepo 'agy-force-agy') | Should -BeFalse -Because $because
     }
 
     It 'runs the manual debug path without offered or quota checks' {
@@ -2628,5 +2643,183 @@ Start-Sleep -Seconds 120
         $r.Json.ok | Should -BeTrue -Because $because
         (Test-Path -LiteralPath $wt) | Should -BeFalse -Because $because
         (@($r.Json.cleanup) -join "`n") | Should -Match 'agy-clean-agy' -Because $because
+    }
+}
+
+Describe 'agy in the sandbox' -Tag Sandbox {
+    BeforeDiscovery {
+        $script:AgySbSkipReason = Get-LaunchSkipReason -Kind Sandbox
+        $script:AgySbSkip = [bool]$script:AgySbSkipReason
+        if ($script:AgySbSkip) { Write-Host "agy in the sandbox skipped: $script:AgySbSkipReason" }
+    }
+
+    BeforeAll {
+        $script:AgySbLetters = $null
+        $script:AgySbTestRoot = $null
+        $script:AgySbRepo = $null
+        $script:AgySbHome1 = $null
+        $script:AgySbInstall = $null
+        $script:AgySbLogin = $null
+        $script:AgySbRoot = Join-Path $TestDrive 'agy-sb-root'
+        $script:AgySbLog = Join-Path $TestDrive 'agy-sb-log'
+        $script:AgySbNoCursor = Join-Path $TestDrive 'no-cursor'
+        $script:AgySbModels = Join-Path $TestDrive 'agy-sb-models.json'
+        New-Item -ItemType Directory -Force -Path $script:AgySbRoot, $script:AgySbLog, $script:AgySbNoCursor | Out-Null
+        if (Get-LaunchSkipReason -Kind Sandbox) { return }
+        & $script:WriteAgyModels $script:AgySbModels '{ "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } }'
+        $env:XAGENT_SANDBOX_ROOT = $script:AgySbRoot
+        Import-Module $script:ModulePath -Force
+        $free = @(Get-TestFreeLetters)
+        if ($free.Count -lt 3) { throw 'sandbox: fewer than three free letters D-Z at reservation time' }
+        $script:AgySbLetters = @([string]$free[0], [string]$free[1], [string]$free[2])
+        Set-SandboxLetters -Letters $script:AgySbLetters
+        $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $script:AgySbTestRoot = Join-Path (Split-Path $script:RepoRoot -Qualifier) ('xagent-tests-' + $suffix)
+        New-Item -ItemType Directory -Force -Path $script:AgySbTestRoot | Out-Null
+        $script:AgySbRepo = Join-Path $script:AgySbTestRoot 'repo'
+        New-LaunchRepo $script:AgySbRepo
+        $script:AgySbInstall = Join-Path $script:AgySbTestRoot 'agy-install'
+        $script:AgySbLogin = Join-Path $script:AgySbTestRoot 'agy-login'
+        $tokenDir = Join-Path $script:AgySbLogin '.gemini\antigravity-cli'
+        New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $tokenDir 'antigravity-oauth-token'), "sandbox-login`n", [Text.UTF8Encoding]::new($false))
+        $source = Join-Path $script:AgySbTestRoot 'sandbox-agy.cs'
+        $sourceText = @'
+using System;
+using System.IO;
+using System.Text;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        if (args == null || args.Length == 0)
+        {
+            return 2;
+        }
+        string head = args[0];
+        if (head == "models")
+        {
+            Console.Out.Write("g-one\tGemini Test\n");
+            return 0;
+        }
+        if (head == "usage")
+        {
+            Console.Out.Write("Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-09T20:25:30Z\n");
+            Console.Out.Write("Gemini Models\tFive Hour Limit Remaining\t50%\t2026-12-04T01:22:19Z\n");
+            return 0;
+        }
+        if (head == "-p")
+        {
+            string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            string tokenPath = Path.Combine(profile, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+            bool token = File.Exists(tokenPath);
+            string other = "none";
+            string otherFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "other-home.txt");
+            if (File.Exists(otherFile))
+            {
+                string content = File.ReadAllText(otherFile).Trim();
+                try
+                {
+                    Directory.GetFileSystemEntries(content);
+                    other = "allowed";
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    other = "denied";
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    other = "missing";
+                }
+                catch (Exception ex)
+                {
+                    other = "error:" + ex.GetType().Name;
+                }
+            }
+            string json = "{\"token\": " + (token ? "true" : "false") + ", \"other\": \"" + other + "\"}";
+            File.WriteAllText(Path.Combine(profile, "seen.json"), json, new UTF8Encoding(false));
+            Console.Out.Write("{\"conversation_id\":\"sb-conv\",\"status\":\"SUCCESS\",\"response\":\"ok\",\"structured_output\":{\"findings\":[],\"verdict\":\"ready\"}}\n");
+            return 0;
+        }
+        return 2;
+    }
+}
+'@
+        [IO.File]::WriteAllText($source, $sourceText.Trim(), [Text.UTF8Encoding]::new($false))
+        New-FakeAgyExe -Path (Join-Path $script:AgySbInstall 'agy.exe') -Source $source
+    }
+
+    AfterAll {
+        if (Get-LaunchSkipReason -Kind Sandbox) { return }
+        try {
+            if ($script:AgySbRepo -and (Test-Path -LiteralPath $script:AgySbRepo)) {
+                $envMap = Get-AgySbChildEnv
+                foreach ($taskId in @('agy-sb1', 'agy-sb2')) {
+                    Invoke-DelegateChild -ArgumentList @('-Cleanup', '-Repo', $script:AgySbRepo, '-TaskId', $taskId) -ExtraEnv $envMap | Out-Null
+                }
+            }
+        } finally {
+            try {
+                Clear-ReservedLetters -Letters $script:AgySbLetters
+            } finally {
+                Remove-LaunchTree -Root $script:AgySbTestRoot
+            }
+        }
+    }
+
+    function Get-AgySbChildEnv {
+        $map = Get-ChildEnv $script:AgySbNoCursor $script:AgySbRoot $script:AgySbLog
+        $map['XAGENT_AGY_ROOT'] = $script:AgySbInstall
+        $map['XAGENT_AGY_LOGIN'] = $script:AgySbLogin
+        $map['XAGENT_AGY_RETRY_SEC'] = '0'
+        $map['XAGENT_MODELS_PATH'] = $script:AgySbModels
+        return $map
+    }
+
+    It 'runs agy in the AppContainer with the login token and no agy-home' -Skip:$script:AgySbSkip {
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out',
+            '-Repo', $script:AgySbRepo, '-TaskId', 'agy-sb1', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '180'
+        ) -ExtraEnv (Get-AgySbChildEnv)
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.sandboxed | Should -BeTrue -Because $because
+        $r.Json.sandbox.runtimeLetter | Should -BeNullOrEmpty -Because $because
+        $r.Json.sandbox.runtimeVersion | Should -BeNullOrEmpty -Because $because
+        $r.Json.sandbox.patched | Should -BeFalse -Because $because
+        $script:AgySbHome1 = [IO.Path]::GetFullPath((Join-Path $r.Json.worktree '.xagent\sandbox\home'))
+        $seen = Get-Content -Raw -LiteralPath (Join-Path $script:AgySbHome1 'seen.json') | ConvertFrom-Json
+        $seen.token | Should -BeTrue -Because $because
+        $seen.other | Should -Be 'none' -Because $because
+        Test-Path -LiteralPath (Join-Path $script:AgySbHome1 '.gemini\antigravity-cli\antigravity-oauth-token') | Should -BeFalse -Because $because
+        Test-Path -LiteralPath (Join-Path $r.Json.worktree '.xagent\agy-home') | Should -BeFalse -Because $because
+    }
+
+    It 'denies a second run from listing the first run home' -Skip:$script:AgySbSkip {
+        $otherFile = Join-Path $script:AgySbInstall 'other-home.txt'
+        try {
+            [IO.File]::WriteAllText($otherFile, $script:AgySbHome1, [Text.UTF8Encoding]::new($false))
+            $r = Invoke-DelegateChild -ArgumentList @(
+                '-Profile', 'review', '-Persona', 'zoom_out',
+                '-Repo', $script:AgySbRepo, '-TaskId', 'agy-sb2', '-TaskFile', $script:TaskFile,
+                '-TimeoutSec', '180'
+            ) -ExtraEnv (Get-AgySbChildEnv)
+            $because = Format-DelegateResult $r
+            @($r.JsonLines).Count | Should -Be 1 -Because $because
+            $r.ExitCode | Should -Be 0 -Because $because
+            $r.Json.ok | Should -BeTrue -Because $because
+            $home2 = [IO.Path]::GetFullPath((Join-Path $r.Json.worktree '.xagent\sandbox\home'))
+            $seen = Get-Content -Raw -LiteralPath (Join-Path $home2 'seen.json') | ConvertFrom-Json
+            $seen.other | Should -Be 'denied' -Because $because
+        } finally {
+            if ($otherFile -and (Test-Path -LiteralPath $otherFile)) {
+                Remove-Item -LiteralPath $otherFile -Force
+            }
+        }
     }
 }
