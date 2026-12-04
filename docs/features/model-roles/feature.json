@@ -176,21 +176,36 @@
           "delegateTaskId": "model-roles-agy-sbx-launch"
         },
         {
-          "id": "agy-login",
-          "title": "-AgyLogin and -AgyLogout",
+          "id": "agy-login-helper",
+          "title": "agy sign-in helper script (P6c code-file rules), fake acp --login, host tests",
           "dependsOn": [
             "agy-sbx-launch"
           ],
           "files": [
             "skills/delegate/scripts/Sandbox.psm1",
-            "skills/delegate/scripts/delegate.ps1",
             "skills/delegate/tests/DelegateLaunch.Tests.ps1",
             "skills/delegate/tests/fixtures/fake-agy/"
           ],
-          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"agy login*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"agy login helper*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
           "profile": "code",
-          "brief": "Implement the design's D3 '-AgyLogin' and '-AgyLogout' bullets, with the P6c rules. The container's stdin is \\\\.\\NUL (SandboxNative.cs, XagentSandbox.Start), so the code cannot be piped from the host: the helper script inside the container starts agy itself with redirected stdin, as probe P6 did. The login folder comes only from Get-AgyLoginFolder. delegate.ps1: -AgyLogin and -AgyLogout are their own parameter sets with no -Repo (optional -TimeoutSec for -AgyLogin, default 900). Invoke-SandboxAgyLogin (new, Sandbox.psm1): takes the xagent.agy mutex; deletes <login folder>\\login-url.txt if present; creates a scratch folder under the login folder as the container's working folder; grants the container modify on the login folder for this run only; writes a helper .ps1 that sets USERPROFILE, HOME, APPDATA, LOCALAPPDATA to the login folder, starts agy acp --login with redirected stdin/stdout/stderr, appends output lines to a log in the scratch folder, writes the first https:// URL it sees to login-url.txt, then waits for login-code.txt whose LastWriteTime is after the helper's start and whose content has not changed for 5 seconds and is at least 20 characters; it accepts the code or a full URL (takes the code= query value), URL-decodes it, trims whitespace and a BOM, writes it to agy's stdin once, and exits with agy's exit code; it never deletes login-code.txt. The host side polls login-url.txt and prints one JSON line {\"status\":\"waiting\",\"url\":\"...\",\"codeFile\":\"<host path of login-code.txt>\"}, waits for the container, then prints {\"status\":\"signed-in\"} when exit 0 and antigravity-oauth-token exists, else {\"status\":\"failed\",\"error\":\"<last agy error line>\"}; on timeout it stops the process tree and prints failed. It never prints or logs the token file's content. -AgyLogout deletes the login folder and prints {\"status\":\"signed-out\"}. Extend fake-agy.ps1 for 'acp --login': print a fixed URL, read one line from stdin, write a fake token file when the line equals an expected code from an environment variable, else print 'invalid_grant' and exit 1. Tests in a new Describe 'agy login' (the container cases tagged Sandbox and skipped like the others; parameter-set and helper-text cases untagged): parameter sets; a code file written before start is ignored; a full URL is accepted; success and failure JSON; -AgyLogout.",
-          "delegateTaskId": "model-roles-agy-login"
+          "brief": "The part of D3 -AgyLogin that runs inside the container, as host-testable functions in Sandbox.psm1: Get-SandboxAgyLoginHelperText (the helper script: starts agy acp --login with the login folder as home, writes the link file atomically, accepts only a code file saved after the start and stable for StableSec, accepts a code or a full URL, writes it to agy stdin once, never deletes the code file) and Get-SandboxAgyLoginError (picks the failure line from the helper log). fake-agy.ps1 answers acp --login. Tests run the helper on the host with the compiled fake. Details in the task file Decisions.",
+          "delegateTaskId": "model-roles-agy-login-helper"
+        },
+        {
+          "id": "agy-login-run",
+          "title": "Invoke-SandboxAgyLogin in a slot container; delegate.ps1 -AgyLogin and -AgyLogout",
+          "dependsOn": [
+            "agy-login-helper"
+          ],
+          "files": [
+            "skills/delegate/scripts/Sandbox.psm1",
+            "skills/delegate/scripts/delegate.ps1",
+            "skills/delegate/tests/DelegateLaunch.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"agy login*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "The container and command side of D3 -AgyLogin/-AgyLogout: Invoke-SandboxAgyLogin takes the agy mutex, guards the login folder, grants a slot container modify on the login folder and RX on the agy install folder (plus profile chain rows), runs the helper from agy-login-helper, reports the link through a callback, and cleans up with Stop-SandboxRun; delegate.ps1 gets the AgyLogin and AgyLogout parameter sets (no -Repo) with one-JSON-line results. Untagged tests for parameter sets, logout and the JSON contract; one Sandbox-tagged end-to-end sign-in with a compiled stub. Details in the task file Decisions.",
+          "delegateTaskId": "model-roles-agy-login-run"
         },
         {
           "id": "doctor-agy",
@@ -219,7 +234,7 @@
           "id": "skill-docs",
           "title": "Skill text, README, HANDOFF and test plan for roles and agy",
           "dependsOn": [
-            "agy-login",
+            "agy-login-run",
             "doctor-agy"
           ],
           "files": [
