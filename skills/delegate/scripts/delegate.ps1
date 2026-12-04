@@ -1141,6 +1141,10 @@ $prompt = if ($isReview) {
 } else {
     "You are a sub-agent working in this git worktree. Your task is in .xagent/$taskName - read it and complete it.$targetNote " + $contract
 }
+if ($Agent -ceq 'agy' -and $readOnly) {
+    # Plan mode denies shell commands; a model that reads files with the shell gets no output (V1, 2026-12-04).
+    $prompt += ' Read files only with your file-reading tools: shell commands are denied in this mode.'
+}
 
 $logBase = Join-Path $runDir "$stamp-$suffix"
 $stdoutF = "$logBase.stdout.json"; $stderrF = "$logBase.stderr.txt"; $pidF = "$logBase.pid"
@@ -1427,8 +1431,15 @@ if ($Agent -ceq 'agy' -and ($timedOut -or ($exitCode -ne 0) -or ($cliStatus -cne
     }
 }
 
+# agy can end with status SUCCESS and an empty response when plan mode denied a tool it needed.
+$agyNoOutputError = $null
+if ($Agent -ceq 'agy' -and -not $timedOut -and $exitCode -eq 0 -and $cliStatus -ceq 'SUCCESS' -and -not $result -and [string]::IsNullOrWhiteSpace([string]$finalText)) {
+    $denied = @()
+    if ($j -and $j.PSObject.Properties['denied_actions'] -and $j.denied_actions) { $denied = @($j.denied_actions | ForEach-Object { [string]$_.action }) }
+    $agyNoOutputError = if ($denied.Count -gt 0) { "agy: no output (denied: $($denied -join ', '))" } else { 'agy: no output' }
+}
 $runOk = if ($Agent -ceq 'agy') {
-    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS')
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS' -and -not $agyNoOutputError)
 } else {
     (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
 }
@@ -1466,6 +1477,7 @@ $summaryOut = @{
     sandboxNotes = @($sandboxNotes)
 }
 if ($agyQuotaStopError) { $summaryOut['error'] = $agyQuotaStopError }
+elseif ($agyNoOutputError) { $summaryOut['error'] = $agyNoOutputError }
 if ($waitingForAgySec -gt 0) { $summaryOut['waitingForAgySec'] = [int]$waitingForAgySec }
 Out-Summary $summaryOut
 } finally {

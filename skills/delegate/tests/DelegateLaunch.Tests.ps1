@@ -2494,6 +2494,21 @@ Start-Sleep -Seconds 120
         $r.Json.error | Should -Be 'quota stop: five-hour 3%' -Because $because
     }
 
+    It 'fails an agy run that ends SUCCESS with an empty response after a denied tool' {
+        $usagePre = Join-Path $TestDrive 'agy-denied-usage.txt'
+        Write-AgyUsageFile $usagePre 50 50
+        $r = Invoke-AgyCase -TaskId 'agy-denied' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_RESULT = 'denied-empty'; FAKE_AGY_USAGE_FILE = $usagePre }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.cliStatus | Should -Be 'SUCCESS' -Because $because
+        $r.Json.error | Should -Be 'agy: no output (denied: command)' -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        ([string]@($seen.launches[0])[1]).Contains('Read files only with your file-reading tools') | Should -BeTrue -Because $because
+    }
+
     It 'reads agy usage only once on a successful agy run' {
         $usagePre = Join-Path $TestDrive 'agy-ok-usage.txt'
         Write-AgyUsageFile $usagePre 50 50

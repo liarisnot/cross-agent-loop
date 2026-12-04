@@ -44,6 +44,10 @@ if ($command -ceq '-p') {
         [Console]::Out.WriteLine('{"conversation_id":"fake-conv-2","status":"FAILURE","response":"failed"}')
         exit 1
     }
+    if ([string]$env:FAKE_AGY_RESULT -ceq 'denied-empty') {
+        [Console]::Out.WriteLine('{"conversation_id":"fake-conv-4","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}')
+        exit 0
+    }
     if ([string]$env:FAKE_AGY_RESULT -ceq 'error-status') {
         [Console]::Out.WriteLine('{"conversation_id":"fake-conv-3","status":"ERROR","response":"error"}')
         exit 0
