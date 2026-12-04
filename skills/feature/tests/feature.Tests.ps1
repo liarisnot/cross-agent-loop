@@ -3552,9 +3552,18 @@ Describe 'feature.ps1 doctor' {
     BeforeAll {
         . (Get-FeatureFunctionScript -Name @('Get-DoctorSandboxDetail'))
         $script:DoctorModels = New-ModelsFixture -Path (Join-Path $TestDrive 'doctor-models.json')
+        # Never let doctor run the real agy or touch the real login folder: default both to empty test folders.
+        $script:DoctorAgySaved = @{ XAGENT_AGY_ROOT = $env:XAGENT_AGY_ROOT; XAGENT_AGY_LOGIN = $env:XAGENT_AGY_LOGIN }
+        $env:XAGENT_AGY_ROOT = Join-Path $TestDrive 'no-agy'
+        $env:XAGENT_AGY_LOGIN = Join-Path $TestDrive 'no-agy-login'
+        New-Item -ItemType Directory -Force -Path $env:XAGENT_AGY_ROOT, $env:XAGENT_AGY_LOGIN | Out-Null
     }
     AfterAll {
         Remove-Item Env:XAGENT_MODELS_PATH -ErrorAction SilentlyContinue
+        foreach ($name in @($script:DoctorAgySaved.Keys)) {
+            $old = $script:DoctorAgySaved[$name]
+            if ($null -eq $old) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue } else { Set-Item -LiteralPath "Env:$name" -Value $old }
+        }
     }
 
     It 'builds the sandbox detail' {

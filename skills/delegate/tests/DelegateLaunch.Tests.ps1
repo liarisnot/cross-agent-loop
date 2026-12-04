@@ -204,6 +204,9 @@ function New-FakeCursorRoot {
 
 function Clear-ReservedLetters {
     param([string[]]$Letters)
+    # No letters means this Describe reserved nothing. Remove-SandboxLetters works on whatever sandbox root
+    # the module was imported with, which can be the user's real one, so never call it then.
+    if (@($Letters | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -eq 0) { return }
     if (Get-Module Sandbox) {
         try { Remove-SandboxLetters | Out-Null } catch { }
     }
