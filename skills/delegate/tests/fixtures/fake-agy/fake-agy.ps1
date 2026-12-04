@@ -35,9 +35,18 @@ if ($command -ceq 'models') {
     exit 0
 }
 if ($command -ceq '-p') {
+    $afterUsage = [string]$env:FAKE_AGY_USAGE_AFTER_FILE
+    $usagePath = [string]$env:FAKE_AGY_USAGE_FILE
+    if (-not [string]::IsNullOrWhiteSpace($afterUsage) -and -not [string]::IsNullOrWhiteSpace($usagePath) -and (Test-Path -LiteralPath $afterUsage -PathType Leaf)) {
+        Copy-Item -LiteralPath $afterUsage -Destination $usagePath -Force
+    }
     if ([string]$env:FAKE_AGY_RESULT -ceq 'fail') {
         [Console]::Out.WriteLine('{"conversation_id":"fake-conv-2","status":"FAILURE","response":"failed"}')
         exit 1
+    }
+    if ([string]$env:FAKE_AGY_RESULT -ceq 'error-status') {
+        [Console]::Out.WriteLine('{"conversation_id":"fake-conv-3","status":"ERROR","response":"error"}')
+        exit 0
     }
     [Console]::Out.WriteLine('{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"ok","structured_output":{"findings":[],"verdict":"ready"},"duration_seconds":1,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"cache_read_tokens":7,"total_tokens":125}}')
     exit 0
