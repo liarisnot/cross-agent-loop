@@ -40,3 +40,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:40:15Z [decision] agy-sbx-module: kept whole despite split verdict — the halves (signatures vs New-SandboxRun agy) are one interface proven together by the run lifecycle test; size only
 - 2026-12-04T08:40:16Z [decision] phase 3 host test passed (540); preflights: agy-sbx-module 4 majors, doctor-agy 7 majors, all pinned in task Decisions
 - 2026-12-04T08:44:52Z [decision] host run: agy-sbx-module, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:45:27Z [decision] host run: doctor-agy, approved: yes you can have my standing approve for this build to run tasks and tests on the host
