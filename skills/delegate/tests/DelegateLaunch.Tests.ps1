@@ -502,6 +502,8 @@ BeforeAll {
     $script:ZeroParent = $null
     $script:LiveLetters = $null
     $script:LiveTestRoot = $null
+    $script:AlLetters = $null
+    $script:AlTestRoot = $null
 }
 
 AfterAll {
@@ -509,6 +511,7 @@ AfterAll {
         Clear-ReservedLetters -Letters $script:SbLetters
         Clear-ReservedLetters -Letters $script:AgySbLetters
         Clear-ReservedLetters -Letters $script:LiveLetters
+        Clear-ReservedLetters -Letters $script:AlLetters
     } finally {
         try {
             Remove-LaunchTree -Root $script:NsParent
@@ -516,6 +519,7 @@ AfterAll {
             Remove-LaunchTree -Root $script:AgySbTestRoot
             Remove-LaunchTree -Root $script:ZeroParent
             Remove-LaunchTree -Root $script:LiveTestRoot
+            Remove-LaunchTree -Root $script:AlTestRoot
         } finally {
             Remove-Module Sandbox -Force -ErrorAction SilentlyContinue
             foreach ($name in @($script:SavedEnv.Keys)) {
@@ -3100,5 +3104,269 @@ public static class Program
         $missing = Join-Path $TestDrive 'alh-missing-log-never-created.log'
         if (Test-Path -LiteralPath $missing) { Remove-Item -LiteralPath $missing -Force }
         Get-SandboxAgyLoginError -LogPath $missing -ExitCode 3 | Should -Be 'agy exited 3'
+    }
+}
+
+Describe 'agy login' {
+    BeforeDiscovery {
+        $script:AlSkipReason = Get-LaunchSkipReason -Kind Sandbox
+        $script:AlSkip = [bool]$script:AlSkipReason
+        if ($script:AlSkip) { Write-Host "agy login sandbox skipped: $script:AlSkipReason" }
+    }
+
+    BeforeAll {
+        $script:AlLetters = $null
+        $script:AlTestRoot = $null
+        $script:AlInstall = $null
+        $script:AlLogin = $null
+        $script:AlCode = 'sb-login-code-0123456789abcdef'
+        $script:AlSaved = @{}
+        foreach ($name in @('XAGENT_SANDBOX_ROOT', 'XAGENT_AGY_ROOT', 'XAGENT_AGY_LOGIN', 'XAGENT_CURSOR_ROOT')) {
+            $script:AlSaved[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        $script:AlSandbox = Join-Path $TestDrive 'al-sandbox'
+        $script:AlAgyRoot = Join-Path $TestDrive 'al-agy-root'
+        $script:AlCursor = Join-Path $TestDrive 'al-cursor'
+        $script:AlLoginSafe = Join-Path $TestDrive 'al-login-safe'
+        $script:AlLog = Join-Path $TestDrive 'al-log'
+        New-Item -ItemType Directory -Force -Path $script:AlSandbox, $script:AlAgyRoot, $script:AlCursor, $script:AlLoginSafe, $script:AlLog | Out-Null
+        $env:XAGENT_SANDBOX_ROOT = $script:AlSandbox
+        $env:XAGENT_AGY_ROOT = $script:AlAgyRoot
+        $env:XAGENT_AGY_LOGIN = $script:AlLoginSafe
+        $env:XAGENT_CURSOR_ROOT = $script:AlCursor
+        if (Get-LaunchSkipReason -Kind Sandbox) { return }
+        $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $script:AlTestRoot = Join-Path (Split-Path $script:RepoRoot -Qualifier) ('xagent-tests-' + $suffix)
+        New-Item -ItemType Directory -Force -Path $script:AlTestRoot | Out-Null
+        $script:AlInstall = Join-Path $script:AlTestRoot 'agy-install'
+        $script:AlLogin = [IO.Path]::GetFullPath((Join-Path $script:AlTestRoot 'agy-login')).TrimEnd('\')
+        New-Item -ItemType Directory -Force -Path $script:AlInstall, $script:AlLogin | Out-Null
+        $env:XAGENT_AGY_ROOT = $script:AlInstall
+        $env:XAGENT_AGY_LOGIN = $script:AlLogin
+        Import-Module $script:ModulePath -Force
+        $free = @(Get-TestFreeLetters)
+        if ($free.Count -lt 3) { throw 'sandbox: fewer than three free letters D-Z at reservation time' }
+        $script:AlLetters = @([string]$free[0], [string]$free[1], [string]$free[2])
+        Set-SandboxLetters -Letters $script:AlLetters
+        $source = Join-Path $script:AlTestRoot 'login-agy.cs'
+        $sourceText = @'
+using System;
+using System.IO;
+
+public static class Program
+{
+    const string Code = "__CODE__";
+
+    public static int Main(string[] args)
+    {
+        if (args == null || args.Length < 2)
+        {
+            return 2;
+        }
+        if (args[0] == "acp" && args[1] == "--login")
+        {
+            Console.Out.WriteLine("Open this link: https://example.test/auth?state=sb");
+            Console.Out.Flush();
+            string line = Console.In.ReadLine();
+            if (line == Code)
+            {
+                string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+                string dir = Path.Combine(profile, ".gemini", "antigravity-cli");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "antigravity-oauth-token"), "ok");
+                return 0;
+            }
+            Console.Out.WriteLine("error: invalid_grant");
+            return 1;
+        }
+        return 2;
+    }
+}
+'@
+        $sourceText = $sourceText.Replace('__CODE__', $script:AlCode)
+        [IO.File]::WriteAllText($source, $sourceText, [Text.UTF8Encoding]::new($false))
+        New-FakeAgyExe -Path (Join-Path $script:AlInstall 'agy.exe') -Source $source
+    }
+
+    AfterAll {
+        try {
+            Clear-ReservedLetters -Letters $script:AlLetters
+        } finally {
+            try {
+                Remove-LaunchTree -Root $script:AlTestRoot
+            } finally {
+                if ($script:AlSaved) {
+                    foreach ($name in @($script:AlSaved.Keys)) {
+                        $value = $script:AlSaved[$name]
+                        if ($null -eq $value) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+                        else { Set-Item -LiteralPath "Env:$name" -Value $value }
+                    }
+                }
+            }
+        }
+    }
+
+    function Get-AlChildEnv([string]$Login) {
+        return @{
+            XAGENT_SANDBOX_ROOT = $script:AlSandbox
+            XAGENT_AGY_ROOT     = $script:AlAgyRoot
+            XAGENT_AGY_LOGIN    = $Login
+            XAGENT_CURSOR_ROOT  = $script:AlCursor
+            XAGENT_LOG_DIR      = $script:AlLog
+        }
+    }
+
+    function Assert-NoAgySignedStatus($Result) {
+        foreach ($line in @($Result.JsonLines)) {
+            $obj = $line | ConvertFrom-Json
+            $obj.status | Should -Not -Be 'signed-in'
+            $obj.status | Should -Not -Be 'signed-out'
+        }
+        $Result.Stdout | Should -Not -Match '"status"\s*:\s*"signed-in"'
+        $Result.Stdout | Should -Not -Match '"status"\s*:\s*"signed-out"'
+    }
+
+    It 'rejects -AgyLogin with -Repo and -AgyLogout with -TaskId' {
+        $drive = [IO.Path]::GetPathRoot($TestDrive)
+        $kept = Join-Path $TestDrive 'al-bind-login'
+        New-Item -ItemType Directory -Force -Path $kept | Out-Null
+        [IO.File]::WriteAllText((Join-Path $kept 'keep.txt'), 'keep', [Text.UTF8Encoding]::new($false))
+        $login = Invoke-DelegateChild -ArgumentList @('-AgyLogin', '-Repo', 'x') -ExtraEnv (Get-AlChildEnv $drive)
+        $because = Format-DelegateResult $login
+        $login.ExitCode | Should -Not -Be 0 -Because $because
+        ($login.Stdout + "`n" + $login.Stderr) | Should -Match '(?i)parameter' -Because $because
+        Assert-NoAgySignedStatus $login
+        $logout = Invoke-DelegateChild -ArgumentList @('-AgyLogout', '-TaskId', 'x') -ExtraEnv (Get-AlChildEnv $kept)
+        $because = Format-DelegateResult $logout
+        $logout.ExitCode | Should -Not -Be 0 -Because $because
+        ($logout.Stdout + "`n" + $logout.Stderr) | Should -Match '(?i)parameter' -Because $because
+        Assert-NoAgySignedStatus $logout
+        Test-Path -LiteralPath $kept | Should -BeTrue -Because $because
+    }
+
+    It 'deletes only the login folder on -AgyLogout' {
+        $parent = Join-Path $TestDrive 'al-logout-parent'
+        $login = Join-Path $parent 'login'
+        New-Item -ItemType Directory -Force -Path $login | Out-Null
+        [IO.File]::WriteAllText((Join-Path $login 'inside.txt'), 'x', [Text.UTF8Encoding]::new($false))
+        $sentinel = Join-Path $parent 'sentinel.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep', [Text.UTF8Encoding]::new($false))
+        $log = Join-Path $script:AlLog 'runs.jsonl'
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+        $r = Invoke-DelegateChild -ArgumentList @('-AgyLogout') -ExtraEnv (Get-AlChildEnv $login)
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.JsonLines[0] | Should -Be '{"status":"signed-out"}' -Because $because
+        $r.ExitCode | Should -Be 0 -Because $because
+        Test-Path -LiteralPath $login | Should -BeFalse -Because $because
+        Test-Path -LiteralPath $sentinel | Should -BeTrue -Because $because
+        Test-Path -LiteralPath $log | Should -BeFalse -Because $because
+    }
+
+    It 'refuses -AgyLogout when the login folder is a drive root' {
+        $drive = [IO.Path]::GetPathRoot($TestDrive)
+        $sentinel = Join-Path $TestDrive 'al-logout-root-sentinel.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep', [Text.UTF8Encoding]::new($false))
+        $r = Invoke-DelegateChild -ArgumentList @('-AgyLogout') -ExtraEnv (Get-AlChildEnv $drive)
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.status | Should -Be 'failed' -Because $because
+        $r.Json.error | Should -Match 'dedicated folder' -Because $because
+        Test-Path -LiteralPath $sentinel | Should -BeTrue -Because $because
+        Test-Path -LiteralPath $TestDrive | Should -BeTrue -Because $because
+    }
+
+    It 'refuses -AgyLogin when the login folder is a drive root' {
+        $drive = [IO.Path]::GetPathRoot($TestDrive)
+        $sentinel = Join-Path $TestDrive 'al-login-root-sentinel.txt'
+        [IO.File]::WriteAllText($sentinel, 'keep', [Text.UTF8Encoding]::new($false))
+        $log = Join-Path $script:AlLog 'runs.jsonl'
+        if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+        $r = Invoke-DelegateChild -ArgumentList @('-AgyLogin') -ExtraEnv (Get-AlChildEnv $drive)
+        $because = Format-DelegateResult $r
+        @($r.JsonLines).Count | Should -Be 1 -Because $because
+        $r.ExitCode | Should -Be 1 -Because $because
+        $r.Json.status | Should -Be 'failed' -Because $because
+        $r.Json.error | Should -Match 'dedicated folder' -Because $because
+        Test-Path -LiteralPath $sentinel | Should -BeTrue -Because $because
+        Test-Path -LiteralPath $log | Should -BeFalse -Because $because
+    }
+
+    It 'signs in through a slot container and leaves the code file' -Tag Sandbox -Skip:$script:AlSkip {
+        # The child still holds its redirected output files open, so read them with shared access.
+        function Read-AlShared([string]$Path) {
+            $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try { return ([IO.StreamReader]::new($fs)).ReadToEnd() } finally { $fs.Dispose() }
+        }
+        $script:AlCode.Length | Should -Be 30
+        $stdout = Join-Path $TestDrive 'al-sb-stdout.txt'
+        $stderr = Join-Path $TestDrive 'al-sb-stderr.txt'
+        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+        $logDir = Join-Path $TestDrive 'al-sb-log'
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        $envMap = @{
+            XAGENT_SANDBOX_ROOT = $script:AlSandbox
+            XAGENT_AGY_ROOT     = $script:AlInstall
+            XAGENT_AGY_LOGIN    = $script:AlLogin
+            XAGENT_CURSOR_ROOT  = $script:AlCursor
+            XAGENT_LOG_DIR      = $logDir
+        }
+        $savedFail = $env:XAGENT_SANDBOX_FORCE_FAIL
+        Remove-Item Env:XAGENT_SANDBOX_FORCE_FAIL -ErrorAction SilentlyContinue
+        $proc = $null
+        try {
+            $proc = Start-Process -FilePath (Get-Command pwsh -ErrorAction Stop).Source -ArgumentList @(
+                '-NoProfile', '-NonInteractive', '-File', $script:DelegateScript,
+                '-AgyLogin', '-TimeoutSec', '120'
+            ) -WorkingDirectory $script:RepoRoot -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Environment $envMap
+            $urlPath = Join-Path $script:AlLogin 'login-url.txt'
+            $codePath = Join-Path $script:AlLogin 'login-code.txt'
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            $found = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
+                if (Test-Path -LiteralPath $urlPath -PathType Leaf) { $found = $true; break }
+                if ($proc.HasExited) { break }
+                Start-Sleep -Milliseconds 200
+            }
+            $stdoutText = ''
+            $stderrText = ''
+            if (Test-Path -LiteralPath $stdout) { $stdoutText = (Read-AlShared $stdout) }
+            if (Test-Path -LiteralPath $stderr) { $stderrText = (Read-AlShared $stderr) }
+            $found | Should -BeTrue -Because "login-url.txt missing`nstdout=$stdoutText`nstderr=$stderrText"
+            [IO.File]::WriteAllText($codePath, $script:AlCode, [Text.UTF8Encoding]::new($false))
+            $exited = $proc.WaitForExit(120000)
+            $exited | Should -BeTrue -Because "delegate.ps1 -AgyLogin did not exit"
+            $stdoutText = (Read-AlShared $stdout)
+            $stderrText = ''
+            if (Test-Path -LiteralPath $stderr) { $stderrText = (Read-AlShared $stderr) }
+            $because = "exit=$($proc.ExitCode)`nstdout=$stdoutText`nstderr=$stderrText"
+            $lines = @($stdoutText -split "`r?`n" | Where-Object { $_.Trim().StartsWith('{') })
+            $waiting = $null
+            $final = $null
+            foreach ($line in $lines) {
+                $obj = $line | ConvertFrom-Json
+                if ($obj.status -eq 'waiting') { $waiting = $obj }
+                else { $final = $obj }
+            }
+            $null -eq $waiting | Should -BeFalse -Because $because
+            $waiting.url | Should -Be 'https://example.test/auth?state=sb' -Because $because
+            [IO.Path]::GetFullPath([string]$waiting.codeFile).TrimEnd('\') | Should -Be ([IO.Path]::GetFullPath($codePath).TrimEnd('\')) -Because $because
+            $null -eq $final | Should -BeFalse -Because $because
+            $final.status | Should -Be 'signed-in' -Because $because
+            $proc.ExitCode | Should -Be 0 -Because $because
+            Test-Path -LiteralPath (Join-Path $script:AlLogin '.gemini\antigravity-cli\antigravity-oauth-token') -PathType Leaf | Should -BeTrue -Because $because
+            Test-Path -LiteralPath $codePath -PathType Leaf | Should -BeTrue -Because $because
+            Test-Path -LiteralPath (Join-Path $script:AlLogin 'login-run') | Should -BeFalse -Because $because
+            Test-Path -LiteralPath (Join-Path $logDir 'runs.jsonl') | Should -BeFalse -Because $because
+        } finally {
+            if ($null -eq $savedFail) { Remove-Item Env:XAGENT_SANDBOX_FORCE_FAIL -ErrorAction SilentlyContinue }
+            else { $env:XAGENT_SANDBOX_FORCE_FAIL = $savedFail }
+            if ($null -ne $proc -and -not $proc.HasExited) {
+                try { $proc.Kill($true) } catch { try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { } }
+                try { $proc.WaitForExit(10000) } catch { }
+            }
+            if ($null -ne $proc) { $proc.Dispose() }
+        }
     }
 }
