@@ -1317,8 +1317,30 @@ if ($readOnly) {
     if ($tracked.Count -gt 0) { $violation = "read-only run modified tracked files: $($tracked -join '; ')" }
 }
 
+$agyQuotaStopError = $null
+if ($Agent -ceq 'agy' -and ($timedOut -or ($exitCode -ne 0) -or ($cliStatus -cne 'SUCCESS'))) {
+    $loginFolder = Get-AgyLoginFolder
+    $usageAfterFail = Get-AgyUsage -LoginFolder $loginFolder -RetryDelaySec (Get-DelegateAgyRetrySec)
+    $quotaAfterFail = Test-AgyQuotaFloor -Usage $usageAfterFail `
+        -FiveHourFloor (Get-DelegateAgyFloor -Config $cfg -Name 'fiveHourFloorPercent') `
+        -WeeklyFloor (Get-DelegateAgyFloor -Config $cfg -Name 'weeklyFloorPercent')
+    if ($quotaAfterFail -and ($quotaAfterFail.StartsWith('quota: five-hour ') -or $quotaAfterFail.StartsWith('quota: weekly '))) {
+        $stopText = $quotaAfterFail.Substring(7)
+        $agyQuotaStopError = "quota stop: $stopText"
+        $fallbacks += [ordered]@{ agent = 'agy'; model = $Model; reason = $agyQuotaStopError }
+    } elseif ($quotaAfterFail -and $quotaAfterFail.StartsWith('quota: unknown')) {
+        $sandboxNotes += "agy usage after failure: $($quotaAfterFail.Substring(7))"
+    }
+}
+
+$runOk = if ($Agent -ceq 'agy') {
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS')
+} else {
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
+}
+
 $summaryOut = @{
-    ok          = (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
+    ok          = $runOk
     violation   = $violation
     profile     = $Profile
     role        = $(if ($roleName) { $roleName } else { $null })
@@ -1349,6 +1371,7 @@ $summaryOut = @{
     skillDir     = $skillDir
     sandboxNotes = @($sandboxNotes)
 }
+if ($agyQuotaStopError) { $summaryOut['error'] = $agyQuotaStopError }
 if ($waitingForAgySec -gt 0) { $summaryOut['waitingForAgySec'] = [int]$waitingForAgySec }
 Out-Summary $summaryOut
 } finally {

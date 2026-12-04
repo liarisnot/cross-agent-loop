@@ -1929,6 +1929,7 @@ Describe 'agy candidates' {
     "blocked": [ { "agent": "agy", "model": "auto" } ],
     "missing": [ { "agent": "agy", "model": "not-a-model" } ],
     "pair": [ { "agent": "agy", "model": "g-one" }, { "agent": "agy", "model": "auto" } ],
+    "mixed": [ { "agent": "agy", "model": "g-one" }, { "agent": "cursor", "model": "m-one" } ],
     "council-a": [ { "agent": "agy", "model": "g-one" } ]
 }
 '@
@@ -1957,7 +1958,7 @@ Describe 'agy candidates' {
         $script:AgySavedEnv = @{}
         foreach ($name in @(
                 'XAGENT_AGY_ROOT', 'XAGENT_AGY_LOGIN', 'XAGENT_AGY_RETRY_SEC', 'XAGENT_AGY_LOCK_WAIT_SEC',
-                'FAKE_AGY_SCRIPT', 'FAKE_AGY_LOG', 'FAKE_AGY_USAGE_FILE', 'FAKE_AGY_MODELS_FILE', 'FAKE_AGY_RESULT'
+                'FAKE_AGY_SCRIPT', 'FAKE_AGY_LOG', 'FAKE_AGY_USAGE_FILE', 'FAKE_AGY_USAGE_AFTER_FILE', 'FAKE_AGY_MODELS_FILE', 'FAKE_AGY_RESULT'
             )) {
             $script:AgySavedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         }
@@ -2005,9 +2006,10 @@ Describe 'agy candidates' {
             XAGENT_AGY_RETRY_SEC  = '0'
             FAKE_AGY_SCRIPT       = $script:FakeAgyScript
             FAKE_AGY_LOG          = $script:FakeAgyLog
-            FAKE_AGY_USAGE_FILE   = $script:AgyUsageFile
-            FAKE_AGY_MODELS_FILE  = $script:AgyModelsFile
-            FAKE_AGY_RESULT       = 'success'
+            FAKE_AGY_USAGE_FILE        = $script:AgyUsageFile
+            FAKE_AGY_USAGE_AFTER_FILE  = ''
+            FAKE_AGY_MODELS_FILE       = $script:AgyModelsFile
+            FAKE_AGY_RESULT            = 'success'
         }
         if ($Override) {
             foreach ($key in @($Override.Keys)) { $map[$key] = $Override[$key] }
@@ -2036,18 +2038,23 @@ Describe 'agy candidates' {
 
     function Read-FakeAgyLog([string]$Log) {
         $launches = [System.Collections.Generic.List[object]]::new()
+        $commands = [System.Collections.Generic.List[string]]::new()
         $models = 0
         $usage = 0
         if (Test-Path -LiteralPath $Log) {
             foreach ($line in [IO.File]::ReadAllLines($Log)) {
                 if ([string]::IsNullOrWhiteSpace($line)) { continue }
                 $argv = @(ConvertFrom-Json -InputObject $line)
+                if ($argv.Count -ge 1) {
+                    $head = [string]$argv[0]
+                    if ($head -ceq 'models' -or $head -ceq 'usage' -or $head -ceq '-p') { $commands.Add($head) }
+                }
                 if ($argv[0] -ceq '-p') { $launches.Add([object]$argv) }
                 elseif ($argv.Count -eq 1 -and $argv[0] -ceq 'models') { $models++ }
                 elseif ($argv.Count -eq 1 -and $argv[0] -ceq 'usage') { $usage++ }
             }
         }
-        return @{ launches = $launches; models = $models; usage = $usage }
+        return @{ launches = $launches; models = $models; usage = $usage; commands = @($commands) }
     }
 
     function Enter-AgyTestMutex {
@@ -2365,9 +2372,17 @@ Start-Sleep -Seconds 120
     }
 
     It 'ends an ordinary agy failure without falling through to another candidate' {
+        $usagePre = Join-Path $TestDrive 'agy-fail-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-fail-after.txt'
+        Write-AgyUsageFile $usagePre 50 50
+        Write-AgyUsageFile $usageAfter 50 50
         $r = Invoke-AgyCase -TaskId 'agy-fail' -ArgumentList @(
             '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
-        ) -Override @{ FAKE_AGY_RESULT = 'fail' }
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
         $because = Format-DelegateResult $r
         $r.ExitCode | Should -Be 0 -Because $because
         $r.Json.ok | Should -BeFalse -Because $because
@@ -2378,6 +2393,142 @@ Start-Sleep -Seconds 120
         $r.Json.candidate | Should -Be 1 -Because $because
         $r.Json.agent | Should -Be 'agy' -Because $because
         @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.usage | Should -Be 2 -Because $because
+    }
+
+    It 'classifies a failed agy run as a quota stop when five-hour quota drops below the floor' {
+        $usagePre = Join-Path $TestDrive 'agy-qstop-five-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-qstop-five-after.txt'
+        Write-AgyUsageFile $usagePre 50 99
+        Write-AgyUsageFile $usageAfter 3 99
+        $r = Invoke-AgyCase -TaskId 'agy-qstop5' -ArgumentList @(
+            '-Role', 'mixed', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be 'quota stop: five-hour 3%' -Because $because
+        $r.Json.agent | Should -Be 'agy' -Because $because
+        $r.Json.model | Should -Be 'g-one' -Because $because
+        $r.Json.candidate | Should -Be 1 -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 1 -Because $because
+        $r.Json.fallbacks[-1].reason | Should -Be 'quota stop: five-hour 3%' -Because $because
+        $r.Json.fallbacks[-1].agent | Should -Be 'agy' -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.launches.Count | Should -Be 1 -Because $because
+    }
+
+    It 'classifies a failed agy run as a quota stop when weekly quota drops below the floor' {
+        $usagePre = Join-Path $TestDrive 'agy-qstop-week-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-qstop-week-after.txt'
+        Write-AgyUsageFile $usagePre 99 50
+        Write-AgyUsageFile $usageAfter 99 3
+        $r = Invoke-AgyCase -TaskId 'agy-qstopw' -ArgumentList @(
+            '-Role', 'mixed', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be 'quota stop: weekly 3%' -Because $because
+        $r.Json.fallbacks[-1].reason | Should -Be 'quota stop: weekly 3%' -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.launches.Count | Should -Be 1 -Because $because
+    }
+
+    It 'leaves a failed agy run as an ordinary failure when usage after failure stays above the floors' {
+        $usagePre = Join-Path $TestDrive 'agy-ord-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-ord-after.txt'
+        Write-AgyUsageFile $usagePre 50 50
+        Write-AgyUsageFile $usageAfter 50 50
+        $r = Invoke-AgyCase -TaskId 'agy-ordfail' -ArgumentList @(
+            '-Role', 'mixed', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.PSObject.Properties.Name -contains 'error' | Should -BeFalse -Because $because
+        @($r.Json.fallbacks).Count | Should -Be 0 -Because $because
+    }
+
+    It 'treats a nonzero exit with ERROR cli status as agy failure for quota-stop classification' {
+        $usagePre = Join-Path $TestDrive 'agy-err-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-err-after.txt'
+        Write-AgyUsageFile $usagePre 50 99
+        Write-AgyUsageFile $usageAfter 3 99
+        $r = Invoke-AgyCase -TaskId 'agy-errst' -ArgumentList @(
+            '-Role', 'mixed', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'error-status'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.ExitCode | Should -Be 0 -Because $because
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.exitCode | Should -Be 0 -Because $because
+        $r.Json.cliStatus | Should -Be 'ERROR' -Because $because
+        $r.Json.error | Should -Be 'quota stop: five-hour 3%' -Because $because
+    }
+
+    It 'reads agy usage only once on a successful agy run' {
+        $usagePre = Join-Path $TestDrive 'agy-ok-usage.txt'
+        Write-AgyUsageFile $usagePre 50 50
+        $r = Invoke-AgyCase -TaskId 'agy-ok-once' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_USAGE_FILE = $usagePre }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $seen = Read-FakeAgyLog $script:FakeAgyLog
+        $seen.usage | Should -Be 1 -Because $because
+        @($seen.commands) | Should -Be @('models', 'usage', '-p') -Because $because
+    }
+
+    It 'classifies the manual agy path failure as a quota stop when after-usage is low' {
+        $usagePre = Join-Path $TestDrive 'agy-man-q-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-man-q-after.txt'
+        Write-AgyUsageFile $usagePre 50 99
+        Write-AgyUsageFile $usageAfter 3 99
+        $r = Invoke-AgyCase -TaskId 'agy-man-q' -ArgumentList @(
+            '-Agent', 'agy', '-Model', 'g-one', '-NoSandbox', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be 'quota stop: five-hour 3%' -Because $because
+    }
+
+    It 'notes unknown usage after an agy failure without setting summary error' {
+        $usagePre = Join-Path $TestDrive 'agy-unk-pre.txt'
+        $usageAfter = Join-Path $TestDrive 'agy-unk-after.txt'
+        Write-AgyUsageFile $usagePre 50 50
+        [IO.File]::WriteAllText($usageAfter, "not usage`n", [Text.UTF8Encoding]::new($false))
+        $r = Invoke-AgyCase -TaskId 'agy-unk' -ArgumentList @(
+            '-Role', 'mixed', '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{
+            FAKE_AGY_RESULT = 'fail'
+            FAKE_AGY_USAGE_FILE = $usagePre
+            FAKE_AGY_USAGE_AFTER_FILE = $usageAfter
+        }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.PSObject.Properties.Name -contains 'error' | Should -BeFalse -Because $because
+        $note = @($r.Json.sandboxNotes | Where-Object { $_ -like 'agy usage after failure: unknown*' })
+        $note.Count | Should -Be 1 -Because $because
     }
 
     It 'refuses the manual agy path without -NoSandbox, on a write profile, and with -Role' {
