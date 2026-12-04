@@ -45,3 +45,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:54:09Z [decision] agy-sbx-launch: preflight fits; readiness 1 blocker (fake models line needs a tab) and 5 majors, comprehension 4 majors, all pinned in task Decisions 10-20
 - 2026-12-04T09:10:47Z [decision] host run: agy-sbx-launch, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T09:15:15Z [decision] agy-sbx-launch: host verify 39 pass; container Describe 'agy in the sandbox' ran both cases on host (token present then deleted, no agy-home, CUJ 4 denied); it needs 'agy candidates' to run first (Decision 11)
+- 2026-12-04T09:23:45Z [decision] agy-login: split into agy-login-helper, agy-login-run — seam: the helper script and its code-file rules are host-testable alone; the container and commands build on it; readiness 1 blocker, 5 majors pinned in the two task files
