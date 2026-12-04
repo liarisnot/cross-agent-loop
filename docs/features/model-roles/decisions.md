@@ -34,3 +34,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:15:20Z [decision] checkin: on-problems
 - 2026-12-04T08:15:21Z [stage] plan -> build
 - 2026-12-04T08:17:00Z [decision] agy-quota-stop: preflight (comprehension only; brief had plan-2 readiness) fits, 1 major fixed (two-candidate test role), nits pinned in task Decisions
+- 2026-12-04T08:21:55Z [decision] host run: agy-quota-stop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
