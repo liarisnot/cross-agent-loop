@@ -48,3 +48,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T09:23:45Z [decision] agy-login: split into agy-login-helper, agy-login-run — seam: the helper script and its code-file rules are host-testable alone; the container and commands build on it; readiness 1 blocker, 5 majors pinned in the two task files
 - 2026-12-04T09:34:49Z [decision] host run: agy-login-helper, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T09:36:24Z [decision] host run: agy-login-helper, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T09:36:50Z [decision] agy-login-helper: fix-up during review — two host tests recorded StartTicks in the same instant they wrote the code file (coarse file times), so the file was ignored and the run hung; StartTicks now 2 s earlier; host verify 6/6
