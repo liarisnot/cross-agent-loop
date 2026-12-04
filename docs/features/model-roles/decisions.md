@@ -43,3 +43,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:45:27Z [decision] host run: doctor-agy, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T08:46:14Z [decision] doctor-agy: fix-up during review — renamed reused $loginOk to $agyLoginOk
 - 2026-12-04T08:54:09Z [decision] agy-sbx-launch: preflight fits; readiness 1 blocker (fake models line needs a tab) and 5 majors, comprehension 4 majors, all pinned in task Decisions 10-20
+- 2026-12-04T09:10:47Z [decision] host run: agy-sbx-launch, approved: yes you can have my standing approve for this build to run tasks and tests on the host
