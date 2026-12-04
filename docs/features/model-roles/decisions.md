@@ -73,3 +73,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T20:35:49Z [decision] V2 pass: Gemini lens 61 min after sign-in, 89 s, review written; host pre-check refreshed the token file in place (file storage forced)
 - 2026-12-04T21:23:15Z [decision] full suite rerun on host at c04bc43 after council fallback text: 632 passed, 0 failed; letters intact
 - 2026-12-04T21:53:35Z [gate] signed-off: "sign off"
+- 2026-12-04T21:53:37Z [decision] finish: merge conflict in docs/HANDOFF.md; signed-off cleared
