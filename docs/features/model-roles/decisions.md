@@ -36,3 +36,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:17:00Z [decision] agy-quota-stop: preflight (comprehension only; brief had plan-2 readiness) fits, 1 major fixed (two-candidate test role), nits pinned in task Decisions
 - 2026-12-04T08:21:55Z [decision] host run: agy-quota-stop, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T08:24:29Z [decision] host run: phase 3, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T08:37:56Z [decision] agy-sandbox: split into agy-sbx-module, agy-sbx-launch — seam: Sandbox.psm1 -Agent agy functions are the interface delegate.ps1 calls; readiness preflight found 4 blockers and 9 majors, resolved in the two task files
