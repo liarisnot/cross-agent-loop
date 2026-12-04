@@ -1,0 +1,7 @@
+{
+  "name": "brainstorm",
+  "stage": "design",
+  "checkin": "on-problems",
+  "designDoc": "docs/designs/brainstorm.md",
+  "gates": {}
+}
