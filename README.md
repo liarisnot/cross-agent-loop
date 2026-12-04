@@ -145,7 +145,7 @@ The design half of `feature`, and the reviewer personas in `delegate`, come from
 - **Ideas reused without copying text:** the Blocker / Major / Nit format (`skills/delegate/review.schema.json`) and the anti-sycophancy rules in the council prompt. `delegate`'s goldfish preflight applies the goldfish idea to worker task files: a no-context model reads the task file before a worker runs.
 - **Ours, not EGM's:** EGM stops at a reviewed design doc. The plan, build and sign-off stages, `feature.ps1` (state, resume after a killed session, locks), the multi-model council and the worker sandbox are this project's.
 
-**Tracking upstream:** each month we compare upstream `HEAD` with `b7d9e27`, per vendored file. Unchanged files are copied over when upstream changes; the adapted file is merged by hand.
+**Tracking upstream:** each month we compare upstream `HEAD` with the pinned commit (`95a088f`, EGM v0.2.0), per vendored file. Unchanged files are copied over when upstream changes; the adapted file is merged by hand.
 
 **Example entry phrases** (paraphrases count; the skill must not fire on sentences that only mention a feature):
 

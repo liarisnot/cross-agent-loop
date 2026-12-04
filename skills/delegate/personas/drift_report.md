@@ -10,7 +10,8 @@ https://github.com/google/elephant-goldfish-model (Apache License 2.0, see LICEN
 Changes (per Apache-2.0 §4(b)): rewritten as a single read-only goldfish pass over one
 design and one diff file, instead of a skill that scans a directory and writes a report
 file; the output is three lists instead of a per-document drift section. The drift
-checklist is quoted from upstream.
+checklist is quoted from upstream. Checked against v0.2.0 (commit 95a088f, 2026-12-04):
+upstream changed only host metadata and the Codex preamble there, so nothing was merged.
 -->
 
 # Core Mandates

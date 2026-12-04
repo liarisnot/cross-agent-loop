@@ -1,6 +1,6 @@
 # Goldfish personas (from Google's Elephant-Goldfish Model)
 
-Copied from https://github.com/google/elephant-goldfish-model at commit `b7d9e27` (2026-11-09).
+Copied from https://github.com/google/elephant-goldfish-model at tag `v0.2.0`, commit `95a088f` (synced 2026-12-04; first copied at `b7d9e27`, 2026-11-09). The personas and standards did not change between those commits.
 Apache License 2.0 (see `LICENSE-egm`). "Not an officially supported Google product."
 Every file is unmodified upstream text except `drift_report.md`, `standards.json` and `task-size-standard.md`, which are ours.
 

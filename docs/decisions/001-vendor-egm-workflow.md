@@ -1,7 +1,7 @@
 # 001: Vendor EGM's design workflow into the `feature` skill
 
 - **Status:** Accepted in principle 2026-11-09. Details get locked in the `feature` design review.
-- **Upstream:** [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), plugin `egm@egm` 0.1.1, commit `b7d9e27` (2026-11-09).
+- **Upstream:** [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model), plugin `egm@egm` 0.2.0, tag `v0.2.0`, commit `95a088f` (synced 2026-12-04). First vendored at 0.1.1, commit `b7d9e27` (2026-11-09).
 
 ## Context
 
@@ -45,6 +45,6 @@ Declare a fork (stop syncing, rename the vendored workflow, note it here) if any
 
 ## Final layout (2026-11-11)
 
-- **EGM workflow (unmodified upstream text):** `skills/feature/egm/` — draft, review, resolve, review-loop skills, synthesizer agent, execution instructions, and `LICENSE-egm`.
+- **EGM workflow (unmodified upstream text):** `skills/feature/egm/` — draft, review, resolve, review-loop skills (plus `egm-lite`, added at v0.2.0 on 2026-12-04, not yet routed), synthesizer agent, execution instructions, and `LICENSE-egm`.
 - **Personas and standards (vendored into `delegate`):** `skills/delegate/personas/` — goldfish lenses, council-related files, `standards.json`, and standards markdown. **`drift_report.md` is adapted** for the sign-off diff check (three-list output, single design plus diff inputs).
-- **Upstream tracking:** each month, compare `git ls-remote https://github.com/google/elephant-goldfish-model HEAD` with the pinned commit `b7d9e27` recorded in `THIRD_PARTY_NOTICES.md`. When HEAD moves, run the sync workflow (diff vendored paths, copy or hand-merge, re-run smoke tests, bump the pin). The helper script `scripts/egm-sync.ps1` is deferred until the first upstream change after v1.
+- **Upstream tracking:** each month, compare `git ls-remote https://github.com/google/elephant-goldfish-model HEAD` with the pinned commit recorded in `THIRD_PARTY_NOTICES.md`. When HEAD moves, run the sync workflow (diff vendored paths, copy or hand-merge, re-run smoke tests, bump the pin). The helper script `scripts/egm-sync.ps1` is deferred until the first upstream change after v1.
