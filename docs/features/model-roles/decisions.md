@@ -38,3 +38,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:24:29Z [decision] host run: phase 3, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T08:37:56Z [decision] agy-sandbox: split into agy-sbx-module, agy-sbx-launch — seam: Sandbox.psm1 -Agent agy functions are the interface delegate.ps1 calls; readiness preflight found 4 blockers and 9 majors, resolved in the two task files
 - 2026-12-04T08:40:15Z [decision] agy-sbx-module: kept whole despite split verdict — the halves (signatures vs New-SandboxRun agy) are one interface proven together by the run lifecycle test; size only
+- 2026-12-04T08:40:16Z [decision] phase 3 host test passed (540); preflights: agy-sbx-module 4 majors, doctor-agy 7 majors, all pinned in task Decisions
