@@ -14,7 +14,7 @@ Environment as of 2026-11-08: Claude Code 2.1.319 installed. **`agent` (Cursor C
   - Historical 2026-11-10 notes (old FAQ quotes, forum thread, Cursor Gemini models) remain in git history; the 2026-11-10 answer is no longer the operating policy.
 - [ ] Do the same check for Cursor (automation of the CLI on a Pro plan).
 
-Result: **Go for read-only `agy` in sandbox under 2026-12-01 terms** (`model-roles`, built 2026-12-04; live checks V1–V6 pending). Workers stay Cursor-only until P7 is resolved.
+Result: **Go for read-only `agy` in sandbox under 2026-12-01 terms** (`model-roles`, signed off and merged 2026-12-04; live checks V1–V6 passed, see below). Workers stay Cursor-only until P7 is resolved.
 
 ## model-roles probes (P1–P9, 2026-12-02/03)
 
@@ -35,6 +35,24 @@ Summary from `docs/designs/model-roles.md` (agy 1.5.5). P9 filled in during the 
 | P9 | Token after >1 h in container | Sign-in inside container at 12:22; 61 min later sandboxed `agy -p` from that home succeeded in 2 s and rewrote the access token. P9b (2 h): run from first home refreshed token; run from a copy taken before refresh also succeeded — refresh token does not rotate; login folder file stays valid, no copy-back needed. |
 
 Live verification checklist for the lead after build: V1 `-AgyLogin` then a `judge-c` lens; V2 lens >1 h after login; V3 two Gemini lenses cannot see each other's homes; V4 concurrent lenses (`agy: busy`); V5 three-seat council with round-2 resume on seat `c`; V6 `doctor` after a deliberate bad model name in `models.json`.
+
+### Live checks V1–V6 (2026-12-04, sign-off of `model-roles`)
+
+| # | Result |
+|---|---|
+| V1 | Pass after two fixes. First try: `sandbox: agy login copy failed` (token file gone, see trap 1). After re-login: `ok: true` but no review (trap 2). Then a `judge-c` lens on `gemini-4-neon-medium` in the sandbox, 78 s, review written. |
+| V2 | Pass: lens 61 min after sign-in, 89 s. The host pre-check refreshed the expired access token into the login file (12:34:01); no copy-back from the container. |
+| V3 | agy's own headless permissions deny `read_file` outside the workspace (`agy: no output (denied: read_file)`) before the container ACLs are reached; container denial is covered by the Sandbox-tagged test "agy in the sandbox" (CUJ 4). |
+| V4 | Pass: two `judge-c` lenses together; one on Gemini (73 s), the other waited 30 s and fell back to `cursor/glm-5.2-high` with `agy: busy`. |
+| V5 | Pass: seats a/b/c on Grok, GLM, `gemini-4-neon-high` (161 s, 88 s, 123 s); round 2 resumed seat c's conversation (31 s). All seats said a failed seat should move to `-From 2`; adopted (council ladder, c04bc43). |
+| V6 | Pass: `doctor` reports `role judge-c`: `agy/gemini-4-nonexistent: not offered`; the role stays ok on its Cursor fallback. |
+
+**Traps found (agy 1.5.x on Windows):**
+
+1. **Credential Manager wins on the host and deletes the token file.** agy's token store is composite: Windows Credential Manager (`gemini:antigravity`) first, file fallback. In the AppContainer the Credential Manager is denied, so `-AgyLogin` writes the file. On the host it is not: the first host `agy usage`/`agy models` loaded an older Credential Manager login, refreshed it and deleted the login folder's token file as a "leftover fallback copy". Redirecting `USERPROFILE`/`HOME`/`APPDATA`/`LOCALAPPDATA` does not reach the Credential Manager. Fix: `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on every agy call (603e205); the older name `AGY_ACP_FORCE_FILE_STORAGE` is not read. Found by checking agy's own logs (`keyringAuth: loaded token`, `composite_token_storage.go: Failed keyring SaveToken, falling back to file`).
+2. **Plan mode plus a shell read gives an empty SUCCESS.** `gemini-4-neon-medium` read the task file with a shell command; plan mode denied it; agy exited 0 with `status: SUCCESS`, `response: ""` and `denied_actions: [{action: command}]`. P1/P2 had seen the model use `read_file`, so this is model-dependent (it also hit flash models on 2026-11-10). Now `ok: false`, `error: agy: no output (denied: ...)`, and read-only agy prompts say to read with file tools only (b3c058d).
+
+Full suite after the fixes: 632 passed, 0 failed (about 1,230 s on the host).
 
 ## T1: Install
 
