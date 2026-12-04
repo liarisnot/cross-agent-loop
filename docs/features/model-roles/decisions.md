@@ -64,3 +64,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T11:03:51Z [stage] build -> signoff
 - 2026-12-04T19:14:29Z [decision] full suite: reused phase 5 run at 19cbc30, only feature records changed since
 - 2026-12-04T19:24:27Z [decision] sign-off V1 found host agy pre-check deletes the login token (Credential Manager refresh); fixed with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 (603e205); new sign-in and full suite needed
+- 2026-12-04T19:46:16Z [decision] V1 pass after fixes: Gemini judge-c lens sandboxed, 78 s, review written; first try found empty-answer-as-ok bug and shell file reads, fixed in b3c058d
