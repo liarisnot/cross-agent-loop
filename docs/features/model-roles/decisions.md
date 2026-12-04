@@ -60,3 +60,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T10:35:04Z [decision] host run: skill-docs, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T10:43:21Z [decision] skill-docs: fix-up during review — test-plan said signed off; now 'built 2026-12-04; live checks V1-V6 pending'; acceptance ok, feature tests 231 pass
 - 2026-12-04T10:43:22Z [decision] host run: phase 5, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T11:03:51Z [decision] phase 5 host full suite passed (631, 0 failed); letters intact; no real agy calls
