@@ -55,3 +55,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T10:06:40Z [decision] host run: agy-login-run, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T10:07:27Z [decision] agy-login-run: fix-up during review — container test read the child's redirected output without shared access; host verify 19/19 incl. the real slot-container sign-in; refactor check 33/33; letters intact
 - 2026-12-04T10:07:28Z [decision] host run: phase 4, approved: yes you can have my standing approve for this build to run tasks and tests on the host
+- 2026-12-04T10:22:31Z [decision] phase 4 host test passed (562); letters intact; no real agy calls
