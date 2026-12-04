@@ -146,27 +146,40 @@
       "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast",
       "tasks": [
         {
-          "id": "agy-sandbox",
-          "title": "Sandbox.psm1 -Agent agy: grants, token copy and delete, protected login folder",
+          "id": "agy-sbx-module",
+          "title": "Sandbox.psm1 -Agent agy: grants, token copy and delete, protected login folder, -SkipCursor",
           "dependsOn": [
             "agy-quota-stop"
           ],
           "files": [
             "skills/delegate/scripts/Sandbox.psm1",
+            "skills/delegate/tests/Sandbox.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/Sandbox.Tests.ps1\"); $c.Filter.FullName = @(\"grant list and ledger*\", \"read list and environment*\", \"run functions*\", \"Test-SandboxSupport*\", \"run lifecycle*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "The Sandbox.psm1 half of D3 Launch and Login folder: Get-SandboxGrantList -Agent cursor|agy with -AgentRoot (agy: RX on the install folder, no runtime rows); New-SandboxRun -Agent agy (no runtime, the agy install folder on PATH, only the login token and .gitconfig copied into the run home, fail before any change when the login token is missing); Stop-SandboxRun deletes the token copy; Add-SandboxProtectedFolders adds the agy login folder; Test-SandboxSupport -SkipCursor. Cursor behaviour unchanged. Unit tests in the existing Describes; New-SandboxRun success cases in the Sandbox-tagged run lifecycle Describe. Exact signatures, error strings and placements are in the task file Decisions.",
+          "delegateTaskId": "model-roles-agy-sbx-module"
+        },
+        {
+          "id": "agy-sbx-launch",
+          "title": "delegate.ps1 runs agy in the AppContainer; container test with a self-contained fake agy",
+          "dependsOn": [
+            "agy-sbx-module"
+          ],
+          "files": [
             "skills/delegate/scripts/delegate.ps1",
-            "skills/delegate/tests/Sandbox.Tests.ps1",
             "skills/delegate/tests/DelegateLaunch.Tests.ps1"
           ],
-          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/Sandbox.Tests.ps1\", \"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"grant list and ledger*\", \"read list and environment*\", \"run functions*\", \"Test-SandboxSupport*\", \"agy candidates*\", \"agy in the sandbox*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/delegate/tests/DelegateLaunch.Tests.ps1\"); $c.Filter.FullName = @(\"delegate parameter sets*\", \"unsandboxed delegate*\", \"sandboxed delegate runs*\", \"agy candidates*\", \"agy in the sandbox*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
           "profile": "code-hard",
-          "brief": "Implement D3 Launch and Login folder exactly as the design names them. delegate.ps1: $sandboxed is true for both agents unless -NoSandbox. Today Test-SandboxSupport, Initialize-SandboxLetters, Get-SandboxRuntime and the environment gate run once before the worktree; move the agent-specific parts into the candidate loop, run on first need: Test-SandboxSupport (with -SkipCursor for agy) before the first launch of each agent, and Get-SandboxRuntime the first time a Cursor candidate is about to launch, so a role whose agy candidate is skipped and whose Cursor candidate runs still gets a runtime; Initialize-SandboxLetters and the environment gate stay before the loop. Remove agy-launch's internal unsandboxed mode and its note. For an agy run the summary's sandbox object has runtimeLetter null, runtimeVersion null and patched false. Sandbox.psm1: Get-SandboxGrantList gains -Agent cursor|agy (default cursor) and -AgentRoot, and -RuntimeRoot/-RuntimeVersion become optional (required when -Agent cursor; existing callers and the 'grant list and ledger' assertions are unchanged for cursor); for agy it grants (OI)(CI)RX on AgentRoot (Get-AgyExePath's folder) and, when AgentRoot is under the profile, the ancestor rows from Get-SandboxProfileGrantChain exactly as a read-list entry gets them (none when outside the profile), and no runtime rows; the folder goes on PATH through the existing -PathSuffix mechanism. New-SandboxRun gains -Agent, and -Runtime is optional for agy (no runtime letter, version folder or .running grant); for agy it skips the Cursor cli-config.json and auth.json copies (keeps .gitconfig), copies antigravity-oauth-token from the login folder to <run home>\\.gemini\\antigravity-cli\\ with Copy-SandboxLoginFile (fails the run with 'sandbox: agy login copy failed' if missing), and records agent on the run object. Stop-SandboxRun deletes the run's token copy for agy runs (a failure is a sandboxNotes line); nothing is copied back. Add-SandboxProtectedFolders adds Get-AgyLoginFolder (Sandbox.psm1 imports AgyUsage.psm1). Test-SandboxSupport gains -SkipCursor and delegate.ps1 passes it when the resolved candidate is agy. Tests: unit tests in Sandbox.Tests.ps1 for the agy grant list (no runtime rows), the login folder refused as a read-list entry, New-SandboxRun -Agent agy file copies (no Cursor login files, token present), Stop-SandboxRun deleting the token; a new Describe 'agy in the sandbox' -Tag Sandbox in DelegateLaunch.Tests.ps1 (skipped where sandboxes cannot be created, like the existing Sandbox-tagged Describes) running the fake agy in the container: the fake agy.exe and the login folder live in a folder outside the profile created like $script:SbTestRoot (a drive-root 'xagent-tests-<hex>' folder), XAGENT_AGY_ROOT and XAGENT_AGY_LOGIN are set in the delegate.ps1 process that builds the grant list (so the install folder is granted), and the test asserts <worktree>\\.xagent\\sandbox\\home\\.gemini\\antigravity-cli\\antigravity-oauth-token exists while the fake runs (the fake records whether it saw it) and is gone after the run, asserting the token was copied in and deleted after, and that a second run's container cannot list the first run's agy home (CUJ 4).",
-          "delegateTaskId": "model-roles-agy-sandbox"
+          "brief": "The delegate.ps1 half of D3 Launch: $sandboxed for both agents unless -NoSandbox; Test-SandboxSupport -SkipCursor and no Get-SandboxRuntime for agy; one sandboxed launch path where only the exe and arguments differ between Cursor and agy (agy: Get-AgyExePath and the D4 arguments, working folder the slot letter); the unsandboxed -NoSandbox agy path unchanged; the unsandboxed note and the stale help lines removed. The agy candidates tests run with -NoSandbox. New Sandbox-tagged Describe agy in the sandbox with a self-contained compiled fake agy in the drive-root test folder: token present during the run and deleted after, no agy-home for a sandboxed run, and a second run cannot list the first run home (CUJ 4). Details in the task file Decisions.",
+          "delegateTaskId": "model-roles-agy-sbx-launch"
         },
         {
           "id": "agy-login",
           "title": "-AgyLogin and -AgyLogout",
           "dependsOn": [
-            "agy-sandbox"
+            "agy-sbx-launch"
           ],
           "files": [
             "skills/delegate/scripts/Sandbox.psm1",
