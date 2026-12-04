@@ -33,3 +33,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T08:15:20Z [gate] plan-approved: "yes plan aproved"
 - 2026-12-04T08:15:20Z [decision] checkin: on-problems
 - 2026-12-04T08:15:21Z [stage] plan -> build
+- 2026-12-04T08:17:00Z [decision] agy-quota-stop: preflight (comprehension only; brief had plan-2 readiness) fits, 1 major fixed (two-candidate test role), nits pinned in task Decisions
