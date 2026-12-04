@@ -6,6 +6,9 @@ Findings from the build and sign-off that the locked design does not say. Each i
 
 - **D3, D5: agy's token store (found in sign-off, 2026-12-04).** agy keeps its token in a composite store: the Windows Credential Manager (`gemini:antigravity`) first, the file as fallback. Inside the AppContainer the Credential Manager is denied, so `-AgyLogin` writes the file. On the host it is not denied, so the first host pre-check (`agy usage`, `agy models`) loaded an older Credential Manager login instead of the login folder's token, refreshed it, and then deleted the token file as a leftover fallback copy. Redirecting `USERPROFILE` and the other home variables does not reach the Credential Manager, so "the host keyring login is never used" did not hold. Fix: every agy call (host pre-check, `-NoSandbox` debug path, sandboxed runs, the `-AgyLogin` helper) sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, which agy 1.5.x reads (checked in the installed binary). Commit 603e205.
 
+- **D3, Q2: plan mode and file reads (found in sign-off V1, 2026-12-04).** Q2's "no longer aborts on a file read" holds only when the model uses its file tools. `gemini-4-neon-medium` tried to read the task file with a shell command; plan mode denied it and agy ended with `status: SUCCESS`, an empty `response` and `denied_actions`. Read-only agy prompts now say to read files with file tools only, and an empty answer is a failed run with `error: agy: no output (denied: <actions>)`, so the lens ladder's retry and `-From 2` apply. Commit b3c058d.
+- **CUJ 4 (V3):** a Gemini lens asked to list another run's home is stopped first by agy's own headless permissions (`read_file` outside the workspace is denied), before the container's ACLs are reached.
+
 ## Accepted additions (from the drift check)
 
 - **D2:** `-Agent` without `-Model` resolves the profile's role and skips candidates of another agent (`agent pinned`).
