@@ -68,3 +68,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T19:46:16Z [decision] V3: agy's own headless permissions denied read_file outside the workspace (agy: no output (denied: read_file)); container denial covered by the host-run 'agy in the sandbox' test (CUJ 4)
 - 2026-12-04T19:46:17Z [decision] V4 pass: two judge-c lenses together, one Gemini, the other waited 30 s and fell back to cursor/glm-5.2-high with agy: busy
 - 2026-12-04T19:46:18Z [decision] V5 pass: three-seat council (c on gemini-4-neon-high), round 2 resumed seat c's conversation; seats suggest -From 2 after agy: no output for council seats too (follow-up)
+- 2026-12-04T19:46:19Z [decision] V6 pass: doctor flags judge-c agy/gemini-4-nonexistent: not offered; role stays ok on its cursor fallback; models.json restored
