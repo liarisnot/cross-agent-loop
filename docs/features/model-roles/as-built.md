@@ -11,6 +11,8 @@ Findings from the build and sign-off that the locked design does not say. Each i
 
 - **Q5, V2:** a lens 61 minutes after sign-in ran on Gemini. The login folder's token file was not unchanged: the host pre-check found the one-hour access token expired, refreshed it and, with file storage forced, wrote it back to the same file (12:34:01). No token is copied back from the container; the host refresh keeps later runs signed in.
 
+- **D6, council (added in sign-off at the user's request, 2026-12-04):** a council seat that fails twice is rerun once with `-From 2`, like a review lens, without `-Resume`; round 2 passes `-From <candidate>` from the seat's last summary with `-Resume`, so a seat that fell back before launch stays on the model holding its conversation. Skill text only (`skills/feature/SKILL.md`, `stages/build.md`, `skills/delegate/SKILL.md`).
+
 ## Accepted additions (from the drift check)
 
 - **D2:** `-Agent` without `-Model` resolves the profile's role and skips candidates of another agent (`agent pinned`).
