@@ -62,3 +62,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-04T10:43:22Z [decision] host run: phase 5, approved: yes you can have my standing approve for this build to run tasks and tests on the host
 - 2026-12-04T11:03:51Z [decision] phase 5 host full suite passed (631, 0 failed); letters intact; no real agy calls
 - 2026-12-04T11:03:51Z [stage] build -> signoff
+- 2026-12-04T19:14:29Z [decision] full suite: reused phase 5 run at 19cbc30, only feature records changed since
