@@ -2930,4 +2930,170 @@ function Invoke-SandboxCanary {
     }
 }
 
-Export-ModuleMember -Function Test-SandboxSupport, Get-SandboxRuntime, Get-SandboxConfig, Set-SandboxLetters, Initialize-SandboxLetters, Remove-SandboxGrants, Get-SandboxSlot, Remove-SandboxLetters, New-SandboxRun, Start-SandboxProcess, Stop-SandboxRun, Invoke-SandboxLocked, Invoke-SandboxCommand, Invoke-SandboxCanary, Move-SandboxChat, Resolve-SandboxReadEntry
+function Get-SandboxAgyLoginError {
+    param(
+        [Parameter(Mandatory)][string]$LogPath,
+        [Parameter(Mandatory)][int]$ExitCode
+    )
+
+    if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
+        return "agy exited $ExitCode"
+    }
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in [IO.File]::ReadLines($LogPath)) {
+        $trimmed = $line.Trim()
+        if (-not [string]::IsNullOrEmpty($trimmed)) {
+            $lines.Add($trimmed)
+        }
+    }
+    if ($lines.Count -eq 0) {
+        return "agy exited $ExitCode"
+    }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match '(?i)error|invalid') {
+            return $lines[$i]
+        }
+    }
+    return $lines[$lines.Count - 1]
+}
+
+function Get-SandboxAgyLoginHelperText {
+    return @'
+param(
+    [Parameter(Mandatory)][string]$AgyExe,
+    [Parameter(Mandatory)][string]$LoginFolder,
+    [Parameter(Mandatory)][long]$StartTicks,
+    [int]$PollSec = 1,
+    [int]$StableSec = 5
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$roaming = Join-Path $LoginFolder 'AppData\Roaming'
+$local = Join-Path $LoginFolder 'AppData\Local'
+foreach ($dir in @($roaming, $local)) {
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+$logPath = Join-Path $PSScriptRoot 'login.log'
+$logLock = [object]::new()
+$urlLock = [object]::new()
+$utf8 = [Text.UTF8Encoding]::new($false)
+$streamState = @{
+    LogPath     = $logPath
+    LoginFolder = $LoginFolder
+    LogLock     = $logLock
+    UrlLock     = $urlLock
+    Utf8        = $utf8
+    UrlWritten  = $false
+}
+
+function Test-SameByteArray {
+    param([byte[]]$Left, [byte[]]$Right)
+    if ($null -eq $Left -and $null -eq $Right) { return $true }
+    if ($null -eq $Left -or $null -eq $Right) { return $false }
+    if ($Left.Length -ne $Right.Length) { return $false }
+    for ($i = 0; $i -lt $Left.Length; $i++) {
+        if ($Left[$i] -ne $Right[$i]) { return $false }
+    }
+    return $true
+}
+
+function Get-LoginCodeFromText {
+    param([string]$Text)
+    $code = $Text
+    if ($code.Contains('code=')) {
+        $after = $code.Substring($code.IndexOf('code=') + 5)
+        $amp = $after.IndexOf('&')
+        if ($amp -ge 0) { $after = $after.Substring(0, $amp) }
+        $code = [Uri]::UnescapeDataString($after)
+    }
+    return $code.Trim()
+}
+
+$psi = [System.Diagnostics.ProcessStartInfo]::new()
+$psi.FileName = $AgyExe
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.CreateNoWindow = $true
+[void]$psi.ArgumentList.Add('acp')
+[void]$psi.ArgumentList.Add('--login')
+$psi.Environment['USERPROFILE'] = $LoginFolder
+$psi.Environment['HOME'] = $LoginFolder
+$psi.Environment['APPDATA'] = $roaming
+$psi.Environment['LOCALAPPDATA'] = $local
+
+$proc = [System.Diagnostics.Process]::Start($psi)
+if ($null -eq $proc) { throw 'Failed to start agy acp --login' }
+
+$streamHandler = {
+    if ($null -eq $EventArgs.Data) { return }
+    $s = $Event.MessageData
+    [void][System.Threading.Monitor]::Enter($s.LogLock)
+    try {
+        [IO.File]::AppendAllText([string]$s.LogPath, $EventArgs.Data + [Environment]::NewLine, $s.Utf8)
+    } finally {
+        [void][System.Threading.Monitor]::Exit($s.LogLock)
+    }
+    if ($EventArgs.Data -match '(https://\S+)') {
+        $matchUrl = $Matches[1]
+        [void][System.Threading.Monitor]::Enter($s.UrlLock)
+        try {
+            if (-not $s.UrlWritten) {
+                $tmp = Join-Path ([string]$s.LoginFolder) 'login-url.tmp'
+                $target = Join-Path ([string]$s.LoginFolder) 'login-url.txt'
+                [IO.File]::WriteAllText($tmp, $matchUrl, $s.Utf8)
+                [IO.File]::Move($tmp, $target, $true)
+                $s.UrlWritten = $true
+            }
+        } finally {
+            [void][System.Threading.Monitor]::Exit($s.UrlLock)
+        }
+    }
+}
+$null = Register-ObjectEvent -InputObject $proc -EventName OutputDataReceived -MessageData $streamState -Action $streamHandler
+$null = Register-ObjectEvent -InputObject $proc -EventName ErrorDataReceived -MessageData $streamState -Action $streamHandler
+$proc.BeginOutputReadLine()
+$proc.BeginErrorReadLine()
+
+$codePath = Join-Path $LoginFolder 'login-code.txt'
+$stableBytes = $null
+$stableSince = $null
+$codeSent = $false
+
+while (-not $proc.HasExited) {
+    Start-Sleep -Seconds $PollSec
+    if (-not (Test-Path -LiteralPath $codePath -PathType Leaf)) { continue }
+    $item = Get-Item -LiteralPath $codePath
+    if ($item.LastWriteTimeUtc.Ticks -le $StartTicks) { continue }
+    $bytes = [IO.File]::ReadAllBytes($codePath)
+    if (-not (Test-SameByteArray $stableBytes $bytes)) {
+        $stableBytes = $bytes
+        $stableSince = [DateTime]::UtcNow
+        continue
+    }
+    if ($null -eq $stableSince) { continue }
+    if (([DateTime]::UtcNow - $stableSince).TotalSeconds -lt $StableSec) { continue }
+    $text = [Text.Encoding]::UTF8.GetString($bytes).Trim().TrimStart([char]0xFEFF)
+    if ($text.Length -lt 20) { continue }
+    $code = Get-LoginCodeFromText $text
+    if ($code.Length -lt 20) { continue }
+    $proc.StandardInput.Write($code + "`n")
+    $proc.StandardInput.Close()
+    $codeSent = $true
+    break
+}
+
+$proc.WaitForExit()
+Start-Sleep -Milliseconds 200
+Get-EventSubscriber | Where-Object { $_.SourceObject -eq $proc } | ForEach-Object { Unregister-Event -SubscriptionId $_.SubscriptionId }
+exit $proc.ExitCode
+'@
+}
+
+Export-ModuleMember -Function Test-SandboxSupport, Get-SandboxRuntime, Get-SandboxConfig, Set-SandboxLetters, Initialize-SandboxLetters, Remove-SandboxGrants, Get-SandboxSlot, Remove-SandboxLetters, New-SandboxRun, Start-SandboxProcess, Stop-SandboxRun, Invoke-SandboxLocked, Invoke-SandboxCommand, Invoke-SandboxCanary, Move-SandboxChat, Resolve-SandboxReadEntry, Get-SandboxAgyLoginHelperText, Get-SandboxAgyLoginError

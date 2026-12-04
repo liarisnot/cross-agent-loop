@@ -51,4 +51,20 @@ if ($command -ceq '-p') {
     [Console]::Out.WriteLine('{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"ok","structured_output":{"findings":[],"verdict":"ready"},"duration_seconds":1,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"cache_read_tokens":7,"total_tokens":125}}')
     exit 0
 }
+if ($command -ceq 'acp' -and @($args).Count -gt 1 -and [string]$args[1] -ceq '--login') {
+    [Console]::Out.WriteLine('Open this link: https://example.test/auth?state=fake')
+    [Console]::Out.Flush()
+    $stdinLine = [Console]::In.ReadLine()
+    if ($stdinLine -ceq [string]$env:FAKE_AGY_LOGIN_CODE) {
+        $tokenPath = Join-Path ([string]$env:USERPROFILE) '.gemini\antigravity-cli\antigravity-oauth-token'
+        $tokenDir = Split-Path -Parent $tokenPath
+        if (-not (Test-Path -LiteralPath $tokenDir)) {
+            New-Item -ItemType Directory -Force -Path $tokenDir | Out-Null
+        }
+        [IO.File]::WriteAllText($tokenPath, 'fake-oauth-token', [Text.UTF8Encoding]::new($false))
+        exit 0
+    }
+    [Console]::Out.WriteLine('error: invalid_grant')
+    exit 1
+}
 exit 0
