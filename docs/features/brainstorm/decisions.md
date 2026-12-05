@@ -25,3 +25,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T06:31:43Z [decision] review plan-3: declined by the user
 - 2026-12-05T06:31:44Z [gate] plan-approved: "approve the plan and build it"
 - 2026-12-05T06:31:44Z [decision] checkin: on-problems
+- 2026-12-05T06:31:45Z [stage] plan -> build
