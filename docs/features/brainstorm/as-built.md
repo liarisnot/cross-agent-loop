@@ -1,0 +1,4 @@
+# As built: brainstorm
+
+- **`delegate.ps1 -Mode brainstorm`, result handling** (Detailed Implementation Plan, file 1): when an `agy` run ends `SUCCESS` with no JSON result and no text at all, the error is the existing `agy: no output` (or `agy: no output (denied: …)`), not `brainstorm: empty report`. The run still fails with `reviewFile: null`. `brainstorm: empty report` covers a result whose `report` field is empty, and every Cursor run with no text. Kept because the `agy` message names the tools plan mode denied.
+- **Phase tests ran on the host, not through `-SandboxRun`** (Testing): `SandboxEnv` command tests fail in the sandbox with "Access to the path 'D:\' is denied", and the Cursor-launch tests skip themselves in the AppContainer. Each host run was logged as a decision under the user's standing approval.
