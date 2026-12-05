@@ -1,7 +1,7 @@
 # `brainstorm`: shape a rough idea into a concepts brief before design
 
 *   **Author:** Eugene Chin
-*   **Status:** Draft
+*   **Status:** Approved
 *   **Date:** 2026-12-04
 
 --------------------------------------------------------------------------------
