@@ -30,3 +30,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T06:52:28Z [decision] feature-text: acceptance check's project-mark clause is a lead bug (double-quoted PowerShell string turns the backtick before feature into a form feed), so it fails on correct text; the exact mark was checked by hand (grep -F, 1 match) and the rest of the check passes
 - 2026-12-05T07:11:24Z [fix-up] delegate-mode: 1 files, 6 lines - moved the .PARAMETER Mode help block below the DESCRIPTION's Layout text, before .EXAMPLE
 - 2026-12-05T08:29:55Z [decision] host run: delegate-mode, approved: yes go ahead
+- 2026-12-05T09:03:38Z [decision] host runs: standing approval for this build, approved: yes you have the standing approval for the host runs
