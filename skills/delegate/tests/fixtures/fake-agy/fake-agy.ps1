@@ -52,6 +52,21 @@ if ($command -ceq '-p') {
         [Console]::Out.WriteLine('{"conversation_id":"fake-conv-3","status":"ERROR","response":"error"}')
         exit 0
     }
+    if ([string]$env:FAKE_AGY_RESULT -ceq 'empty-report') {
+        [Console]::Out.WriteLine('{"conversation_id":"fake","status":"SUCCESS","response":"","structured_output":{"report":"  "}}')
+        exit 0
+    }
+    $brainstormSchema = $false
+    for ($ai = 0; $ai -lt @($args).Count; $ai++) {
+        if ([string]$args[$ai] -ceq '--json-schema' -and ($ai + 1) -lt @($args).Count -and [string]$args[$ai + 1] -like '*brainstorm.schema.json') {
+            $brainstormSchema = $true
+            break
+        }
+    }
+    if ($brainstormSchema) {
+        [Console]::Out.WriteLine('{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"ok","structured_output":{"report":"## Fake brainstorm report"},"duration_seconds":1,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"cache_read_tokens":7,"total_tokens":125}}')
+        exit 0
+    }
     [Console]::Out.WriteLine('{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"ok","structured_output":{"findings":[],"verdict":"ready"},"duration_seconds":1,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"cache_read_tokens":7,"total_tokens":125}}')
     exit 0
 }

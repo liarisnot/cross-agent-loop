@@ -562,6 +562,7 @@ Describe 'delegate parameter sets' {
     It 'splits a comma-separated -Reserve passed through pwsh -File' {
         # pwsh -File hands "a,b,c" over as one string. The repo's own drive is in use, so the
         # reservation stops at the in-use check before mapping anything, with that letter named.
+        if (-not $script:RepoRoot) { Set-ItResult -Skipped -Because 'git repo root unavailable'; return }
         $drive = (Split-Path $script:RepoRoot -Qualifier).TrimEnd(':').ToUpperInvariant()
         if ($drive -lt 'D') { Set-ItResult -Skipped -Because "the repo drive $drive is outside D-Z"; return }
         $others = @(90..68 | ForEach-Object { [string][char]$_ } | Where-Object { $_ -ne $drive } | Select-Object -First 2)
@@ -2330,7 +2331,7 @@ Start-Sleep -Seconds 120
 
         $schema = Join-Path $r.Json.worktree '.xagent\review.schema.json'
         Test-Path -LiteralPath $schema -PathType Leaf | Should -BeTrue -Because $because
-        $src = Join-Path $script:SkillDir 'review.schema.json'
+        $src = [IO.Path]::GetFullPath((Join-Path $script:Here '..\review.schema.json'))
         (Get-FileHash -LiteralPath $schema -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -Because $because
 
         $seen = Read-FakeAgyLog $script:FakeAgyLog
@@ -2666,6 +2667,336 @@ Start-Sleep -Seconds 120
         $r.Json.ok | Should -BeTrue -Because $because
         (Test-Path -LiteralPath $wt) | Should -BeFalse -Because $because
         (@($r.Json.cleanup) -join "`n") | Should -Match 'agy-clean-agy' -Because $because
+    }
+}
+
+Describe 'brainstorm mode' {
+    BeforeDiscovery {
+        $script:BmCursorSkipReason = Get-LaunchSkipReason -Kind Cursor
+        $script:BmCursorSkip = [bool]$script:BmCursorSkipReason
+        if ($script:BmCursorSkip) { Write-Host "brainstorm mode cursor cases skipped: $script:BmCursorSkipReason" }
+    }
+
+    BeforeAll {
+        $script:BmConceptFile = Join-Path $TestDrive 'bm-concept.md'
+        [IO.File]::WriteAllText($script:BmConceptFile, "# Idea`n`nTest concept for brainstorm mode.`n", [Text.UTF8Encoding]::new($false))
+        $script:BmCursorParent = Join-Path $TestDrive 'bm-cursor'
+        $script:BmCursorRepo = Join-Path $script:BmCursorParent 'repo'
+        $script:BmCursorLog = Join-Path $TestDrive 'bm-cursor-log'
+        New-Item -ItemType Directory -Force -Path $script:BmCursorLog | Out-Null
+        New-LaunchRepo $script:BmCursorRepo
+        $script:BmAgyParent = Join-Path $TestDrive 'bm-agy'
+        $script:BmAgyRepo = Join-Path $script:BmAgyParent 'repo'
+        $script:BmAgyLog = Join-Path $TestDrive 'bm-agy-log'
+        $script:BmAgyModelsPath = Join-Path $TestDrive 'bm-agy-models.json'
+        $script:BmAgyRoot = Join-Path $TestDrive 'bm-agy-root'
+        $script:BmAgyExe = Join-Path $script:BmAgyRoot 'agy.exe'
+        $script:BmAgyLogin = Join-Path $TestDrive 'bm-agy-login'
+        $script:BmFakeAgyScript = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\fake-agy.ps1'))
+        $script:BmFakeAgyLog = Join-Path $TestDrive 'bm-fake-agy.log'
+        $script:BmAgyUsageFile = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\agy-usage\usage.txt'))
+        $script:BmAgyModelsFile = [IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\models.txt'))
+        New-Item -ItemType Directory -Force -Path $script:BmAgyLog | Out-Null
+        New-LaunchRepo $script:BmAgyRepo
+        $bmTokenDir = Join-Path $script:BmAgyLogin '.gemini\antigravity-cli'
+        New-Item -ItemType Directory -Force -Path $bmTokenDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $bmTokenDir 'antigravity-oauth-token'), 'login-token-v1', [Text.UTF8Encoding]::new($false))
+        $bmRolesJson = @'
+{
+    "solo": [ { "agent": "agy", "model": "g-one" } ],
+    "council-a": [ { "agent": "agy", "model": "g-one" } ]
+}
+'@
+        $bmModelsJson = @"
+{
+  "version": 2,
+  "agents": { "agy": { "enabled": true, "fiveHourFloorPercent": 5, "weeklyFloorPercent": 5 } },
+  "roles": $bmRolesJson,
+  "profiles": {
+    "code": { "readOnly": false, "role": "solo" },
+    "code-hard": { "readOnly": false, "role": "solo" },
+    "review": { "readOnly": true },
+    "council": { "readOnly": true }
+  },
+  "lenses": { "zoom_out": "solo" },
+  "council": { "a": "council-a" },
+  "blockedModelPatterns": [ "claude", "^auto$" ]
+}
+"@
+        [IO.File]::WriteAllText($script:BmAgyModelsPath, $bmModelsJson.Trim() + "`n", [Text.UTF8Encoding]::new($false))
+        $script:BmAgySavedEnv = @{}
+        foreach ($name in @(
+                'XAGENT_AGY_ROOT', 'XAGENT_AGY_LOGIN', 'XAGENT_AGY_RETRY_SEC', 'XAGENT_AGY_LOCK_WAIT_SEC',
+                'FAKE_AGY_SCRIPT', 'FAKE_AGY_LOG', 'FAKE_AGY_USAGE_FILE', 'FAKE_AGY_USAGE_AFTER_FILE', 'FAKE_AGY_MODELS_FILE', 'FAKE_AGY_RESULT',
+                'FAKE_CURSOR_REPLY'
+            )) {
+            $script:BmAgySavedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        New-FakeAgyExe -Path $script:BmAgyExe -Source ([IO.Path]::GetFullPath((Join-Path $script:Here 'fixtures\fake-agy\FakeAgy.cs')))
+        try {
+            $clear = [Threading.Mutex]::new($false, 'xagent.agy')
+            $got = $false
+            try { $got = $clear.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            if ($got) { $clear.ReleaseMutex() }
+            $clear.Dispose()
+        } catch { }
+    }
+
+    AfterAll {
+        Remove-LaunchTree -Root $script:BmCursorParent
+        Remove-LaunchTree -Root $script:BmAgyParent
+        foreach ($name in @($script:BmAgySavedEnv.Keys)) {
+            $old = $script:BmAgySavedEnv[$name]
+            if ($null -eq $old) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+            else { Set-Item -LiteralPath "Env:$name" -Value $old }
+        }
+        try {
+            $clear = [Threading.Mutex]::new($false, 'xagent.agy')
+            $got = $false
+            try { $got = $clear.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            if ($got) { $clear.ReleaseMutex() }
+            $clear.Dispose()
+        } catch { }
+    }
+
+    function Reset-BmFakeAgyLog {
+        foreach ($p in @($script:BmFakeAgyLog, ($script:BmFakeAgyLog + '.env'))) {
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+        }
+    }
+
+    function Get-BmAgyEnv {
+        param([hashtable]$Override)
+        $map = @{
+            XAGENT_CURSOR_ROOT         = $script:SafeCursor
+            XAGENT_SANDBOX_ROOT        = $script:SafeRoot
+            XAGENT_LOG_DIR             = $script:BmAgyLog
+            XAGENT_MODELS_PATH         = $script:BmAgyModelsPath
+            XAGENT_AGY_ROOT            = $script:BmAgyRoot
+            XAGENT_AGY_LOGIN           = $script:BmAgyLogin
+            XAGENT_AGY_RETRY_SEC       = '0'
+            FAKE_AGY_SCRIPT            = $script:BmFakeAgyScript
+            FAKE_AGY_LOG               = $script:BmFakeAgyLog
+            FAKE_AGY_USAGE_FILE        = $script:BmAgyUsageFile
+            FAKE_AGY_USAGE_AFTER_FILE  = ''
+            FAKE_AGY_MODELS_FILE       = $script:BmAgyModelsFile
+            FAKE_AGY_RESULT            = 'success'
+        }
+        if ($Override) {
+            foreach ($key in @($Override.Keys)) { $map[$key] = $Override[$key] }
+        }
+        return $map
+    }
+
+    function Invoke-BmAgyCase {
+        param(
+            [Parameter(Mandatory)][string]$TaskId,
+            [Parameter(Mandatory)][string[]]$ArgumentList,
+            [hashtable]$Override
+        )
+        Reset-BmFakeAgyLog
+        $map = Get-BmAgyEnv -Override $Override
+        $full = @('-Repo', $script:BmAgyRepo, '-TaskId', $TaskId, '-TaskFile', $script:BmConceptFile) + $ArgumentList
+        if (@($ArgumentList) -notcontains '-NoSandbox') { $full += '-NoSandbox' }
+        return Invoke-DelegateChild -ArgumentList $full -ExtraEnv $map
+    }
+
+    function Get-BmCursorEnv {
+        param(
+            [string]$ArgsFile,
+            [string]$CursorReply
+        )
+        $map = Get-ChildEnv $script:FakeCursor $script:SafeRoot $script:BmCursorLog
+        $map['FAKE_CURSOR_MODELS'] = 'composer-2.5'
+        if ($ArgsFile) { $map['FAKE_CURSOR_ARGS_FILE'] = $ArgsFile }
+        if ($CursorReply) { $map['FAKE_CURSOR_REPLY'] = $CursorReply }
+        return $map
+    }
+
+    function Read-BmFakeAgyLog {
+        $launches = [System.Collections.Generic.List[object]]::new()
+        if (Test-Path -LiteralPath $script:BmFakeAgyLog) {
+            foreach ($line in [IO.File]::ReadAllLines($script:BmFakeAgyLog)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $argv = @(ConvertFrom-Json -InputObject $line)
+                if ($argv.Count -ge 1 -and $argv[0] -ceq '-p') { $launches.Add([object]$argv) }
+            }
+        }
+        return $launches
+    }
+
+    It 'refuses -Mode brainstorm outside -Profile review and -Standard with brainstorm' {
+        $refuseEnv = Get-ChildEnv $script:SafeCursor $script:SafeRoot $script:BmCursorLog
+        $argsFileCode = Join-Path $TestDrive 'bm-refuse-code-cursor-args.json'
+        $refuseEnv['FAKE_CURSOR_ARGS_FILE'] = $argsFileCode
+        $rCode = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'code', '-Mode', 'brainstorm',
+            '-Repo', $script:BmAgyRepo, '-TaskId', 'bm-ref-code', '-TaskFile', $script:BmConceptFile,
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox', '-TimeoutSec', '30'
+        ) -ExtraEnv $refuseEnv
+        $because = Format-DelegateResult $rCode
+        $rCode.ExitCode | Should -Be 1 -Because $because
+        $rCode.Json.error | Should -Be '-Mode brainstorm requires -Profile review' -Because $because
+        Test-Path -LiteralPath $argsFileCode | Should -BeFalse -Because $because
+
+        $argsFileStd = Join-Path $TestDrive 'bm-refuse-std-cursor-args.json'
+        $refuseEnv2 = Get-ChildEnv $script:SafeCursor $script:SafeRoot $script:BmCursorLog
+        $refuseEnv2['FAKE_CURSOR_ARGS_FILE'] = $argsFileStd
+        $rStd = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Standard', 'zoom-out-standard.md', '-Persona', 'zoom_out',
+            '-Repo', $script:BmAgyRepo, '-TaskId', 'bm-ref-std', '-TaskFile', $script:BmConceptFile,
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox', '-TimeoutSec', '30'
+        ) -ExtraEnv $refuseEnv2
+        $bStd = Format-DelegateResult $rStd
+        $rStd.ExitCode | Should -Be 1 -Because $bStd
+        $rStd.Json.error | Should -Be '-Standard does not apply to -Mode brainstorm' -Because $bStd
+        Test-Path -LiteralPath $argsFileStd | Should -BeFalse -Because $bStd
+    }
+
+    It 'writes BRAINSTORM task file content and mode brainstorm for a Cursor lens' -Skip:$script:BmCursorSkip {
+        $argsFile = Join-Path $TestDrive 'bm-cursor-task-cursor-args.json'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out',
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-cursor-task', '-TaskFile', $script:BmConceptFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsFile)
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.mode | Should -Be 'brainstorm' -Because $because
+        $taskFiles = @(Get-ChildItem -LiteralPath (Join-Path $r.Json.worktree '.xagent') -Filter 'task-*.md' -File)
+        $taskFiles.Count | Should -Be 1 -Because $because
+        $taskText = [IO.File]::ReadAllText($taskFiles[0].FullName)
+        $taskText | Should -Match 'Mode: BRAINSTORM' -Because $because
+        $taskText | Should -Match 'Feature concept' -Because $because
+        $taskText | Should -Not -Match 'Target Standard' -Because $because
+        $taskText | Should -Not -Match 'Harness context' -Because $because
+        $promptFile = Get-ChildItem -LiteralPath (Join-Path $script:BmCursorRepo '.xagent\runs\bm-cursor-task') -Filter '*.prompt.txt' | Select-Object -First 1
+        $promptText = [IO.File]::ReadAllText($promptFile.FullName)
+        $promptText | Should -Match 'a feature concept' -Because $because
+        $promptText | Should -Match 'full brainstorm report' -Because $because
+    }
+
+    It 'passes brainstorm.schema.json for an agy brainstorm lens' {
+        $r = Invoke-BmAgyCase -TaskId 'bm-agy-ok' -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        )
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.mode | Should -Be 'brainstorm' -Because $because
+        $review = [IO.File]::ReadAllText($r.Json.reviewFile)
+        $review | Should -Match '## Fake brainstorm report' -Because $because
+        $review | Should -Not -Match '## Verdict:' -Because $because
+        $schema = Join-Path $r.Json.worktree '.xagent\brainstorm.schema.json'
+        Test-Path -LiteralPath $schema -PathType Leaf | Should -BeTrue -Because $because
+        $src = [IO.Path]::GetFullPath((Join-Path $script:Here '..\brainstorm.schema.json'))
+        (Get-FileHash -LiteralPath $schema -Algorithm SHA256).Hash | Should -Be (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -Because $because
+        $launches = @(Read-BmFakeAgyLog)
+        $launch = @($launches[-1])
+        $launch.Count | Should -BeGreaterOrEqual 10 -Because $because
+        $launch[5] | Should -Be '.xagent/brainstorm.schema.json' -Because $because
+    }
+
+    It 'fails on empty agy brainstorm report with no review file' {
+        $r = Invoke-BmAgyCase -TaskId 'bm-agy-empty' -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_RESULT = 'empty-report' }
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be 'brainstorm: empty report' -Because $because
+        $r.Json.reviewFile | Should -BeNullOrEmpty -Because $because
+        $artifacts = Get-AgentArtifacts $script:BmAgyRepo 'bm-agy-empty'
+        @(Get-ChildItem -LiteralPath $artifacts.RunDir -Filter '*.review.md' -File -ErrorAction SilentlyContinue).Count | Should -Be 0 -Because $because
+    }
+
+    It 'writes plain Markdown from Cursor brainstorm without a verdict rewrite' -Skip:$script:BmCursorSkip {
+        $argsFile = Join-Path $TestDrive 'bm-cursor-md-cursor-args.json'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out',
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-cursor-md', '-TaskFile', $script:BmConceptFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsFile -CursorReply 'markdown')
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $review = [IO.File]::ReadAllText($r.Json.reviewFile)
+        $review | Should -Match '## Fake cursor brainstorm' -Because $because
+        $review | Should -Not -Match '## Verdict:' -Because $because
+    }
+
+    It 'fails on empty Cursor brainstorm reply' -Skip:$script:BmCursorSkip {
+        $argsFile = Join-Path $TestDrive 'bm-cursor-empty-cursor-args.json'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out',
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-cursor-empty', '-TaskFile', $script:BmConceptFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsFile -CursorReply 'empty')
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeFalse -Because $because
+        $r.Json.error | Should -Be 'brainstorm: empty report' -Because $because
+        $r.Json.reviewFile | Should -BeNullOrEmpty -Because $because
+    }
+
+    It 'keeps review mode unchanged for Cursor and agy regressions' -Skip:$script:BmCursorSkip {
+        $argsFile = Join-Path $TestDrive 'bm-review-reg-cursor-args.json'
+        $r = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out',
+            '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-review-reg', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsFile)
+        $because = Format-DelegateResult $r
+        $r.Json.ok | Should -BeTrue -Because $because
+        $r.Json.mode | Should -Be 'review' -Because $because
+        $taskFiles = @(Get-ChildItem -LiteralPath (Join-Path $r.Json.worktree '.xagent') -Filter 'task-*.md' -File)
+        $taskText = [IO.File]::ReadAllText($taskFiles[0].FullName)
+        $taskText | Should -Match 'Mode: REVIEW' -Because $because
+        $taskText | Should -Match 'Target Standard' -Because $because
+        $taskText | Should -Match 'Harness context' -Because $because
+
+        $rAgy = Invoke-BmAgyCase -TaskId 'bm-review-agy' -ArgumentList @(
+            '-Profile', 'review', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        )
+        $bAgy = Format-DelegateResult $rAgy
+        $rAgy.Json.mode | Should -Be 'review' -Because $bAgy
+        $launches = @(Read-BmFakeAgyLog)
+        $launch = @($launches[-1])
+        $launch[5] | Should -Be '.xagent/review.schema.json' -Because $bAgy
+    }
+
+    It 'omits mode from code and council Cursor summaries' -Skip:$script:BmCursorSkip {
+        $argsCode = Join-Path $TestDrive 'bm-no-mode-code-cursor-args.json'
+        $rCode = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'code', '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-no-mode-code', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsCode)
+        $rCode.Json.PSObject.Properties.Name -contains 'mode' | Should -BeFalse -Because (Format-DelegateResult $rCode)
+
+        $argsCouncil = Join-Path $TestDrive 'bm-no-mode-council-cursor-args.json'
+        $rCouncil = Invoke-DelegateChild -ArgumentList @(
+            '-Profile', 'council', '-Seat', 'a', '-Agent', 'cursor', '-Model', 'composer-2.5', '-NoSandbox',
+            '-Repo', $script:BmCursorRepo, '-TaskId', 'bm-no-mode-cou', '-TaskFile', $script:TaskFile,
+            '-TimeoutSec', '120'
+        ) -ExtraEnv (Get-BmCursorEnv -ArgsFile $argsCouncil)
+        $rCouncil.Json.PSObject.Properties.Name -contains 'mode' | Should -BeFalse -Because (Format-DelegateResult $rCouncil)
+    }
+
+    It 'does not classify agy fail or denied-empty as brainstorm empty report' {
+        $rFail = Invoke-BmAgyCase -TaskId 'bm-agy-fail' -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_RESULT = 'fail' }
+        $bFail = Format-DelegateResult $rFail
+        $rFail.Json.error | Should -Not -Be 'brainstorm: empty report' -Because $bFail
+
+        $rDen = Invoke-BmAgyCase -TaskId 'bm-agy-den' -ArgumentList @(
+            '-Profile', 'review', '-Mode', 'brainstorm', '-Persona', 'zoom_out', '-TimeoutSec', '120'
+        ) -Override @{ FAKE_AGY_RESULT = 'denied-empty' }
+        $bDen = Format-DelegateResult $rDen
+        $rDen.Json.ok | Should -BeFalse -Because $bDen
+        [string]$rDen.Json.error | Should -Match '^agy: no output' -Because $bDen
+        $rDen.Json.error | Should -Not -Be 'brainstorm: empty report' -Because $bDen
     }
 }
 
