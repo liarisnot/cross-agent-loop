@@ -6,6 +6,14 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 
 ## [Unreleased]
 
+### Added
+
+- The `brainstorm` skill; `delegate.ps1 -Mode brainstorm` and `brainstorm.schema.json`.
+
+### Changed
+
+- `feature`'s design stage drafts from a brief when one exists; it ends new designs with the project mark.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

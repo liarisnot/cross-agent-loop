@@ -19,4 +19,4 @@ Every file is unmodified upstream text except `drift_report.md`, `standards.json
 | `standards.json` | **Ours.** The default standard per persona, used when the caller passes no `-Standard`. Personas without an entry get none |
 | `task-size-standard.md` | **Ours.** Passed with `comprehension` on a worker task preflight: a size and time estimate with a `fits`/`split` verdict, and a check that the acceptance command runs only the task's own tests |
 
-The script passes `Mode: REVIEW`, the standard (under a heading that says it is the one the persona refers to), and the target document. Personas are read-only, and the harness enforces this too (Cursor ask mode, rule files removed, and a tracked-changes check on the worktree).
+The script passes `Mode: REVIEW`, the standard (under a heading that says it is the one the persona refers to), and the target document; `delegate.ps1 -Mode brainstorm` passes `Mode: BRAINSTORM` and a feature concept instead. Personas are read-only, and the harness enforces this too (Cursor ask mode, rule files removed, and a tracked-changes check on the worktree).
