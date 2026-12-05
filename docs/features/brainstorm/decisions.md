@@ -8,3 +8,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T04:50:18Z [decision] zoom_out p5 #4 project mark: option (c) — keep the stages/design.md rule here; backfill of the five existing design docs moves to the README-refresh item
 - 2026-12-05T04:51:36Z [dismiss] comprehension p6 #13 (how skill firing works) and #14 (restate feature-skill G1 inline): Nits; the doc states the rule in words and links its source
 - 2026-12-05T04:59:42Z [dismiss] structural p7 #3 (part): 'Rejected by author' needs no link — the standard requires a link only for a rejection attributed to a maintainer; the concrete trade-offs for D, E, F were added
+- 2026-12-05T04:59:43Z [decision] design p7: brief name uses feature's 31-char pattern; agy brainstorm runs drop --json-schema (Alternative G); default branch stays main, matching feature.ps1 new
