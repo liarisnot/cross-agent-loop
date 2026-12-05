@@ -192,7 +192,15 @@ def usage(repo):
              "Runs in any other repo are left out.", "",
              "A clean exit means the run finished; it says nothing about the quality of the result. Review rounds and the bugs the lead "
              "found are written up in `docs/test-plan.md` (the \"Dogfooding `delegate`\" rows and the manual checklist results).", ""]
-    lines += table("By feature", lambda r: f"`{r['feature']}`" if r.get("feature") else "(no feature: `delegate` used directly)",
+    def by_feature(r):
+        if r.get("feature"):
+            return f"`{r['feature']}`"
+        tid = r.get("taskId") or ""
+        if tid.startswith("bs-"):
+            return "(brainstorm skill)"
+        return "(no feature: `delegate` used directly)"
+
+    lines += table("By feature", by_feature,
                    "Runs from before the `feature` skill existed (its own design reviews and build) and one-off fixes carry no feature name. "
                    "In this repo's history, `subtract-divide` and `power-and-mean` were throwaway sandbox repos for the `feature` manual "
                    "checklist (2026-11-12), and `regress` and `feature` were the regression checks of build step 1 (2026-11-11).")
