@@ -37,3 +37,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T09:36:51Z [fix-up] docs-report: 1 files, 1 lines - HANDOFF backfill list named brainstorm.md (already marked) instead of feature-skill.md
 - 2026-12-05T09:37:04Z [decision] host run: phase 3, approved: standing approval for this build
 - 2026-12-05T09:58:03Z [stage] build -> signoff
+- 2026-12-05T19:15:42Z [decision] full suite: reused phase 3 run at 0da6742, only feature records changed since
