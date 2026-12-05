@@ -19,3 +19,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T05:49:42Z [dismiss] zo-p8 d2 #4 (move the Draft-stage project mark into the backfill item): author chose option (c), stage rule stays
 - 2026-12-05T05:49:43Z [dismiss] zo-p8 d2 #3, ir-p9 d2 #10 line anchors: kept with content anchors added beside them
 - 2026-12-05T05:52:01Z [gate] design-locked: "yes let's lock now and move on"
+- 2026-12-05T05:52:02Z [stage] design-review -> plan
