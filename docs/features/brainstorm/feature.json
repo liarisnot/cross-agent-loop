@@ -1,6 +1,6 @@
 {
   "name": "brainstorm",
-  "stage": "build",
+  "stage": "signoff",
   "checkin": "on-problems",
   "designDoc": "docs/designs/brainstorm.md",
   "gates": {
