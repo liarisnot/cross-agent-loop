@@ -111,7 +111,7 @@ skills/brainstorm/SKILL.md  (lead: Claude Code)
   |
   |-- Step 2: per lens (at most 2 at a time)
   |      delegate.ps1 -Profile review -Mode brainstorm -Persona <p>
-  |                   -Repo <repo> -TaskId bs-<name>-r<k>-<code>  -TaskFile r<k>/concept.md
+  |                   -Repo <repo> -TaskId bs-<name>-r<k>-<code>  -TaskFile <work dir>/r<k>/concept.md
   |        --> reviewFile copied to .xagent/brainstorm/<name>/r<k>/<persona>.md
   |      lead synthesizes (synthesizer.md, BRAINSTORM) --> concepts_brief.md
   |
@@ -136,7 +136,7 @@ A new parameter, `-Mode`, with values `review` (default) and `brainstorm`. It is
 *   No worker-contract "Harness context" paragraph, and the target heading becomes `# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)`.
 
 *   The outer prompt (today near line 1130) says the task file holds a feature concept, not a target document, and asks for the full brainstorm report as the final message.
-*   For an `agy` run, no `--json-schema`: `review.schema.json` requires a document `verdict` and review-shaped findings, which the BRAINSTORM output formats (for example `inventive_catalyst`'s contradiction fields, or "No false compromise detected") do not fit. The run's plain Markdown `response` becomes the `reviewFile` body, as a Cursor review's text does today. `design_critic` is a core lens and its role (`judge-c`) puts `agy` first, so this path runs every round.
+*   For an `agy` run, `--json-schema` names a new `brainstorm.schema.json` with one required string, `report`, instead of `review.schema.json`. A schema is required: probe P1 (`docs/designs/model-roles.md`) showed that `agy -p --mode plan` without one writes a plan file and asks for approval instead of answering. `review.schema.json` does not fit either: it requires a document `verdict` and review-shaped findings, and the BRAINSTORM output formats (for example `inventive_catalyst`'s contradiction fields, or "No false compromise detected") have neither. The `report` string becomes the `reviewFile` body, and the review-format rewrite (`## Verdict:`) is skipped in brainstorm mode; an empty `report` fails the run. `design_critic` is a core lens and its role (`judge-c`) puts `agy` first, so this path runs every round.
 
 Everything else is unchanged: the read-only worktree at `-Base` (default `HEAD`), the sandbox, the role from `models.json` `lenses`, `-From`, the result schema and `reviewFile`. The lens role table is shared with design review, so a model swap in `models.json` applies to both.
 
@@ -177,9 +177,9 @@ Before a round starts, the lead says in one line which lenses run, on which mode
 The lead does the synthesizer's job (`skills/feature/egm/agents/synthesizer.md`, BRAINSTORM): deduplicate, rank by severity, and write `concepts_brief.md` in upstream's format, with these additions:
 
 *   `Name:` and `Status:` lines under the title: the kebab-case `<name>`, used by `feature` to find it, and `Draft` or `Approved`;
-*   a final `## Lens Runs` table: round, lens, `agent`/`model` that ran, status (`done` or `not run`).
+*   a final `## Lens Runs` table with five columns: round, lens, `agent`/`model` that ran, status (`done`, `not run` or `dropped`), note. A `not run` row's note is the `.not-run.md` reason. Example rows: `| 1 | design_critic | agy/gemini-4-neon-medium | done | |` and `| 1 | zoom_out | — | dropped | "rewrite in Rust": outside the stated constraints |`.
 
-A finding the lead leaves out of the brief is listed under the round in `## Lens Runs` as "dropped: <one line reason>", so nothing is dropped silently.
+A finding the lead leaves out of the brief gets its own `dropped` row under its round: the lens that raised it, `—` for the model, and the finding and a one-line reason as the note. Nothing is dropped silently.
 
 ### Resume
 
@@ -199,11 +199,11 @@ When the user approves the brief, the lead sets its `Status:` to `Approved`. On 
 
 ### Installation
 
-A junction `~/.claude/skills/brainstorm` to `skills/brainstorm`, like `feature` and `delegate`. `brainstorm` needs both installed beside it: `delegate` for the lens runs and `feature` for the vendored EGM text under `skills/feature/egm/`. So picking `brainstorm` alone is not possible yet; one plugin (Future Improvements) would remove that. The existing `delegate.ps1` allow rule covers the lens runs. No new allow rule is needed, since the skill has no script.
+A junction `~/.claude/skills/brainstorm` to `skills/brainstorm`, like `feature` and `delegate`. `brainstorm` needs both installed beside it: `delegate` for the lens runs and `feature` for the vendored EGM text under `skills/feature/egm/`. So picking `brainstorm` alone is not possible yet; one plugin (Future Improvements) would remove that. The existing `delegate.ps1` allow rule covers the lens runs. The brief commit is a plain `git add` and `git commit` on one path, like the `git` merges `feature`'s build stage already runs; no allow rule is added for it, so outside auto mode Claude Code asks once before the commit, which is the user's check before anything reaches the public repo.
 
 ### Verification
 
-*   **Pester (`skills/delegate/tests/DelegateLaunch.Tests.ps1`):** `-Mode brainstorm` writes `Mode: BRAINSTORM`, no Target Standard and the concept heading into the task file; `-Mode brainstorm` with `-Profile code` fails with one JSON line; the default stays `Mode: REVIEW`; an `agy` brainstorm run is launched without `--json-schema`.
+*   **Pester (`skills/delegate/tests/DelegateLaunch.Tests.ps1`):** `-Mode brainstorm` writes `Mode: BRAINSTORM`, no Target Standard and the concept heading into the task file; `-Mode brainstorm` with `-Profile code` fails with one JSON line; the default stays `Mode: REVIEW`; an `agy` brainstorm run passes `brainstorm.schema.json` and its `report` becomes the `reviewFile` body.
 *   **Live trial:** brainstorm the next feature (the `egm-lite` light path) end to end with the new skill, then start its design with `feature` and check CUJ 1's "Then". Record findings in `docs/test-plan.md`.
 *   **Routing check:** "let's brainstorm X" in a fresh session starts `brainstorm`, not `feature`; "design a feature for X" still starts `feature`.
 
@@ -259,11 +259,11 @@ It would compute paths and run ids, list missing lens reports on resume, and com
 
 ### Alternative G: Structured output for `agy` brainstorm runs
 
-Keep `--json-schema` for `agy` in brainstorm mode, with `review.schema.json` or a new brainstorm schema.
+The chosen path is a one-field schema (`report`). Two others were weighed: no schema at all (plain Markdown `response`), and reusing `review.schema.json`; a full per-persona brainstorm schema is a third.
 
-*   **Pros**: A parsed result, like review runs.
-*   **Cons**: `review.schema.json` forces a document verdict and drops persona-specific fields. A brainstorm schema would have to cover seven personas' different output formats, and the lead reads the reports as text anyway.
-*   **Reason for Rejection**: Rejected by author: plain Markdown keeps each persona's own format at no cost, and Cursor brainstorm runs already return text.
+*   **Pros**: No schema: nothing new to maintain. `review.schema.json`: no new file. A full schema: parsed fields per persona.
+*   **Cons**: No schema: probe P1 showed `agy -p --mode plan` then writes a plan file and asks for approval instead of answering. `review.schema.json`: forces a document verdict and drops persona-specific fields. A full schema: seven personas' different formats to encode, while the lead reads the reports as text anyway.
+*   **Reason for Rejection**: Rejected by the lead during design review (phase 9 found the P1 problem with the no-schema path, which phase 7 had chosen): one string field keeps each persona's own format and still gives `agy` the schema it needs.
 
 ## Non-Functional Requirements
 
@@ -302,86 +302,102 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 
 *   **Type / Scope**: PowerShell script, `Run` parameter set.
 *   **Proposed Changes**:
-    *   New parameter `[ValidateSet('review','brainstorm')] [string]$Mode = 'review'` in the `Run` set.
-    *   Validation beside the existing `-Profile review requires -Persona` check: `-Mode brainstorm` with any profile other than `review` fails with `Fail "-Mode brainstorm requires -Profile review"` (one JSON line, exit 1).
-    *   In the review prompt build (today lines 1104–1112): when `$Mode -eq 'brainstorm'`, write `Mode: BRAINSTORM`; skip the standard lookup and the `Target Standard` part (also when `-Standard` is passed); skip the `Harness context` paragraph; use the heading `# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)` before the task file's text; change the outer prompt (near line 1130) to name a feature concept and ask for the full brainstorm report; in the `agy` launch branch (near line 1174), leave out `--json-schema` and the schema copy. The `review` path stays byte-identical.
-    *   Add `mode` to the summary JSON for review runs (`review` or `brainstorm`), so the lead can confirm what ran. Nothing else in the run changes.
+    *   New parameter `[ValidateSet('review','brainstorm')] [string]$Mode = 'review'` in the `Run` set. Non-review profiles ignore `-Mode review`.
+    *   Validation in the early parameter checks (today lines 866–877, before `-TaskFile` is resolved and before any role, model list or `agy` check runs): `-Mode brainstorm` with any profile other than `review` fails with `Fail "-Mode brainstorm requires -Profile review"` (one JSON line, exit 1, no agent started).
+    *   Standard lookup (today lines 1003–1012): skipped when `$Mode -eq 'brainstorm'`. `-Standard` is then ignored and not checked for existence.
+    *   Review prompt build (today lines 1104–1112), when `$Mode -eq 'brainstorm'`: write `Mode: BRAINSTORM`; no `Target Standard` part; no `Harness context` paragraph; the heading `# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)` before the task file's text.
+    *   Outer prompt (today near line 1130), in brainstorm mode: "Read .xagent/<task>. It starts with your reviewer persona and instructions, followed by the caller parameters and a feature concept. Follow the persona's BRAINSTORM instructions exactly. This is READ-ONLY: do not create, modify or delete files. Reply with your full brainstorm report as your final message."
+    *   `agy` launch branch (today near line 1174), in brainstorm mode: copy and pass the new `brainstorm.schema.json` (file 2) instead of `review.schema.json`.
+    *   Result handling (today lines 1394–1410), in brainstorm mode: the `reviewFile` body is `$result.report` when the run returned one, otherwise the final text; the `findings`/`## Verdict:` rewrite is skipped. An `agy` brainstorm run whose `report` is empty or whitespace fails like an empty `agy` answer does today (`ok: false`).
+    *   Summary JSON: `mode` added unconditionally, next to `profile` (`review` or `brainstorm`; `review` for every non-review run). No existing test asserts the exact summary key set. `runs.jsonl` is unchanged.
     *   Comment-based help: one `-Mode` line and one example.
+    *   With `-Mode review` (the default), the task file, outer prompt, `agy` arguments and report rewrite are unchanged; the regression test in file 3 checks the task file and the `agy` arguments.
 
-#### 2. `skills/delegate/tests/DelegateLaunch.Tests.ps1` (Modify)
+#### 2. `skills/delegate/brainstorm.schema.json` (Create)
 
-*   **Type / Scope**: Pester tests, using the existing fake-Cursor harness.
-*   **Proposed Changes**: Three tests.
-    *   A review run with `-Mode brainstorm` writes a `.xagent/task-*.md` containing `Mode: BRAINSTORM` and the concept heading, and neither `Target Standard` nor `Harness context`, even with `-Standard zoom-out-standard.md`. The summary has `mode: brainstorm`. With the fake `agy`, a brainstorm run's arguments contain no `--json-schema`, and its plain `response` text becomes the `reviewFile` body.
-    *   `-Profile code -Mode brainstorm` prints one JSON line with `ok: false` and the error above, and starts no agent.
-    *   A review run without `-Mode` still writes `Mode: REVIEW` and its standard (regression guard).
+*   **Type / Scope**: JSON schema for `agy` brainstorm runs, beside `review.schema.json`.
+*   **Proposed Changes**: `{"type":"object","properties":{"report":{"type":"string","description":"Your full brainstorm report in Markdown, in the output format your persona's BRAINSTORM section gives"}},"required":["report"]}`. Probe P1 (`docs/designs/model-roles.md`) showed that `agy -p --mode plan` without a schema writes a plan file and asks for approval instead of answering, so every `agy` run needs one; this one keeps each persona's own format inside a single string.
 
-#### 3. `skills/delegate/SKILL.md` (Modify)
+#### 3. `skills/delegate/tests/DelegateLaunch.Tests.ps1` and `skills/delegate/tests/fixtures/fake-agy/fake-agy.ps1` (Modify)
+
+*   **Type / Scope**: Pester tests, using the existing fake-Cursor and fake-`agy` harnesses (`Invoke-AgyCase`).
+*   **Proposed Changes**:
+    *   `fake-agy.ps1`: when the `--json-schema` argument names `brainstorm.schema.json`, print `structured_output` as `{"report":"## Fake brainstorm report"}` instead of the review shape; with `FAKE_AGY_RESULT=empty-report`, print `{"report":"  "}`.
+    *   Test: a Cursor review run with `-Mode brainstorm -Standard zoom-out-standard.md` writes a `.xagent/task-*.md` containing `Mode: BRAINSTORM` and the concept heading, and neither `Target Standard` nor `Harness context`. The summary has `mode: brainstorm`.
+    *   Test: an `agy` run with `-Mode brainstorm` passes `--json-schema .xagent/brainstorm.schema.json`; its `reviewFile` body is `## Fake brainstorm report` with no `## Verdict:` line. With `FAKE_AGY_RESULT=empty-report` the summary has `ok: false`.
+    *   Test: `-Profile code -Mode brainstorm` prints one JSON line with `ok: false` and the error above, and the fake Cursor log shows no launch.
+    *   Regression test: a review run without `-Mode` still writes `Mode: REVIEW`, its standard and the `Harness context` paragraph, an `agy` review run still passes `review.schema.json`, and the summary has `mode: review`.
+
+#### 4. `skills/delegate/SKILL.md` (Modify)
 
 *   **Type / Scope**: Skill documentation.
-*   **Proposed Changes**: A `-Mode` row in the parameter table after `-Standard` ("with `-Profile review`: `review` (default) or `brainstorm`; `brainstorm` sends `Mode: BRAINSTORM`, a feature concept instead of a document, and no standard"). One sentence pointing to the `brainstorm` skill as its caller.
+*   **Proposed Changes**: A `-Mode` row in the parameter table after `-Standard` ("with `-Profile review`: `review` (default) or `brainstorm`; `brainstorm` sends `Mode: BRAINSTORM`, a feature concept instead of a document, and no standard"). Add `mode` to the summary key list (today line 72). One sentence pointing to the `brainstorm` skill as its caller.
 
-#### 4. `skills/brainstorm/SKILL.md` (Create)
+#### 5. `skills/brainstorm/SKILL.md` (Create)
 
-*   **Type / Scope**: Claude Code skill, the whole of the new skill.
+*   **Type / Scope**: Claude Code skill: the new skill.
 *   **Proposed Changes**:
-    *   **Frontmatter**: `name: brainstorm`; a description that fires on "let's brainstorm X", "brainstorm an idea for X", "continue the brainstorm", "approve the brief", and does not fire on "design a feature for X" or a sentence that only mentions brainstorming.
-    *   **Paths and names**: `<skill dir>`, `<delegate dir>` (`<skill dir>/../delegate`), `<egm dir>` (`<skill dir>/../feature/egm`), `<repo>`, `<name>` (kebab-case, `^[a-z0-9][a-z0-9-]{0,30}$`, proposed by the lead and confirmed by the user), `<work dir>` (`<repo>/.xagent/brainstorm/<name>/`). The same path-translation paragraph as `skills/feature/SKILL.md` for the vendored EGM text (persona and synthesizer paths, skipped `docs/claude.md` and Codex lines). The `delegate.ps1` command form.
+    *   **Frontmatter**: exactly two keys, `name: brainstorm` and `description:`. No `disable-model-invocation` (that key is what makes the vendored skill need a slash command) and no `metadata`. The description, verbatim: `"Use when the user asks to brainstorm an idea, shape a rough idea before designing it, continue a brainstorm, or approve a brainstorm brief. Examples: 'let's brainstorm X', 'brainstorm an idea for X', 'help me think through X before we design it', 'continue the brainstorm', 'approve the brief'. Do not fire on 'design a feature for X' (that is the feature skill) or on a sentence that only mentions brainstorming."`
+    *   **Paths and names**: `<skill dir>`, `<delegate dir>` (`<skill dir>/../delegate`), `<egm dir>` (`<skill dir>/../feature/egm`), `<repo>`, `<name>` (kebab-case, `^[a-z0-9][a-z0-9-]{0,30}$`, proposed by the lead and confirmed by the user), `<work dir>` (`<repo>/.xagent/brainstorm/<name>`). The path paragraph from `skills/feature/SKILL.md` adapted as follows: keep the prefix list (`${CLAUDE_PLUGIN_ROOT}/`, `../../`, `<plugin-root>/`, `~/.gemini/config/plugins/egm/`); `agents/<persona>.md` is `<delegate dir>/personas/<persona>.md`, except `agents/synthesizer.md`, which is `<egm dir>/agents/synthesizer.md`; `resources/execution_instructions.md` is `<egm dir>/resources/execution_instructions.md`; skip the `docs/claude.md`, Codex preflight and `docs/harnesses.md` lines; leave out the document-standard, schema and template clauses (brainstorm uses none). The `delegate.ps1` command form as in `skills/feature/SKILL.md`.
+    *   **Lens launch line**, verbatim: `delegate.ps1 -Profile review -Mode brainstorm -Persona <persona> -Repo <repo> -TaskId bs-<name>-r<k>-<code> -TaskFile <work dir>/r<k>/concept.md` (`<work dir>` written out from `<repo>`, an absolute path; `delegate.ps1` resolves it at line 880).
     *   **Follow `<egm dir>/skills/egm-brainstorm/SKILL.md`, with these differences**, one bullet each:
         *   Delegation: no subagents. Lenses are `delegate.ps1` runs as in "Lenses and runs"; the lead does the synthesizer's job.
         *   Step 1 is unchanged (open-ended questions, no structured question tool, readiness gate in plain words). The lead proposes `<name>` at the readiness gate.
         *   Step 2: the `.xagent/` exclude check before the first write, the lens table and the `style` note, the one-line launch statement, the concept file with its `Lenses:` line, run ids with the full name, two at a time, the no-free-slot pause, the failed-lens ladder (with `quota stop:` and `.not-run.md` stubs), cleanup, `## Lens Runs`, dropped findings.
-        *   Brief location: `<work dir>/concepts_brief.md`; the `Name:` line.
-        *   Step 4: approve and set `Status: Approved`; on `main`, copy to `docs/briefs/<name>.md` and commit that path only (asking first if it exists); elsewhere, commit nothing and say where the brief is; then the three handoff options in plain words. No RFC option.
+        *   Brief location: `<work dir>/concepts_brief.md`; the `Name:` and `Status:` lines.
+        *   Step 4: approve and set `Status: Approved`; on `main`, create `docs/briefs/` if missing, copy the brief to `docs/briefs/<name>.md` (asking first if it exists), then `git -C <repo> add -- docs/briefs/<name>.md` and `git -C <repo> commit -m "docs: brief <name>" -- docs/briefs/<name>.md`; elsewhere, commit nothing and tell the user where the brief is; then the three handoff options in plain words. No RFC option.
     *   **Resume**: the rules in the Technical Plan's "Resume", using the brief's `Status:` line.
-    *   **Council on request**: follow `<delegate dir>/SKILL.md` "Council" with run id `bs-<name>-c<k>`, question file in `<work dir>`; never unasked.
-    *   **Rules**: never a Claude model for a lens; no slash commands asked of the user; every `-Cleanup` passes `-Repo`; a usage-limit message stops the round and is reported; `sandbox:` errors are reported, not retried.
+    *   **Council on request**: follow `<delegate dir>/SKILL.md` "Council" with run id `bs-<name>-c<k>`, question file in `<work dir>`; only when the user asks.
+    *   **Rules**: never a Claude model for a lens; no slash commands asked of the user; every `-Cleanup` passes `-Repo`; a usage-limit message stops the round and is reported; `sandbox:` errors other than no free slot are reported, not retried.
 
-#### 5. `skills/feature/stages/design.md` (Modify)
+#### 6. `skills/feature/stages/design.md` (Modify)
 
 *   **Type / Scope**: Stage text.
-*   **Proposed Changes**: A new section "Starting from a brief", between "Starting from an existing doc" and "Draft". After `new`, if `docs/briefs/<name>.md` exists on the feature branch, or the user named a brief, tell the user in one line which brief is used and pass it to `egm-draft` as its Context File, in the lookup order of the Technical Plan (named brief, `docs/briefs/<name>.md`, then the `.xagent/brainstorm/` copy, copied to `docs/briefs/<name>.md` and committed on the feature branch with a path-only `git commit` when used): Step 1 confirms from the brief instead of asking, Step 4 takes Alternatives Weighed from it, Step 6.1 compares the draft with it. With an adopted existing doc, the doc wins and the brief is not used, in drafting or in review. In "Name and create", list `docs/briefs/` and `.xagent/brainstorm/` before proposing a name, and when a brief matches the request or is named, propose its `Name:` as the feature name. Also a new difference under "Draft": end the design doc with the project mark, in place of the template's `*Drafted with EGM*` line and its provenance comment. The mark is the last line of this document: ``*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*``
+*   **Proposed Changes**:
+    *   In "Name and create": before proposing a name, list `docs/briefs/` and `.xagent/brainstorm/`; when a brief matches the request or the user names one, propose its `Name:` as the feature name.
+    *   A new section "Starting from a brief", between "Starting from an existing doc" and "Draft". After `new`, find the brief in the lookup order of the Technical Plan: a brief the user names; `docs/briefs/<name>.md` on the feature branch; `.xagent/brainstorm/<name>/concepts_brief.md`, which is then copied to `docs/briefs/<name>.md` and committed with `git -C <repo> add -- docs/briefs/<name>.md` and `git -C <repo> commit -m "docs: brief <name>" -- docs/briefs/<name>.md`. Tell the user in one line which brief is used and pass it to `egm-draft` as its Context File: Step 1 confirms from the brief instead of asking, Step 4 takes Alternatives Weighed from it, Step 6.1 compares the draft with it. With an adopted existing doc, the doc takes precedence and the brief is not used, in drafting or in review.
+    *   Under "Draft", a new difference: end the design doc with the project mark, in place of the template's `*Drafted with EGM*` line and its provenance comment. The mark is the last line of this document: ``*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*``
 
-#### 6. `skills/feature/SKILL.md` (Modify)
+#### 7. `skills/feature/SKILL.md` (Modify)
 
 *   **Type / Scope**: Router.
-*   **Proposed Changes**: Add "let's brainstorm X", "brainstorm an idea for X" to the `Must not fire` row of the entry-point table, with "(that is the `brainstorm` skill)". Add the same exclusion to the frontmatter description.
+*   **Proposed Changes**: Add "let's brainstorm X", "brainstorm an idea for X" to the `Must not fire` row of the entry-point table, with "(that is the `brainstorm` skill)". In the frontmatter description, after "Do not fire on 'this feature is slow', 'what features does X have?', or 'add a feature flag'", add the sentence: `Do not fire on 'let's brainstorm X' or 'brainstorm an idea for X' (that is the brainstorm skill).`
 
-#### 7. `docs/designs/feature-skill.md` (Modify)
+#### 8. `docs/designs/feature-skill.md` (Modify)
 
 *   **Type / Scope**: Design doc of `feature`.
 *   **Proposed Changes**: Future Improvements "Brainstorm stage" becomes "Brainstorm: built as the separate `brainstorm` skill, see `brainstorm.md`". The Non-Goals "Brainstorm stage" bullet gets the same pointer.
 
-#### 8. `README.md` (Modify)
+#### 9. `README.md` (Modify)
 
 *   **Type / Scope**: Project docs.
-*   **Proposed Changes**: The full README refresh is a separate item in `docs/HANDOFF.md`, done with the version bump after sign-off; this feature adds only its own rows. Layout table row for `skills/brainstorm/`. The EGM section's "vendored it at commit `b7d9e27`" is stale since the v0.2.0 sync (`95a088f`); correct it. A short "The `brainstorm` skill" section after "The `feature` skill": what it does, that it is optional, where the brief goes. Installation step 2 lists `skills/brainstorm` with the other two. "What we use unchanged" adds `egm-brainstorm`.
+*   **Proposed Changes**: The full README refresh is a separate item in `docs/HANDOFF.md`, done with the version bump after sign-off; this feature adds only its own rows. Layout table rows for `skills/brainstorm/` and `docs/briefs/` (approved concepts briefs). A short "The `brainstorm` skill" section after "The `feature` skill": what it does, that it is optional, where the brief goes. Installation step 2 lists `skills/brainstorm` with the other two and says it needs both beside it. "What we use unchanged" adds `egm-brainstorm`.
 
-#### 9. `CHANGELOG.md` (Modify)
+#### 10. `CHANGELOG.md` (Modify)
 
 *   **Proposed Changes**: Under `[Unreleased]`, `### Added`: the `brainstorm` skill and `delegate.ps1 -Mode brainstorm`; `### Changed`: `feature`'s design stage drafts from a brief when one exists.
 
-#### 10. `docs/test-plan.md` (Modify)
+#### 11. `docs/test-plan.md` (Modify)
 
 *   **Proposed Changes**: A section "brainstorm" with the routing check, the live-trial checklist (CUJ 1–4) and, after the trial, its results and findings.
 
-#### 11. `docs/HANDOFF.md` (Modify)
+#### 12. `docs/HANDOFF.md` (Modify)
 
 *   **Proposed Changes**: Add the backfill of the project mark to the five existing design docs (`feature-skill.md` replaces its `*Drafted with EGM*` line and provenance comment; the others have no footer) to the README-refresh item, as separate work after this feature (author, 2026-12-04). Replace the "Next feature: a brainstorm stage" entry with the done state and the machine setup (junction). The `egm-lite` entry becomes the next item and says to brainstorm it with the new skill.
 
 ### Verification Plan
 
-*   **Unit tests**: `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` (the three new tests and the existing review tests). The full `delegate` and `feature` suites still pass.
+*   **Unit tests**: `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` (the new tests and the existing review tests). The full `delegate` and `feature` suites still pass. Pester is the only executable gate; the skill and stage text are checked by the manual steps below.
 *   **Static checks**: none beyond Pester (the repo has no linter).
 *   **Routing check (manual)**: in a fresh session, "let's brainstorm X" starts `brainstorm`; "design a feature for X" starts `feature`; "this brainstorm was useful" starts nothing.
-*   **Live trial (manual)**: brainstorm the `egm-lite` light path end to end, interrupt it once mid-round and resume (CUJ 3), approve the brief, then start its design with `feature` and check that the overview is drafted from the brief without re-asking (CUJ 1). Record in `docs/test-plan.md`.
+*   **Live trial (manual)**: brainstorm the `egm-lite` light path end to end, with at least one `agy` lens (`design_critic`), interrupt it once mid-round and resume (CUJ 3), approve the brief, then start its design with `feature` and check that the overview is drafted from the brief without re-asking (CUJ 1). Record in `docs/test-plan.md`.
 
 ### Order and integration boundaries (for the plan stage)
 
-1. **`delegate.ps1 -Mode` with its tests and `SKILL.md` row** (files 1–3). Independent; the only code change.
-2. **`skills/brainstorm/SKILL.md`** (file 4). Depends on 1 for the command line.
-3. **`feature` changes** (files 5–6). Independent of 1–2; the brief format they read is fixed by this design.
-4. **Docs** (files 7–11), after 1–3.
+1. **`delegate.ps1 -Mode`, its schema, tests and `SKILL.md` rows** (files 1–4). The only code change. Done when `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` passes, new and existing tests.
+2. **`skills/brainstorm/SKILL.md`** (file 5). Depends on 1 for the command line. Done when the frontmatter has only `name` and `description` (no `disable-model-invocation`), the lens launch line is as quoted in file 5, and each difference bullet in file 5 is present; CUJs 1–4 are walked at sign-off.
+3. **`feature` changes** (files 6–7). Independent of 1–2; the brief format they read is fixed by this design. Done when "Starting from a brief" sits between "Starting from an existing doc" and "Draft", and `skills/feature/SKILL.md`'s description contains the brainstorm exclusion; the full `feature` suite still passes.
+4. **Docs** (files 8–12), after 1–3. Done when the full `delegate` and `feature` suites pass on the branch.
 5. **Junction, routing check and live trial**, at sign-off.
 
 --------------------------------------------------------------------------------
