@@ -58,8 +58,8 @@ None open. The five questions raised while drafting the overview were decided by
 
 ### Decided
 
-*   **D1. Brief location (Q1).** The brief is drafted in `<repo>/.xagent/brainstorm/<name>/concepts_brief.md` (local, gitignored) and, when the user approves it, saved to `docs/briefs/<name>.md` and committed. Rejected: a local-only brief (lost with the clone, not on record) and writing it straight to `docs/designs/<name>.md` (its headings would become the design's, and `egm-draft` Step 6.1's brief-versus-draft check would have nothing to compare).
-*   **D2. State is files only (Q2).** A lens is done when its report file exists. No JSON state file.
+*   **D1. Brief location (Q1).** The brief is drafted in `<repo>/.xagent/brainstorm/<name>/concepts_brief.md` (local, gitignored) and, when the user approves it on `main`, saved to `docs/briefs/<name>.md` and committed. On any other branch it stays in `.xagent/` until `feature` picks it up (see "Finalize and handoff"). Rejected: a local-only brief (lost with the clone, not on record) and writing it straight to `docs/designs/<name>.md` (its headings would become the design's, and `egm-draft` Step 6.1's brief-versus-draft check would have nothing to compare).
+*   **D2. State is files only (Q2).** A round's intended lenses are listed in its `concept.md` before any starts; a lens is done when its report file exists. No JSON state file.
 *   **D3. Three core lenses, more by topic (Q3).** Every round runs `zoom_out`, `design_critic` and `inventive_catalyst`. The lead adds any of the other four when the idea touches its theme, and says which before launching. "Run all lenses" runs all seven.
 *   **D4. No new script (Q4).** The skill text calls `delegate.ps1` directly. `delegate.ps1` gains `-Mode brainstorm`.
 *   **D5. Council on request only (Q5).** The skill points at `delegate`'s Council section; it never starts one unasked.
@@ -76,13 +76,13 @@ None open. The five questions raised while drafting the overview were decided by
 
 *   **Given**: An idea the user is not sure is worth building.
 *   **When**: The user brainstorms it, reads the brief and says "keep it for later".
-*   **Then**: The brief is committed to `docs/briefs/<name>.md`. No feature branch or `feature.ps1` state exists. Months later "design a feature for <name>" finds the brief.
+*   **Then**: On `main`, the brief is committed to `docs/briefs/<name>.md`. No feature branch or `feature.ps1` state exists. Months later "design a feature for <name>" finds the brief.
 
 ### CUJ 3: The session closes mid-round
 
-*   **Given**: Round 2 started three lenses; one report was written, then the session closed.
+*   **Given**: Round 2 listed four lenses in `r2/concept.md` (the three core lenses and `comprehension`); one report was written, then the session closed.
 *   **When**: In a new session the user says "continue the brainstorm on <name>".
-*   **Then**: The lead reads `concepts_brief.md` and the `r2/` folder, sees one report and two missing, and reruns only the two missing lenses (their runs from the old session are gone). It does not repeat the questions.
+*   **Then**: The lead reads `concepts_brief.md` and the `r2/` folder, compares the `Lenses:` line with the reports, sees one report and three missing, and reruns only the three missing lenses (their runs from the old session are gone). It does not repeat the questions.
 
 ### CUJ 4: A lens fails
 
@@ -105,13 +105,14 @@ skills/brainstorm/SKILL.md  (lead: Claude Code)
   |
   |-- Step 2: per lens (at most 2 at a time)
   |      delegate.ps1 -Profile review -Mode brainstorm -Persona <p>
-  |                   -Repo <repo> -TaskId bs-<name12>-r<k>-<code> -TaskFile r<k>/concept.md
+  |                   -Repo <repo> -TaskId bs-<name>-r<k>-<code>  -TaskFile r<k>/concept.md
   |        --> reviewFile copied to .xagent/brainstorm/<name>/r<k>/<persona>.md
   |      lead synthesizes (synthesizer.md, BRAINSTORM) --> concepts_brief.md
   |
   |-- Step 3: user answers objections --> next round, or approve
   |
-  `-- Step 4: approve --> docs/briefs/<name>.md, committed
+  `-- Step 4: approve --> docs/briefs/<name>.md, committed on main
+                         (other branch: stays in .xagent/brainstorm/<name>/)
                               |
                               v
              feature: "design a feature for <name>"
@@ -134,10 +135,11 @@ Everything else is unchanged: the read-only worktree at `-Base` (default `HEAD`)
 
 For round `<k>` the lead writes `<repo>/.xagent/brainstorm/<name>/r<k>/concept.md`:
 
+*   a `Lenses:` line naming the round's lens codes (for example `Lenses: zo, dc, ic, cm`), written before any lens starts, so resume knows what the round meant to run;
 *   the confirmed hypothesis;
 *   the constraints and boundaries the user gave;
 *   from round 2 on, a "Decided so far" list: each earlier objection and the user's answer, one line each;
-*   a GoldfishContext list of repo files the idea touches, as in `stages/design-review.md`.
+*   a GoldfishContext list only of repo files the user named. The lead does not guess which files an idea touches: the BRAINSTORM personas search the code themselves, and a guessed list would narrow that search.
 
 It does not include the brief or earlier lens reports, so each lens stays a goldfish.
 
@@ -153,7 +155,9 @@ It does not include the brief or earlier lens reports, so each lens stays a gold
 | `implementation_readiness` | `ir` | migration and compatibility | idea changes stored data, formats or a public interface |
 | `codebase_details` | `cd` | observability and debugging | idea adds a long-running or background process |
 
-Run id: `bs-<name12>-r<k>-<code>`, where `<name12>` is `<name>` cut to 12 characters without a trailing `-`. At most two runs at once (the two sandbox slots). A `sandbox: no free slot` error means another session is using the slots: wait for a run to finish and start again; it is not a failed lens. Failed runs follow `stages/design-review.md` "Failed reviewers": retry once, then `-From 2` if the role has a second candidate, else **not run**. After copying each `reviewFile`, the lead runs `delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId <id>`.
+`style` also has a BRAINSTORM section, but upstream's seven-lens swarm leaves it out, and so does this skill: it judges wording, not the idea.
+
+Run id: `bs-<name>-r<k>-<code>`, with the full `<name>` (at most 41 characters, within `delegate.ps1`'s 49). `feature`'s 12-character cut is not used: many briefs can exist at once, and two names sharing a 12-character prefix would share run folders and worktrees. At most two runs at once (the two sandbox slots). A `sandbox: no free slot` error is not a failed lens. If one of this round's own runs is live, wait for it to finish and start again. Otherwise another session holds the slots: retry up to 3 times, a minute apart, then pause the round and tell the user. Failed runs follow `stages/design-review.md` "Failed reviewers": retry once, then `-From 2` if the role has a second candidate, else **not run**. After copying each `reviewFile`, the lead runs `delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId <id>`.
 
 Before a round starts, the lead says in one line which lenses run, on which models, and how many runs that is.
 
@@ -168,17 +172,17 @@ A finding the lead leaves out of the brief is listed under the round in `## Lens
 
 ### Resume
 
-"Continue the brainstorm" (on `<name>`, or the only folder under `.xagent/brainstorm/` without a committed `docs/briefs/<name>.md`) reads the brief and the latest `r<k>/` folder. If `concept.md` exists and some lens reports are missing, it reruns only those. If all reports exist and the brief's `## Lens Runs` lacks round `<k>`, it synthesizes. Otherwise it continues at Step 3.
+"Continue the brainstorm" (on `<name>`, or the only folder under `.xagent/brainstorm/` without a committed `docs/briefs/<name>.md`) reads the brief and the latest `r<k>/` folder. If `concept.md` exists and a lens on its `Lenses:` line has no report, it reruns only those. If all reports exist and the brief's `## Lens Runs` lacks round `<k>`, it synthesizes. Otherwise it continues at Step 3.
 
 ### Finalize and handoff
 
-When the user approves the brief, the lead copies it to `docs/briefs/<name>.md` and commits it alone, with the message `docs: brief <name>`. On a branch other than the default branch, it asks once first, because `feature new` branches from `main` and will not see a brief committed elsewhere. The handoff question offers, in plain words: design it as a feature now, keep refining, or keep the brief for later. Upstream's RFC option is dropped (Non-Goals).
+When the user approves the brief on `main`, the lead copies it to `docs/briefs/<name>.md` and commits it alone, with the message `docs: brief <name>`. On any other branch it commits nothing: `feature new` branches from `main`, so a brief committed elsewhere would not reach the feature. The approved brief stays at `.xagent/brainstorm/<name>/concepts_brief.md`, the lead says so, and `feature` commits it onto the feature branch (as `docs/features/<name>/brief.md`) when it uses it. The handoff question offers, in plain words: design it as a feature now, keep refining, or keep the brief for later. Upstream's RFC option is dropped (Non-Goals).
 
 "Design it as a feature now" starts `feature` with `<name>` as the proposed feature name.
 
 ### Changes to `feature`
 
-*   **`stages/design.md`, new section "Starting from a brief".** After `new`, if `docs/briefs/<name>.md` exists (or the user names a brief), pass it to `egm-draft` as its Context File. Step 1's confirmation then quotes the brief's Overview and Goals instead of asking for them. Step 6.1 compares the draft against it. A brief and an existing design doc are not combined: an adopted design doc wins, and the brief is GoldfishContext for review.
+*   **`stages/design.md`, new section "Starting from a brief".** After `new`, look for the brief in this order: a brief the user names; `docs/briefs/<name>.md` on the feature branch; `.xagent/brainstorm/<name>/concepts_brief.md` (the local copy of a brief approved off `main`, which is then copied to `docs/features/<name>/brief.md` and committed with `feature.ps1 commit-records`, which commits only `docs/features/<name>/`). Pass it to `egm-draft` as its Context File. Step 1's confirmation then quotes the brief's Overview and Goals instead of asking for them. Step 6.1 compares the draft against it. A brief and an existing design doc are not combined: an adopted design doc wins, and the brief is not used. It is not given to the review lenses either: comparing the design with the brief is the lead's Step 6.1 check, not a goldfish's.
 *   **`SKILL.md` routing.** "Let's brainstorm X" goes to the `Must not fire` row, and the frontmatter description says so, so `feature` does not start on a brainstorm request.
 
 ### Installation
@@ -248,7 +252,7 @@ It would compute paths and run ids, list missing lens reports on resume, and com
 ### Future Improvements
 
 *   **`brainstorm.ps1`** (Alternative F), if the live trial shows resume or run naming going wrong in skill text.
-*   **Brainstorm lenses on their own roles.** If design-review models turn out poor at ideation, add a `brainstormLenses` map to `models.json`. Today both modes share `lenses`.
+*   **Brainstorm lenses on their own roles.** If a live-trial or later note in `docs/test-plan.md` records that a lens gave no usable ideas in brainstorm mode, add a `brainstormLenses` map to `models.json` for that lens. Today both modes share `lenses`.
 *   **Plugin packaging.** `brainstorm` reads the vendored EGM copy under `skills/feature/egm/` and runs lenses through `delegate`; one plugin would remove the sibling-folder assumption, as for `feature` (`docs/HANDOFF.md`).
 
 --------------------------------------------------------------------------------
@@ -287,21 +291,21 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 *   **Type / Scope**: Claude Code skill, the whole of the new skill.
 *   **Proposed Changes**:
     *   **Frontmatter**: `name: brainstorm`; a description that fires on "let's brainstorm X", "brainstorm an idea for X", "continue the brainstorm", "approve the brief", and does not fire on "design a feature for X" or a sentence that only mentions brainstorming.
-    *   **Paths and names**: `<skill dir>`, `<delegate dir>` (`<skill dir>/../delegate`), `<egm dir>` (`<skill dir>/../feature/egm`), `<repo>`, `<name>` (kebab-case, `^[a-z0-9][a-z0-9-]{0,30}$`, proposed by the lead and confirmed by the user), `<name12>`, `<work dir>` (`<repo>/.xagent/brainstorm/<name>/`). The same path-translation paragraph as `skills/feature/SKILL.md` for the vendored EGM text (persona and synthesizer paths, skipped `docs/claude.md` and Codex lines). The `delegate.ps1` command form.
+    *   **Paths and names**: `<skill dir>`, `<delegate dir>` (`<skill dir>/../delegate`), `<egm dir>` (`<skill dir>/../feature/egm`), `<repo>`, `<name>` (kebab-case, `^[a-z0-9][a-z0-9-]{0,30}$`, proposed by the lead and confirmed by the user), `<work dir>` (`<repo>/.xagent/brainstorm/<name>/`). The same path-translation paragraph as `skills/feature/SKILL.md` for the vendored EGM text (persona and synthesizer paths, skipped `docs/claude.md` and Codex lines). The `delegate.ps1` command form.
     *   **Follow `<egm dir>/skills/egm-brainstorm/SKILL.md`, with these differences**, one bullet each:
         *   Delegation: no subagents. Lenses are `delegate.ps1` runs as in "Lenses and runs"; the lead does the synthesizer's job.
         *   Step 1 is unchanged (open-ended questions, no structured question tool, readiness gate in plain words). The lead proposes `<name>` at the readiness gate.
-        *   Step 2: the lens table, the one-line launch statement, the concept file, run ids, two at a time, the no-free-slot wait, failed-lens ladder, cleanup, `## Lens Runs`, dropped findings.
+        *   Step 2: the lens table and the `style` note, the one-line launch statement, the concept file with its `Lenses:` line, run ids with the full name, two at a time, the no-free-slot wait, failed-lens ladder, cleanup, `## Lens Runs`, dropped findings.
         *   Brief location: `<work dir>/concepts_brief.md`; the `Name:` line.
-        *   Step 4: approve, copy to `docs/briefs/<name>.md`, commit alone (default-branch check), then the three handoff options in plain words. No RFC option.
+        *   Step 4: approve; on `main`, copy to `docs/briefs/<name>.md` and commit alone; elsewhere, commit nothing and say where the brief is; then the three handoff options in plain words. No RFC option.
     *   **Resume**: the rules in the Technical Plan's "Resume".
-    *   **Council on request**: follow `<delegate dir>/SKILL.md` "Council" with run id `bs-<name12>-c<k>`, question file in `<work dir>`; never unasked.
+    *   **Council on request**: follow `<delegate dir>/SKILL.md` "Council" with run id `bs-<name>-c<k>`, question file in `<work dir>`; never unasked.
     *   **Rules**: never a Claude model for a lens; no slash commands asked of the user; every `-Cleanup` passes `-Repo`; a usage-limit message stops the round and is reported; `sandbox:` errors are reported, not retried.
 
 #### 5. `skills/feature/stages/design.md` (Modify)
 
 *   **Type / Scope**: Stage text.
-*   **Proposed Changes**: A new section "Starting from a brief", between "Starting from an existing doc" and "Draft". After `new`, if `docs/briefs/<name>.md` exists on the feature branch, or the user named a brief, tell the user in one line which brief is used and pass it to `egm-draft` as its Context File: Step 1 confirms from the brief instead of asking, Step 4 takes Alternatives Weighed from it, Step 6.1 compares the draft with it. With an adopted existing doc, the doc wins and the brief joins the review's GoldfishContext. In "Name and create", when a brief is named, propose its `Name:` as the feature name. Also a new difference under "Draft": end the design doc with the project mark below, in place of the template's `*Drafted with EGM*` line and its provenance comment.
+*   **Proposed Changes**: A new section "Starting from a brief", between "Starting from an existing doc" and "Draft". After `new`, if `docs/briefs/<name>.md` exists on the feature branch, or the user named a brief, tell the user in one line which brief is used and pass it to `egm-draft` as its Context File, in the lookup order of the Technical Plan (named brief, `docs/briefs/<name>.md`, then the `.xagent/brainstorm/` copy, copied to `docs/features/<name>/brief.md` and committed with `commit-records` when used): Step 1 confirms from the brief instead of asking, Step 4 takes Alternatives Weighed from it, Step 6.1 compares the draft with it. With an adopted existing doc, the doc wins and the brief is not used, in drafting or in review. In "Name and create", when a brief is named, propose its `Name:` as the feature name. Also a new difference under "Draft": end the design doc with the project mark below, in place of the template's `*Drafted with EGM*` line and its provenance comment.
 
 #### 6. `skills/feature/SKILL.md` (Modify)
 
@@ -316,7 +320,7 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 #### 8. `README.md` (Modify)
 
 *   **Type / Scope**: Project docs.
-*   **Proposed Changes**: Layout table row for `skills/brainstorm/`. The EGM section's "vendored it at commit `b7d9e27`" is stale since the v0.2.0 sync (`95a088f`); correct it. A short "The `brainstorm` skill" section after "The `feature` skill": what it does, that it is optional, where the brief goes. Installation step 2 lists `skills/brainstorm` with the other two. "What we use unchanged" adds `egm-brainstorm`.
+*   **Proposed Changes**: The full README refresh is a separate item in `docs/HANDOFF.md`, done with the version bump after sign-off; this feature adds only its own rows. Layout table row for `skills/brainstorm/`. The EGM section's "vendored it at commit `b7d9e27`" is stale since the v0.2.0 sync (`95a088f`); correct it. A short "The `brainstorm` skill" section after "The `feature` skill": what it does, that it is optional, where the brief goes. Installation step 2 lists `skills/brainstorm` with the other two. "What we use unchanged" adds `egm-brainstorm`.
 
 #### 9. `CHANGELOG.md` (Modify)
 
@@ -328,16 +332,7 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 
 #### 11. `docs/HANDOFF.md` (Modify)
 
-*   **Proposed Changes**: Replace the "Next feature: a brainstorm stage" entry with the done state and the machine setup (junction). The `egm-lite` entry becomes the next item and says to brainstorm it with the new skill.
-
-#### 12. `docs/designs/feature-skill.md`, `model-roles.md`, `sandbox-env.md`, `sandbox-verify.md`, `worker-sandbox.md` (Modify)
-
-*   **Type / Scope**: Published design docs.
-*   **Proposed Changes**: End each with the project mark. In `feature-skill.md` it replaces the `*Drafted with EGM*` line and the provenance comment; the other four have no footer today. The mark:
-
-    ```text
-    *Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
-    ```
+*   **Proposed Changes**: Add the backfill of the project mark to the five existing design docs (`feature-skill.md` replaces its `*Drafted with EGM*` line and provenance comment; the others have no footer) to the README-refresh item, as separate work after this feature (author, 2026-12-04). Replace the "Next feature: a brainstorm stage" entry with the done state and the machine setup (junction). The `egm-lite` entry becomes the next item and says to brainstorm it with the new skill.
 
 ### Verification Plan
 
@@ -351,7 +346,7 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 1. **`delegate.ps1 -Mode` with its tests and `SKILL.md` row** (files 1–3). Independent; the only code change.
 2. **`skills/brainstorm/SKILL.md`** (file 4). Depends on 1 for the command line.
 3. **`feature` changes** (files 5–6). Independent of 1–2; the brief format they read is fixed by this design.
-4. **Docs** (files 7–12), after 1–3.
+4. **Docs** (files 7–11), after 1–3.
 5. **Junction, routing check and live trial**, at sign-off.
 
 --------------------------------------------------------------------------------
