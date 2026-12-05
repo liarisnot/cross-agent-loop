@@ -26,3 +26,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T06:31:44Z [gate] plan-approved: "approve the plan and build it"
 - 2026-12-05T06:31:44Z [decision] checkin: on-problems
 - 2026-12-05T06:31:45Z [stage] plan -> build
+- 2026-12-05T06:52:27Z [fix-up] feature-text: 1 files, 1 lines - removed a comment line the worker added to satisfy a broken check (form feed in place of the backtick in feature)
