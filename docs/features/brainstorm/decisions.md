@@ -10,3 +10,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T04:59:42Z [dismiss] structural p7 #3 (part): 'Rejected by author' needs no link — the standard requires a link only for a rejection attributed to a maintainer; the concrete trade-offs for D, E, F were added
 - 2026-12-05T04:59:43Z [decision] design p7: brief name uses feature's 31-char pattern; agy brainstorm runs drop --json-schema (Alternative G); default branch stays main, matching feature.ps1 new
 - 2026-12-05T05:05:00Z [dismiss] zoom_out p8 #1 project mark and #3 optional lenses on request: settled by the author at phase 5 (option c; D3 kept); not reopened
+- 2026-12-05T05:16:01Z [decision] design p9: agy brainstorm runs use a one-field brainstorm.schema.json (report), reversing the p7 no-schema choice — probe P1 showed agy plan mode without a schema writes a plan file instead of answering (codebase_details, Gemini)
