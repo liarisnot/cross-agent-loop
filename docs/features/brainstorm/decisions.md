@@ -32,3 +32,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T08:29:55Z [decision] host run: delegate-mode, approved: yes go ahead
 - 2026-12-05T09:03:38Z [decision] host runs: standing approval for this build, approved: yes you have the standing approval for the host runs
 - 2026-12-05T09:03:39Z [decision] host run: phase 1, approved: standing approval for this build
+- 2026-12-05T09:19:54Z [fix-up] brainstorm-skill: 1 files, 5 lines - feature paths via <feature dir> (repo-relative paths break in other repos), dropped a delegate.ps1 line number, 'problem stops' reworded
