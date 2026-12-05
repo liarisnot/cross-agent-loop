@@ -35,10 +35,14 @@
     $env:XAGENT_LOG_DIR (default %LOCALAPPDATA%\xagent)\runs.jsonl   (one line per run)
   .xagent/ is added to the repo's .git/info/exclude (not to .gitignore).
 
+.PARAMETER Mode
+  review (default) or brainstorm; brainstorm needs -Profile review and sends a feature concept instead of a document, with no standard.
+
 .EXAMPLE
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile D:\proj\.xagent\tasks\add-mul.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile review1.md -Resume <session_id>
   pwsh -NoProfile -File delegate.ps1 -Profile review -Persona zoom_out -Repo D:\proj -TaskId r1-zo -TaskFile t.md
+  pwsh -NoProfile -File delegate.ps1 -Profile review -Mode brainstorm -Persona zoom_out -Repo D:\proj -TaskId bs-zo -TaskFile concept.md
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Profile council -Seat a -Repo D:\proj -TaskId c1 -TaskFile q.md
   pwsh -NoProfile -File delegate.ps1 -Cleanup -Repo D:\proj -TaskId add-mul
   pwsh -NoProfile -File delegate.ps1 -Agent cursor -Repo D:\proj -TaskId add-mul -TaskFile t.md -NoSandbox
@@ -84,6 +88,9 @@ param(
 
     [Parameter(ParameterSetName = 'Run')]
     [ValidatePattern('^[A-Za-z0-9._-]+\.md$')] [string]$Standard,   # review: a file in personas/ (default: personas/standards.json)
+
+    [Parameter(ParameterSetName = 'Run')]
+    [ValidateSet('review', 'brainstorm')] [string]$Mode = 'review',
 
     [Parameter(ParameterSetName = 'Run')]
     [string[]]$TargetFile,                             # extra files copied into the worktree's .xagent/
@@ -875,6 +882,12 @@ if ($Agent -eq 'agy' -and $PSBoundParameters.ContainsKey('Model')) {
         Fail '-Agent agy: read-only profiles only (P7)'
     }
 }
+if ($Mode -eq 'brainstorm' -and $Profile -ne 'review') {
+    Fail '-Mode brainstorm requires -Profile review'
+}
+if ($Mode -eq 'brainstorm' -and $PSBoundParameters.ContainsKey('Standard')) {
+    Fail '-Standard does not apply to -Mode brainstorm'
+}
 if (-not $TaskFile) { Fail '-TaskFile is required' }
 if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { Fail "-TaskFile not found: $TaskFile" }
 $TaskFile = (Resolve-Path -LiteralPath $TaskFile).Path
@@ -1002,13 +1015,15 @@ if ($isReview) {
     if (-not (Test-Path $personaFile)) { Fail "Persona not found: $personaFile" }
     # standard: -Standard, else the persona's default in personas/standards.json, else none
     $std = $Standard
-    if (-not $std) {
-        $stdMap = Get-Content -Raw -LiteralPath (Join-Path $skillDir 'personas\standards.json') | ConvertFrom-Json
-        if ($stdMap.PSObject.Properties[$Persona]) { $std = $stdMap.$Persona }
-    }
-    if ($std) {
-        $stdFile = Join-Path $skillDir "personas\$std"
-        if (-not (Test-Path -LiteralPath $stdFile)) { Fail "Standard not found: $stdFile" }
+    if ($Mode -ne 'brainstorm') {
+        if (-not $std) {
+            $stdMap = Get-Content -Raw -LiteralPath (Join-Path $skillDir 'personas\standards.json') | ConvertFrom-Json
+            if ($stdMap.PSObject.Properties[$Persona]) { $std = $stdMap.$Persona }
+        }
+        if ($std) {
+            $stdFile = Join-Path $skillDir "personas\$std"
+            if (-not (Test-Path -LiteralPath $stdFile)) { Fail "Standard not found: $stdFile" }
+        }
     }
 }
 
@@ -1102,13 +1117,18 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 # Unique file name per run: a resumed worker must not assume it already read it.
 $taskName = "task-$stamp.md"
 if ($isReview) {
-    $parts = @((Get-Content -Raw -LiteralPath $personaFile), "`n---`n# Caller parameters`n`nMode: REVIEW`n")
-    if ($stdFile) {
-        $parts += "Target Standard (follow it; this is the standard the persona refers to, including any resources/document_standards/ path):`n`n" + (Get-Content -Raw -LiteralPath $stdFile)
+    if ($Mode -eq 'brainstorm') {
+        $parts = @((Get-Content -Raw -LiteralPath $personaFile), "`n---`n# Caller parameters`n`nMode: BRAINSTORM`n")
+        $parts += "`n---`n# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)`n`n" + (Get-Content -Raw -LiteralPath $TaskFile)
+    } else {
+        $parts = @((Get-Content -Raw -LiteralPath $personaFile), "`n---`n# Caller parameters`n`nMode: REVIEW`n")
+        if ($stdFile) {
+            $parts += "Target Standard (follow it; this is the standard the persona refers to, including any resources/document_standards/ path):`n`n" + (Get-Content -Raw -LiteralPath $stdFile)
+        }
+        # Preflight reviewers see the task file but not what the harness adds when a worker runs it (dogfood D4).
+        $parts += "Harness context: if the target is a worker task file, the worker that runs it also receives this fixed instruction from the harness, so do not report its contents as missing from the task: `"$contract`" The worker runs in an isolated git worktree of this repository, in PowerShell on Windows."
+        $parts += "`n---`n# Target document (review this; the repository is available read-only for context)`n`n" + (Get-Content -Raw -LiteralPath $TaskFile)
     }
-    # Preflight reviewers see the task file but not what the harness adds when a worker runs it (dogfood D4).
-    $parts += "Harness context: if the target is a worker task file, the worker that runs it also receives this fixed instruction from the harness, so do not report its contents as missing from the task: `"$contract`" The worker runs in an isolated git worktree of this repository, in PowerShell on Windows."
-    $parts += "`n---`n# Target document (review this; the repository is available read-only for context)`n`n" + (Get-Content -Raw -LiteralPath $TaskFile)
     Set-Content -LiteralPath (Join-Path $xDir $taskName) -Value ($parts -join "`n")
 } else {
     Copy-Item -LiteralPath $TaskFile -Destination (Join-Path $xDir $taskName) -Force
@@ -1127,7 +1147,10 @@ $councilContract = 'This is a READ-ONLY consultation: do NOT create, modify or d
             'You may read any file in this repository for context. Think independently and be candid; disagreement is valuable, agreement for its own sake is not. ' +
             'Critique first: find the weakest points, edge cases and blind spots before affirming anything; earn your agreement. No flattery or validating adjectives. ' +
             'Reply ONLY with a JSON object with keys: position, reasoning, risks (array), objections (array), missed_considerations (array), confidence (low|medium|high), would_change_mind_if, changed_position (boolean).'
-$prompt = if ($isReview) {
+$prompt = if ($isReview -and $Mode -eq 'brainstorm') {
+    "Read .xagent/$taskName. It starts with your reviewer persona and instructions, followed by the caller parameters and a feature concept.$targetNote " +
+    "Follow the persona's BRAINSTORM instructions exactly. This is READ-ONLY: do not create, modify or delete files. Reply with your full brainstorm report as your final message."
+} elseif ($isReview) {
     "Read .xagent/$taskName. It starts with your reviewer persona and instructions, followed by the caller parameters and the target document.$targetNote " +
     'Follow the persona exactly. This is READ-ONLY: do not create, modify or delete files. Reply with your full review report as your final message.'
 } elseif ($readOnly -and $Resume) {
@@ -1171,7 +1194,9 @@ switch ($Agent) {
     }
     'agy' {
         # D4: only these flags. The schema is copied beside the task file and named relative to the worktree.
-        $schemaName = if ($isReview) { 'review.schema.json' } else { 'council.schema.json' }
+        $schemaName = if ($isReview) {
+            if ($Mode -eq 'brainstorm') { 'brainstorm.schema.json' } else { 'review.schema.json' }
+        } else { 'council.schema.json' }
         Copy-Item -LiteralPath (Join-Path $skillDir $schemaName) -Destination (Join-Path $xDir $schemaName) -Force
         $cliArgs = @('-p', $prompt, '--output-format', 'json', '--json-schema', ".xagent/$schemaName", '--model', $Model, '--mode', 'plan')
         if ($Resume) { $cliArgs += @('--conversation', $Resume) }
@@ -1390,8 +1415,20 @@ try {
     Add-Content -LiteralPath (Join-Path $logDir 'runs.jsonl') -Value ($rec | ConvertTo-Json -Compress -Depth 4)
 } catch { }
 
+$isBrainstorm = ($isReview -and $Mode -eq 'brainstorm')
+$brainstormReportText = $null
+if ($isBrainstorm) {
+    if ($result -and $result.PSObject.Properties['report']) { $brainstormReportText = [string]$result.report }
+    else { $brainstormReportText = [string]$finalText }
+}
+
 $reviewFile = $null
-if ($isReview -and ($finalText -or $result)) {
+if ($isBrainstorm) {
+    if (-not [string]::IsNullOrWhiteSpace($brainstormReportText)) {
+        $reviewFile = "$logBase.review.md"
+        Set-Content -LiteralPath $reviewFile -Value "<!-- persona: $Persona | agent: $Agent | model: $Model -->`n$brainstormReportText"
+    }
+} elseif ($isReview -and ($finalText -or $result)) {
     # full report goes to a file: read it in sections (headroom compresses long tool output)
     $reviewFile = "$logBase.review.md"
     $body = $finalText
@@ -1438,10 +1475,14 @@ if ($Agent -ceq 'agy' -and -not $timedOut -and $exitCode -eq 0 -and $cliStatus -
     if ($j -and $j.PSObject.Properties['denied_actions'] -and $j.denied_actions) { $denied = @($j.denied_actions | ForEach-Object { [string]$_.action }) }
     $agyNoOutputError = if ($denied.Count -gt 0) { "agy: no output (denied: $($denied -join ', '))" } else { 'agy: no output' }
 }
+$brainstormEmptyError = $null
+if ($isBrainstorm -and -not $timedOut -and $exitCode -eq 0 -and -not $violation -and [string]::IsNullOrWhiteSpace($brainstormReportText)) {
+    $brainstormEmptyError = 'brainstorm: empty report'
+}
 $runOk = if ($Agent -ceq 'agy') {
-    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS' -and -not $agyNoOutputError)
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and $cliStatus -ceq 'SUCCESS' -and -not $agyNoOutputError -and -not $brainstormEmptyError)
 } else {
-    (-not $timedOut -and $exitCode -eq 0 -and -not $violation)
+    (-not $timedOut -and $exitCode -eq 0 -and -not $violation -and -not $brainstormEmptyError)
 }
 
 $summaryOut = @{
@@ -1478,7 +1519,9 @@ $summaryOut = @{
 }
 if ($agyQuotaStopError) { $summaryOut['error'] = $agyQuotaStopError }
 elseif ($agyNoOutputError) { $summaryOut['error'] = $agyNoOutputError }
+elseif ($brainstormEmptyError) { $summaryOut['error'] = $brainstormEmptyError }
 if ($waitingForAgySec -gt 0) { $summaryOut['waitingForAgySec'] = [int]$waitingForAgySec }
+if ($isReview) { $summaryOut['mode'] = $Mode }
 Out-Summary $summaryOut
 } finally {
     if ($agyMutexHeld -and $null -ne $agyMutex) {
