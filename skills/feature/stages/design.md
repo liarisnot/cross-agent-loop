@@ -10,7 +10,7 @@ When this file applies: the stage is `design`, or the user asked to design a fea
 
 If no feature is selected:
 
-1. List `docs/briefs/` and `.xagent/brainstorm/`. A brief matches when its `Name:` or title fits the request, or the user names it. Propose a short name from the request, or a matching brief's `Name:`. Lowercase kebab-case, matching `^[a-z0-9][a-z0-9-]{0,30}$`. For example, `export` for "an export-to-PDF feature".
+1. List `docs/briefs/` and `.xagent/brainstorm/`. A brief matches when its `Name:` or title fits the request, or the user names it. When a brief matches, propose its `Name:`; otherwise propose a short name from the request. Lowercase kebab-case, matching `^[a-z0-9][a-z0-9-]{0,30}$`. For example, `export` for "an export-to-PDF feature".
 2. Ask the user to confirm or change it.
 3. On a clear name, run `feature.ps1 new -Repo <repo> -Name <proposed name>`. When the user brought an existing design (see [Starting from an existing doc](#starting-from-an-existing-doc)), add `-DesignDoc <its repo-relative path>`. When the repo keeps its designs in another folder (for example `docs/design/`), you may also pass `-DesignDoc <that folder>/<name>.md` for a new doc.
 
@@ -42,7 +42,7 @@ When the brief comes from `.xagent/brainstorm/<name>/concepts_brief.md`, copy it
 
 When `docs/briefs/<name>.md` exists and an approved local copy differs from it, ask which one to use (the local one is a newer brainstorm of the same name). For the local one, replace the committed file the same way.
 
-Tell the user in one line which brief is used. Pass it to `egm-draft` as its Context File: Step 1 confirms from the brief's Overview and Goals instead of asking; Step 4 takes Alternatives Weighed from it; Step 6.1 compares the finished draft with it. An adopted existing doc wins, and the brief is not used, in drafting or in review.
+Tell the user in one line which brief is used. Pass it to `egm-draft` as its Context File: Step 1 confirms from the brief's Overview and Goals instead of asking; Step 4 takes Alternatives Weighed from it; Step 6.1 compares the finished draft with it. The brief is the lead's input only: never give it to design-review lenses, in their task files or as GoldfishContext. An adopted existing doc wins, and the brief is not used, in drafting or in review.
 
 ## Draft
 

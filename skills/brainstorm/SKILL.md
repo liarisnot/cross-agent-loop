@@ -46,7 +46,7 @@ For round `<k>` write `<work dir>/r<k>/concept.md`:
 - `## Hypothesis` — the confirmed hypothesis
 - `## Constraints and boundaries` — what the user gave
 - `## Decided so far` — from round 2 on, one line per earlier objection and the user's answer
-- `GoldfishContext (read-only):` — only repo paths the user named, one per line, optionally with a note in parentheses. Do not guess which files an idea touches; BRAINSTORM personas search the code themselves.
+- `GoldfishContext (read-only):` — only if the user named repo paths: those paths, one per line, relative to the repo root, optionally with a note in parentheses. Do not guess which files an idea touches; BRAINSTORM personas search the code themselves.
 
 The concept file is the whole of what a lens is told about the idea. It does not include the brief or earlier lens reports.
 

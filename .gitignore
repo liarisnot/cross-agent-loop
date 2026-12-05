@@ -12,3 +12,6 @@ sandbox.xagent/
 
 # usage log moved to %LOCALAPPDATA%/xagent (never commit it)
 benchmarks/runs.jsonl
+
+# Python bytecode
+__pycache__/
