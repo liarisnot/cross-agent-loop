@@ -3,5 +3,12 @@
   "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/brainstorm.md",
-  "gates": {}
+  "gates": {
+    "design-locked": {
+      "at": "2026-12-05T05:52:01Z",
+      "quote": "yes let's lock now and move on",
+      "sha": "bdfae7a0572d6a3cb20bcc8a5305aa230272d6e8",
+      "designBlob": "fa180ef3df3a980f6fcbb6bebaf54ddf15e1ca02"
+    }
+  }
 }
