@@ -1,6 +1,6 @@
 {
   "name": "brainstorm",
-  "stage": "design",
+  "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/brainstorm.md",
   "gates": {}
