@@ -7,3 +7,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T04:50:17Z [dismiss] zoom_out p5 #7: optional lenses only on user request — author keeps D3; the lead states the lens count before launch, where the user can veto
 - 2026-12-05T04:50:18Z [decision] zoom_out p5 #4 project mark: option (c) — keep the stages/design.md rule here; backfill of the five existing design docs moves to the README-refresh item
 - 2026-12-05T04:51:36Z [dismiss] comprehension p6 #13 (how skill firing works) and #14 (restate feature-skill G1 inline): Nits; the doc states the rule in words and links its source
+- 2026-12-05T04:59:42Z [dismiss] structural p7 #3 (part): 'Rejected by author' needs no link — the standard requires a link only for a rejection attributed to a maintainer; the concrete trade-offs for D, E, F were added
