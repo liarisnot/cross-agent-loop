@@ -41,3 +41,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T19:27:12Z [fix-up] signoff drift: 5 files - brief kept from review lenses, GoldfishContext only-if-named and repo-relative, matching brief name proposed first, 3 stale HANDOFF lines, pyc removed and __pycache__ ignored
 - 2026-12-05T19:27:12Z [decision] drift: agy brainstorm run with no result and no text keeps agy: no output (names denied tools) instead of brainstorm: empty report; both fail with no report; noted in as-built.md
 - 2026-12-05T19:27:15Z [decision] host run: signoff full suite after drift fixes, approved: standing approval for this build
+- 2026-12-05T19:49:51Z [gate] signed-off: "sign off"

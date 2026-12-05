@@ -14,6 +14,11 @@
       "at": "2026-12-05T06:31:44Z",
       "quote": "approve the plan and build it",
       "sha": "929ab8631166a7adfc1a9d6d9d83eb39ce08f2bb"
+    },
+    "signed-off": {
+      "at": "2026-12-05T19:49:51Z",
+      "quote": "sign off",
+      "sha": "37e6969dba17cbe68f87ab329dab7efac83330f0"
     }
   },
   "summary": "Build docs/designs/brainstorm.md (locked 2026-12-04, gate bdfae7a) in the design's Order. Phase 1 runs two tasks in parallel on disjoint files: delegate-mode, the only script change (design files 1-4: delegate.ps1 -Mode brainstorm, brainstorm.schema.json, fake agy and fake Cursor branches, Pester tests, delegate SKILL.md rows), and feature-text (files 6-7, which the design's Order calls independent of 1-2). Phase 2 is skills/brainstorm/SKILL.md (file 5), which names the command phase 1 fixes. Phase 3 is docs and the bench.py grouping (files 8-13). delegate-mode is one cohesive task even though it is large (about a dozen touch points plus eight test cases): the script change and the tests that prove it cannot be tested apart, so it is not split for size. Lead steps, not tasks: the junction ~/.claude/skills/brainstorm -> skills/brainstorm, the routing check, python benchmarks/bench.py usage run on the host (REPORT.md not committed), and the live trial (brainstorm egm-lite with at least one agy lens, one interrupted resume, approve, then feature drafts from the brief) at sign-off. Deviations from the locked design: delegate-mode also changes skills/delegate/tests/fixtures/fake-cursor/index.js (a FAKE_CURSOR_REPLY switch), which design file 3 did not list; the Cursor brainstorm tests it requires cannot pass without it.  The skills folder is linked to this checkout, so each merge changes the live delegate and feature skills; nothing in this feature changes how the lead's own review commands run (-Mode defaults to review). Phase tests run through -SandboxRun. Inside the container the Cursor-launch tests self-skip (Get-LaunchSkipReason -Kind Cursor), and that is where most of delegate-mode's cases live, so the lead runs delegate-mode's acceptance check once on the host (feature.ps1 verify -OnHost with the user's approval, logged as a host run) before merging it; the last phase's full suite also runs once on the host, as before.",
