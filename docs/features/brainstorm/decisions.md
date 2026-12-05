@@ -16,3 +16,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T05:27:30Z [dismiss] zoom_out d2-p5 #4 (part): line anchors in file 1 kept — implementation_readiness p9 relied on them and found them accurate; the failure ladder is now cited, not restated
 - 2026-12-05T05:36:46Z [dismiss] d2 p6/p7 nits not applied: comprehension #9 scratch/, #11 plugin-root layouts; structural #1 Architecture as H3, #4 Alternatives D/G layout; design_critic nit runs.jsonl mode (bench.py file 13 groups bs- runs already)
 - 2026-12-05T05:49:42Z [dismiss] zo-p8 d2 #1 (publish briefs only on main, drop feature-side copy): kept the round-1 design; switching branches mid-session risks a dirty tree, and the copies it found inconsistent (zo #2, cd-p9) are now aligned
+- 2026-12-05T05:49:42Z [dismiss] zo-p8 d2 #4 (move the Draft-stage project mark into the backfill item): author chose option (c), stage rule stays
