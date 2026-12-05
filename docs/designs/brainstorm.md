@@ -385,10 +385,20 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 
 *   **Proposed Changes**: Add the backfill of the project mark to the five existing design docs (`feature-skill.md` replaces its `*Drafted with EGM*` line and provenance comment; the others have no footer) to the README-refresh item, as separate work after this feature (author, 2026-12-04). Replace the "Next feature: a brainstorm stage" entry with the done state and the machine setup (junction). The `egm-lite` entry becomes the next item and says to brainstorm it with the new skill.
 
+#### 13. `benchmarks/bench.py` (Modify)
+
+*   **Type / Scope**: Python script, the `usage` report (`python benchmarks/bench.py usage`, which writes `benchmarks/REPORT.md`).
+*   **Proposed Changes**:
+    *   "By feature" table: a run with no `feature` whose `taskId` starts with `bs-` is grouped as `(brainstorm skill)`, not as "no feature". Brainstorm lens runs pass no `-Feature` on purpose (so `feature`'s cap of 2 does not count them), and without this they would be mixed in with direct `delegate` use.
+    *   "By model and role" table: the key becomes `<agent>/<model> (<profile>)`, so Gemini runs through `agy` are told apart from Cursor runs.
+    *   Notes: the `agy` note ("trial runs from before the Antigravity policy check") becomes: `agy` rows from 2026-12-04 on are read-only lenses and council seats under the 2026-12-01 terms (`docs/designs/model-roles.md`); earlier `agy` rows are the pre-T0 trials. "Tokens are as the Cursor CLI reports them" names both CLIs.
+    *   `REPORT.md` itself is regenerated with the release, not in this feature (`docs/HANDOFF.md` README-refresh item).
+
 ### Verification Plan
 
 *   **Unit tests**: `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` (the new tests and the existing review tests). The full `delegate` and `feature` suites still pass. Pester is the only executable gate; the skill and stage text are checked by the manual steps below.
 *   **Static checks**: none beyond Pester (the repo has no linter).
+*   **Report check (manual)**: `python benchmarks/bench.py usage` runs without error on this machine's log; the "By feature" table has a `(brainstorm skill)` row once a brainstorm has run, and the model table shows `agy/gemini-4-neon-medium (review)`. The regenerated `REPORT.md` is not committed in this feature.
 *   **Routing check (manual)**: in a fresh session, "let's brainstorm X" starts `brainstorm`; "design a feature for X" starts `feature`; "this brainstorm was useful" starts nothing.
 *   **Live trial (manual)**: brainstorm the `egm-lite` light path end to end, with at least one `agy` lens (`design_critic`), interrupt it once mid-round and resume (CUJ 3), approve the brief, then start its design with `feature` and check that the overview is drafted from the brief without re-asking (CUJ 1). Record in `docs/test-plan.md`.
 
@@ -397,7 +407,7 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 1. **`delegate.ps1 -Mode`, its schema, tests and `SKILL.md` rows** (files 1–4). The only code change. Done when `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` passes, new and existing tests.
 2. **`skills/brainstorm/SKILL.md`** (file 5). Depends on 1 for the command line. Done when the frontmatter has only `name` and `description` (no `disable-model-invocation`), the lens launch line is as quoted in file 5, and each difference bullet in file 5 is present; CUJs 1–4 are walked at sign-off.
 3. **`feature` changes** (files 6–7). Independent of 1–2; the brief format they read is fixed by this design. Done when "Starting from a brief" sits between "Starting from an existing doc" and "Draft", and `skills/feature/SKILL.md`'s description contains the brainstorm exclusion; the full `feature` suite still passes.
-4. **Docs** (files 8–12), after 1–3. Done when the full `delegate` and `feature` suites pass on the branch.
+4. **Docs and report script** (files 8–13), after 1–3. Done when the full `delegate` and `feature` suites pass on the branch.
 5. **Junction, routing check and live trial**, at sign-off.
 
 --------------------------------------------------------------------------------
