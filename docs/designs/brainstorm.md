@@ -190,3 +190,55 @@ A junction `~/.claude/skills/brainstorm` to `skills/brainstorm`, like `feature` 
 *   **Pester (`skills/delegate/tests/DelegateLaunch.Tests.ps1`):** `-Mode brainstorm` writes `Mode: BRAINSTORM`, no Target Standard and the concept heading into the task file; `-Mode brainstorm` with `-Profile code` fails with one JSON line; the default stays `Mode: REVIEW`.
 *   **Live trial:** brainstorm the next feature (the `egm-lite` light path) end to end with the new skill, then start its design with `feature` and check CUJ 1's "Then". Record findings in `docs/test-plan.md`.
 *   **Routing check:** "let's brainstorm X" in a fresh session starts `brainstorm`, not `feature`; "design a feature for X" still starts `feature`.
+
+## Alternatives Considered
+
+### Alternative A: A brainstorm stage inside `feature`
+
+The plan in `docs/designs/feature-skill.md` Future Improvements: a stage before `design`, with the brief kept in `docs/features/<name>/`.
+
+*   **Pros**: One skill, one entry point. The brief is on the feature branch from the start, and `feature.ps1 status` could report the brainstorm.
+*   **Cons**: Every brainstorm creates a feature branch and state, and blocks starting any other feature while it runs (`new` refuses when another feature is in progress). An idea that is dropped, or turns out small enough for `delegate` alone, leaves an abandoned feature behind. `feature.ps1` needs a new stage, a schema change and tests.
+*   **Reason for Rejection**: Rejected by author (2026-12-04): a separate skill lets each user pick the parts they want, and a brief should not need a feature.
+
+### Alternative B: Use the installed plugin's `/egm:egm-brainstorm` as it is
+
+*   **Pros**: No code. Upstream maintains it.
+*   **Cons**: It needs a typed slash command (`disable-model-invocation: true`). Its lenses are Claude subagents, which spend Claude quota and add no second model family. Its brief lands in the working folder or `scratch/`, where `feature` does not look.
+*   **Reason for Rejection**: Rejected by author: it breaks the plain-language rule and the "no Claude quota on review" goal (`docs/designs/feature-skill.md` G1 and The Problem).
+
+### Alternative C: Claude subagents for the lenses, inside the new skill
+
+The new skill would spawn the personas with Claude Code's `Agent` tool (as the `egm:*` agent types), not through `delegate.ps1`.
+
+*   **Pros**: No change to `delegate.ps1`. Faster: no worktree, no sandbox, no Cursor start-up.
+*   **Cons**: Spends Claude quota, and every lens is Claude, the same family as the lead, so the critique shares the lead's blind spots. The repo rule "never use a Claude model for a worker or a goldfish" (`skills/feature/SKILL.md`) would need an exception.
+*   **Reason for Rejection**: Rejected by author: other model families are the point of the goldfish lenses in this repo.
+
+### Alternative D: The brief stays local, or goes straight to `docs/designs/`
+
+*   **Pros**: Local only: nothing is committed. `docs/designs/`: `feature` adopts it with `new -DesignDoc` and no new section in `stages/design.md`.
+*   **Cons**: Local only: lost with the clone and not on record, so CUJ 2 breaks. `docs/designs/`: the brief's five headings become the design's headings, `stages/design.md` then runs a gap check instead of a draft, and `egm-draft` Step 6.1 has no brief to compare against.
+*   **Reason for Rejection**: Rejected by author (D1).
+
+### Alternative E: All seven lenses every round
+
+Upstream's behaviour.
+
+*   **Pros**: No judgement call about which lenses apply. Matches the vendored text.
+*   **Cons**: Seven runs, two at a time, is about four waves per round. Three of the themes (observability for on-call, schema migration, team-facing user experience) rarely apply to a local developer tool, and their reports would be mostly noise to synthesize.
+*   **Reason for Rejection**: Rejected by author (D3). "Run all lenses" keeps it available.
+
+### Alternative F: A `brainstorm.ps1` helper script
+
+It would compute paths and run ids, list missing lens reports on resume, and commit the brief.
+
+*   **Pros**: Resume and naming would be tested code, not skill text the lead follows.
+*   **Cons**: A new script needs its own allow rule, tests and maintenance. The skill's state is a handful of files whose presence answers every resume question.
+*   **Reason for Rejection**: Rejected by author (D4). Revisit if the live trial shows the lead getting resume wrong.
+
+## Non-Functional Requirements
+
+*   **Cost.** A round of three lenses is three Cursor (or `agy`) review runs from the shared allowance, about the size of three design-review lenses. A full seven-lens round is seven. The lead states the count before each round (G3). No Claude subagents are spawned.
+*   **Time.** Two runs at a time: a three-lens round is two waves.
+*   **Privacy.** The concept file and lens reports stay in `.xagent/` (gitignored). Only the approved brief is committed, so the user reads what goes into the repo before it does (the repo is public).
