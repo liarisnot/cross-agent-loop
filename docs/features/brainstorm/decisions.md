@@ -31,3 +31,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T07:11:24Z [fix-up] delegate-mode: 1 files, 6 lines - moved the .PARAMETER Mode help block below the DESCRIPTION's Layout text, before .EXAMPLE
 - 2026-12-05T08:29:55Z [decision] host run: delegate-mode, approved: yes go ahead
 - 2026-12-05T09:03:38Z [decision] host runs: standing approval for this build, approved: yes you have the standing approval for the host runs
+- 2026-12-05T09:03:39Z [decision] host run: phase 1, approved: standing approval for this build
