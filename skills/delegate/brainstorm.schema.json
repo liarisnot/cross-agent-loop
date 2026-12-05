@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "report": { "type": "string", "description": "Your full brainstorm report in Markdown, in the output format your persona's BRAINSTORM section gives" }
+  },
+  "required": ["report"]
+}

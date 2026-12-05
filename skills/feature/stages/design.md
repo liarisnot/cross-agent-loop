@@ -10,7 +10,7 @@ When this file applies: the stage is `design`, or the user asked to design a fea
 
 If no feature is selected:
 
-1. Propose a short name from the request. Lowercase kebab-case, matching `^[a-z0-9][a-z0-9-]{0,30}$`. For example, `export` for "an export-to-PDF feature".
+1. List `docs/briefs/` and `.xagent/brainstorm/`. A brief matches when its `Name:` or title fits the request, or the user names it. When a brief matches, propose its `Name:`; otherwise propose a short name from the request. Lowercase kebab-case, matching `^[a-z0-9][a-z0-9-]{0,30}$`. For example, `export` for "an export-to-PDF feature".
 2. Ask the user to confirm or change it.
 3. On a clear name, run `feature.ps1 new -Repo <repo> -Name <proposed name>`. When the user brought an existing design (see [Starting from an existing doc](#starting-from-an-existing-doc)), add `-DesignDoc <its repo-relative path>`. When the repo keeps its designs in another folder (for example `docs/design/`), you may also pass `-DesignDoc <that folder>/<name>.md` for a new doc.
 
@@ -34,6 +34,16 @@ The doc must be inside `<repo>` (copy it in first only if it lives outside the r
 4. **Draft only the gaps.** For each missing or thin item, draft that section the way [Draft](#draft) says (one approval gate per section, `commit-design` after each), placed where it fits the user's structure. Use EGM's template only for sections the doc lacks.
 5. Then [move to design review](#move-to-design-review) as usual. The review lenses run on the doc as it stands; they judge the design, not its headings.
 
+## Starting from a brief
+
+After `new` has succeeded on a clean tree, find the brief in this order: a brief the user names; `docs/briefs/<name>.md` on the feature branch; `.xagent/brainstorm/<name>/concepts_brief.md`, only when it contains the line `Status: Approved` (otherwise tell the user to finish or approve the brainstorm first).
+
+When the brief comes from `.xagent/brainstorm/<name>/concepts_brief.md`, copy it to `docs/briefs/<name>.md` (create `docs/briefs/` if missing), then run `git -C <repo> add -- docs/briefs/<name>.md` and `git -C <repo> commit -m "docs: brief <name>" -- docs/briefs/<name>.md`. If `git add` or `git commit` fails, show the error and use the local copy uncommitted.
+
+When `docs/briefs/<name>.md` exists and an approved local copy differs from it, ask which one to use (the local one is a newer brainstorm of the same name). For the local one, replace the committed file the same way.
+
+Tell the user in one line which brief is used. Pass it to `egm-draft` as its Context File: Step 1 confirms from the brief's Overview and Goals instead of asking; Step 4 takes Alternatives Weighed from it; Step 6.1 compares the finished draft with it. The brief is the lead's input only: never give it to design-review lenses, in their task files or as GoldfishContext. An adopted existing doc wins, and the brief is not used, in drafting or in review.
+
 ## Draft
 
 Read and follow `<skill dir>/egm/skills/egm-draft/SKILL.md`, with these differences:
@@ -43,6 +53,9 @@ Read and follow `<skill dir>/egm/skills/egm-draft/SKILL.md`, with these differen
 - Skip EGM Step 6.2 (picking the target folder). The file is already `<design doc>`.
 - If the problem statement is missing, ask for it in chat.
 - Do not ask the user to type a slash command.
+- End the design doc with this line in place of the template's `*Drafted with EGM*` line and its provenance comment:
+
+  ``*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*``
 
 ## Council
 

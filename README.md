@@ -95,6 +95,8 @@ This removes the letter mappings, slot containers and runtime cache. It keeps th
 | [benchmarks/REPORT.md](benchmarks/REPORT.md) | Usage totals of every `delegate` run in this repo (`bench.py usage`); the head-to-head mode in `bench.py` is dormant |
 | `skills/delegate/` | Claude Code skill: `SKILL.md` + `scripts/delegate.ps1` |
 | `skills/feature/` | Claude Code skill: router, stages, `feature.ps1`, schemas, and the vendored EGM workflow (`egm/`) |
+| `skills/brainstorm/` | Claude Code skill: shape a rough idea into a concepts brief before design |
+| `docs/briefs/` | Approved concepts briefs committed on `main` for `feature` to draft from |
 
 ## Status
 
@@ -136,7 +138,7 @@ The design half of `feature`, and the reviewer personas in `delegate`, come from
 | Phases 5-9 | EGM's review phases: 5 initial zoom out, 6 comprehension, 7 critic, 8 intermediate zoom out, 9 implementation readiness. Review records name them ("stage 9 round 2"). |
 | Drift report | A check of what was built against the design. |
 
-**What we use unchanged:** EGM's draft, review, review-loop and resolve workflows, the synthesizer, the execution instructions (all under `skills/feature/egm/`), the eight reviewer personas and three standards (under `skills/delegate/personas/`). These files are byte-identical to upstream.
+**What we use unchanged:** EGM's draft, review, review-loop and resolve workflows, `egm-brainstorm`, the synthesizer, the execution instructions (all under `skills/feature/egm/`), the eight reviewer personas and three standards (under `skills/delegate/personas/`). These files are byte-identical to upstream.
 
 **What we changed, and why:**
 
@@ -190,13 +192,19 @@ build (phase 1..n) --> signoff --[GATE signed-off]--> done
 ### Installation
 
 1. Copy or clone this repo anywhere (`<repo>`).
-2. Link or copy `skills/delegate` and `skills/feature` into `~\.claude\skills\`. Junctions point at your checkout so skill edits in a feature apply immediately; use a copy if a feature will change `skills/` itself.
+2. Link or copy `skills/delegate`, `skills/feature` and `skills/brainstorm` into `~\.claude\skills\`. Junctions point at your checkout so skill edits in a feature apply immediately; use a copy if a feature will change `skills/` itself. `brainstorm` needs `feature` and `delegate` installed beside it (for the vendored EGM text and lens runs).
    - `New-Item -ItemType Junction -Path "$env:USERPROFILE\.claude\skills\feature" -Target "<repo>\skills\feature"`
-   - Same for `delegate`.
+   - Same for `delegate` and `brainstorm`.
 3. Run `pwsh -NoProfile -File <repo>/skills/feature/scripts/feature.ps1 doctor` and add the two permission rules it prints (one for `feature.ps1`, one for `delegate.ps1`).
 4. Optional for the manual sandbox only: a real `python` on `PATH` (not the Windows Store alias).
 
 Logs from `delegate` land in `%LOCALAPPDATA%\xagent\` regardless of where the skills are installed.
+
+## The `brainstorm` skill
+
+`brainstorm` is optional and standalone: it questions a rough idea, runs cross-vendor goldfish lenses in `Mode: BRAINSTORM` through `delegate`, and writes a concepts brief. Work in progress stays under `<repo>/.xagent/brainstorm/<name>/`; when you approve the brief on `main`, it is saved to `docs/briefs/<name>.md` and committed. Say "design a feature for it" later and `feature` reads that brief instead of asking the problem again. A brief does not have to become a feature.
+
+Example entry phrases: let's brainstorm X, brainstorm an idea for X, continue the brainstorm, approve the brief. "Design a feature for X" still starts `feature`, not `brainstorm`.
 
 ## License
 

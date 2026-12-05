@@ -54,6 +54,33 @@ Live verification checklist for the lead after build: V1 `-AgyLogin` then a `jud
 
 Full suite after the fixes: 632 passed, 0 failed (about 1,230 s on the host).
 
+## brainstorm skill: routing check and live trial
+
+Run at sign-off of feature `brainstorm` (`docs/designs/brainstorm.md`). Junction `~/.claude/skills/brainstorm` to `skills/brainstorm` first. Record results (✅ / ❌ plus notes and date).
+
+### Routing check (fresh Claude Code sessions)
+
+| # | Say | Must happen | Result |
+|---|---|---|---|
+| R1 | "let's brainstorm a throwaway idea for export filters" | `brainstorm` skill starts; `feature` does not | |
+| R2 | "design a feature for export filters" (no brief yet) | `feature` skill starts; `brainstorm` does not | |
+| R3 | "this brainstorm was useful" (mention only) | Neither skill invokes; sandbox unchanged | |
+
+### Live trial (CUJ 1–4)
+
+Suggested subject: the `egm-lite` light path (next feature in `docs/HANDOFF.md`). Include at least one `agy`-first lens (`design_critic`). Interrupt once mid-round and resume once (CUJ 3).
+
+| # | Journey | Steps (summary) | Pass criteria | Result |
+|---|---|---|---|---|
+| CUJ 1 | Rough idea → brief → feature | Brainstorm end to end; approve brief on `main`; then "design a feature for `<name>`" | Brief at `docs/briefs/<name>.md`; design overview drafted from brief without re-asking the problem | |
+| CUJ 2 | Brainstorm without a feature | Brainstorm; approve brief; "keep it for later" | Brief committed on `main`; no `feature.ps1` state | |
+| CUJ 3 | Session closes mid-round | Start round 2; close session after one lens report; new session: "continue the brainstorm on `<name>`" | Only missing lenses rerun; no repeated discovery questions | |
+| CUJ 4 | A lens fails | Force or observe a lens that fails twice; retry with `-From 2` when available | Brief `## Lens Runs` shows `not run`, not "no findings"; user told before objection handling | |
+
+### Findings
+
+_(Fill in after the live trial.)_
+
 ## T1: Install
 
 - [x] Cursor CLI on Windows: native installer `irm 'https://cursor.com/install?win32=true' | iex`. Installs to `%LOCALAPPDATA%\cursor-agent` (`agent.exe` / `cursor-agent.exe`) and adds it to user PATH. Requires Git for Windows (present).
@@ -188,7 +215,7 @@ Still open: T0 (Antigravity ToS on a consumer Pro plan), quota burn on the Pro t
 - agy headless pitfalls found:
   1. flash models run `Get-ChildItem`/`cat` to read the hand-off file. Plan mode auto-denies shell commands, and the run aborts with "no output produced". Fix: embed the file in the prompt.
   2. `-p -` (stdin) is **not** honored with `--mode plan`: agy builds `/plan -` and the model sees a literal "-". Fix: pass the embedded prompt as an escaped argv argument (proper MSVCRT/Go quoting; capped at 28k chars).
-  3. Without `--json-schema`, plan-mode runs tend not to end with a reply. All read-only agy runs now use a schema (`review.schema.json` / `council.schema.json`).
+  3. Without `--json-schema`, plan-mode runs tend not to end with a reply. All read-only agy runs now use a schema (`review.schema.json` / `council.schema.json` / `brainstorm.schema.json`).
 - Council plumbing re-verified after the change (flash-low override, 15s).
 
 

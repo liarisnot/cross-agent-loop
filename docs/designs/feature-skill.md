@@ -68,7 +68,7 @@ Similar tools exist (see [research §7](../research.md#7-landscape-survey-simila
 
 ## Non-Goals
 
-*   **Brainstorm stage.** Deferred. v1 starts from a problem statement the user gives in chat or from an existing brief.
+*   **Brainstorm stage.** Built as the separate `brainstorm` skill, see `brainstorm.md`.
 *   **Benchmark mode.** Deferred, both inside `feature` and in `delegate`. `delegate`'s head-to-head mode ran Cursor against `agy`, so with `agy` disabled it has no second worker. Its `SKILL.md` section is marked unavailable in v1.
 *   **Cloud or remote agents.** Workers and goldfish run locally through the Cursor CLI only.
 *   **Automating Antigravity on a consumer plan.**
@@ -684,7 +684,7 @@ Side mode means a second active feature in its own lead worktree (`<repo>.xagent
 *   **Plugin packaging:** a `.claude-plugin/plugin.json` and a marketplace entry, so others install with `claude plugin install`, and `${CLAUDE_PLUGIN_ROOT}` replaces the base-directory paths.
 *   **Side mode:** a second active feature in its own lead worktree, with `promote` and overlap warnings between features ([Alternative F](#alternative-f-side-mode-in-v1)).
 *   **Deploy stage:** an optional stage after sign-off, run by the lead with its own approval gate, using secret references only.
-*   **Brainstorm stage:** put the vendored `egm-brainstorm` in front of `design`, with an optional council.
+*   **Brainstorm:** built as the separate `brainstorm` skill, see `brainstorm.md`.
 *   **Benchmark mode:** bring back `delegate`'s head-to-head benchmark, for example two Cursor models on separate `-Seat`s, and run it on a feature's tasks.
 *   **Data-driven model choice:** log task outcomes (rounds, first-try `verify`, councils) and decide which tasks should start on `code-hard`.
 *   **A second subscription for overflow:** for example Antigravity with an API key, or another provider, if the Cursor pools turn out too small.
