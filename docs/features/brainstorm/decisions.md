@@ -38,3 +38,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T09:37:04Z [decision] host run: phase 3, approved: standing approval for this build
 - 2026-12-05T09:58:03Z [stage] build -> signoff
 - 2026-12-05T19:15:42Z [decision] full suite: reused phase 3 run at 0da6742, only feature records changed since
+- 2026-12-05T19:27:12Z [fix-up] signoff drift: 5 files - brief kept from review lenses, GoldfishContext only-if-named and repo-relative, matching brief name proposed first, 3 stale HANDOFF lines, pyc removed and __pycache__ ignored
