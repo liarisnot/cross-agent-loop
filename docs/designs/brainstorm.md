@@ -242,3 +242,118 @@ It would compute paths and run ids, list missing lens reports on resume, and com
 *   **Cost.** A round of three lenses is three Cursor (or `agy`) review runs from the shared allowance, about the size of three design-review lenses. A full seven-lens round is seven. The lead states the count before each round (G3). No Claude subagents are spawned.
 *   **Time.** Two runs at a time: a three-lens round is two waves.
 *   **Privacy.** The concept file and lens reports stay in `.xagent/` (gitignored). Only the approved brief is committed, so the user reads what goes into the repo before it does (the repo is public).
+
+--------------------------------------------------------------------------------
+
+### Future Improvements
+
+*   **`brainstorm.ps1`** (Alternative F), if the live trial shows resume or run naming going wrong in skill text.
+*   **Brainstorm lenses on their own roles.** If design-review models turn out poor at ideation, add a `brainstormLenses` map to `models.json`. Today both modes share `lenses`.
+*   **Plugin packaging.** `brainstorm` reads the vendored EGM copy under `skills/feature/egm/` and runs lenses through `delegate`; one plugin would remove the sibling-folder assumption, as for `feature` (`docs/HANDOFF.md`).
+
+--------------------------------------------------------------------------------
+
+## Detailed Implementation Plan
+
+Nothing here edits the vendored EGM files or the personas (G2, decision 001).
+
+### Target Files to Create/Modify
+
+#### 1. `skills/delegate/scripts/delegate.ps1` (Modify)
+
+*   **Type / Scope**: PowerShell script, `Run` parameter set.
+*   **Proposed Changes**:
+    *   New parameter `[ValidateSet('review','brainstorm')] [string]$Mode = 'review'` in the `Run` set.
+    *   Validation beside the existing `-Profile review requires -Persona` check: `-Mode brainstorm` with any profile other than `review` fails with `Fail "-Mode brainstorm requires -Profile review"` (one JSON line, exit 1).
+    *   In the review prompt build (today lines 1104–1112): when `$Mode -eq 'brainstorm'`, write `Mode: BRAINSTORM`; skip the standard lookup and the `Target Standard` part (also when `-Standard` is passed); skip the `Harness context` paragraph; use the heading `# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)` before the task file's text. The `review` path stays byte-identical.
+    *   Add `mode` to the summary JSON for review runs (`review` or `brainstorm`), so the lead can confirm what ran. Nothing else in the run changes.
+    *   Comment-based help: one `-Mode` line and one example.
+
+#### 2. `skills/delegate/tests/DelegateLaunch.Tests.ps1` (Modify)
+
+*   **Type / Scope**: Pester tests, using the existing fake-Cursor harness.
+*   **Proposed Changes**: Three tests.
+    *   A review run with `-Mode brainstorm` writes a `.xagent/task-*.md` containing `Mode: BRAINSTORM` and the concept heading, and neither `Target Standard` nor `Harness context`, even with `-Standard zoom-out-standard.md`. The summary has `mode: brainstorm`.
+    *   `-Profile code -Mode brainstorm` prints one JSON line with `ok: false` and the error above, and starts no agent.
+    *   A review run without `-Mode` still writes `Mode: REVIEW` and its standard (regression guard).
+
+#### 3. `skills/delegate/SKILL.md` (Modify)
+
+*   **Type / Scope**: Skill documentation.
+*   **Proposed Changes**: A `-Mode` row in the parameter table after `-Standard` ("with `-Profile review`: `review` (default) or `brainstorm`; `brainstorm` sends `Mode: BRAINSTORM`, a feature concept instead of a document, and no standard"). One sentence pointing to the `brainstorm` skill as its caller.
+
+#### 4. `skills/brainstorm/SKILL.md` (Create)
+
+*   **Type / Scope**: Claude Code skill, the whole of the new skill.
+*   **Proposed Changes**:
+    *   **Frontmatter**: `name: brainstorm`; a description that fires on "let's brainstorm X", "brainstorm an idea for X", "continue the brainstorm", "approve the brief", and does not fire on "design a feature for X" or a sentence that only mentions brainstorming.
+    *   **Paths and names**: `<skill dir>`, `<delegate dir>` (`<skill dir>/../delegate`), `<egm dir>` (`<skill dir>/../feature/egm`), `<repo>`, `<name>` (kebab-case, `^[a-z0-9][a-z0-9-]{0,30}$`, proposed by the lead and confirmed by the user), `<name12>`, `<work dir>` (`<repo>/.xagent/brainstorm/<name>/`). The same path-translation paragraph as `skills/feature/SKILL.md` for the vendored EGM text (persona and synthesizer paths, skipped `docs/claude.md` and Codex lines). The `delegate.ps1` command form.
+    *   **Follow `<egm dir>/skills/egm-brainstorm/SKILL.md`, with these differences**, one bullet each:
+        *   Delegation: no subagents. Lenses are `delegate.ps1` runs as in "Lenses and runs"; the lead does the synthesizer's job.
+        *   Step 1 is unchanged (open-ended questions, no structured question tool, readiness gate in plain words). The lead proposes `<name>` at the readiness gate.
+        *   Step 2: the lens table, the one-line launch statement, the concept file, run ids, two at a time, the no-free-slot wait, failed-lens ladder, cleanup, `## Lens Runs`, dropped findings.
+        *   Brief location: `<work dir>/concepts_brief.md`; the `Name:` line.
+        *   Step 4: approve, copy to `docs/briefs/<name>.md`, commit alone (default-branch check), then the three handoff options in plain words. No RFC option.
+    *   **Resume**: the rules in the Technical Plan's "Resume".
+    *   **Council on request**: follow `<delegate dir>/SKILL.md` "Council" with run id `bs-<name12>-c<k>`, question file in `<work dir>`; never unasked.
+    *   **Rules**: never a Claude model for a lens; no slash commands asked of the user; every `-Cleanup` passes `-Repo`; a usage-limit message stops the round and is reported; `sandbox:` errors are reported, not retried.
+
+#### 5. `skills/feature/stages/design.md` (Modify)
+
+*   **Type / Scope**: Stage text.
+*   **Proposed Changes**: A new section "Starting from a brief", between "Starting from an existing doc" and "Draft". After `new`, if `docs/briefs/<name>.md` exists on the feature branch, or the user named a brief, tell the user in one line which brief is used and pass it to `egm-draft` as its Context File: Step 1 confirms from the brief instead of asking, Step 4 takes Alternatives Weighed from it, Step 6.1 compares the draft with it. With an adopted existing doc, the doc wins and the brief joins the review's GoldfishContext. In "Name and create", when a brief is named, propose its `Name:` as the feature name. Also a new difference under "Draft": end the design doc with the project mark below, in place of the template's `*Drafted with EGM*` line and its provenance comment.
+
+#### 6. `skills/feature/SKILL.md` (Modify)
+
+*   **Type / Scope**: Router.
+*   **Proposed Changes**: Add "let's brainstorm X", "brainstorm an idea for X" to the `Must not fire` row of the entry-point table, with "(that is the `brainstorm` skill)". Add the same exclusion to the frontmatter description.
+
+#### 7. `docs/designs/feature-skill.md` (Modify)
+
+*   **Type / Scope**: Design doc of `feature`.
+*   **Proposed Changes**: Future Improvements "Brainstorm stage" becomes "Brainstorm: built as the separate `brainstorm` skill, see `brainstorm.md`". The Non-Goals "Brainstorm stage" bullet gets the same pointer.
+
+#### 8. `README.md` (Modify)
+
+*   **Type / Scope**: Project docs.
+*   **Proposed Changes**: Layout table row for `skills/brainstorm/`. The EGM section's "vendored it at commit `b7d9e27`" is stale since the v0.2.0 sync (`95a088f`); correct it. A short "The `brainstorm` skill" section after "The `feature` skill": what it does, that it is optional, where the brief goes. Installation step 2 lists `skills/brainstorm` with the other two. "What we use unchanged" adds `egm-brainstorm`.
+
+#### 9. `CHANGELOG.md` (Modify)
+
+*   **Proposed Changes**: Under `[Unreleased]`, `### Added`: the `brainstorm` skill and `delegate.ps1 -Mode brainstorm`; `### Changed`: `feature`'s design stage drafts from a brief when one exists.
+
+#### 10. `docs/test-plan.md` (Modify)
+
+*   **Proposed Changes**: A section "brainstorm" with the routing check, the live-trial checklist (CUJ 1–4) and, after the trial, its results and findings.
+
+#### 11. `docs/HANDOFF.md` (Modify)
+
+*   **Proposed Changes**: Replace the "Next feature: a brainstorm stage" entry with the done state and the machine setup (junction). The `egm-lite` entry becomes the next item and says to brainstorm it with the new skill.
+
+#### 12. `docs/designs/feature-skill.md`, `model-roles.md`, `sandbox-env.md`, `sandbox-verify.md`, `worker-sandbox.md` (Modify)
+
+*   **Type / Scope**: Published design docs.
+*   **Proposed Changes**: End each with the project mark. In `feature-skill.md` it replaces the `*Drafted with EGM*` line and the provenance comment; the other four have no footer today. The mark:
+
+    ```text
+    *Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
+    ```
+
+### Verification Plan
+
+*   **Unit tests**: `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` (the three new tests and the existing review tests). The full `delegate` and `feature` suites still pass.
+*   **Static checks**: none beyond Pester (the repo has no linter).
+*   **Routing check (manual)**: in a fresh session, "let's brainstorm X" starts `brainstorm`; "design a feature for X" starts `feature`; "this brainstorm was useful" starts nothing.
+*   **Live trial (manual)**: brainstorm the `egm-lite` light path end to end, interrupt it once mid-round and resume (CUJ 3), approve the brief, then start its design with `feature` and check that the overview is drafted from the brief without re-asking (CUJ 1). Record in `docs/test-plan.md`.
+
+### Order and integration boundaries (for the plan stage)
+
+1. **`delegate.ps1 -Mode` with its tests and `SKILL.md` row** (files 1–3). Independent; the only code change.
+2. **`skills/brainstorm/SKILL.md`** (file 4). Depends on 1 for the command line.
+3. **`feature` changes** (files 5–6). Independent of 1–2; the brief format they read is fixed by this design.
+4. **Docs** (files 7–12), after 1–3.
+5. **Junction, routing check and live trial**, at sign-off.
+
+--------------------------------------------------------------------------------
+
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
