@@ -82,7 +82,7 @@ No questions are open. The five raised while drafting the overview were decided 
 
 *   **Given**: An idea the user is not sure is worth building.
 *   **When**: The user brainstorms it, reads the brief and says "keep it for later".
-*   **Then**: On `main`, the brief is committed to `docs/briefs/<name>.md`. No feature branch or `feature.ps1` state exists. Months later "design a feature for <name>" finds the brief.
+*   **Then**: On `main`, the brief is committed to `docs/briefs/<name>.md`. (Approved on another branch, it stays in `.xagent/brainstorm/<name>/` in this clone until a feature uses it; the lead says so at approval.) No feature branch or `feature.ps1` state exists. Months later "design a feature for <name>" finds the brief.
 
 ### CUJ 3: The session closes mid-round
 
@@ -168,7 +168,7 @@ It does not include the brief or earlier lens reports, so each lens stays a gold
 
 `style` also has a BRAINSTORM section, but upstream's seven-lens swarm leaves it out, and so does this skill: it judges wording, not the idea.
 
-Run id: `bs-<name>-r<k>-<code>`, with the full `<name>`. `<name>` follows `feature`'s pattern `^[a-z0-9][a-z0-9-]{0,30}$` (at most 31 characters), so a brief name is always a valid feature name, and the id is at most 41 characters (3 + 31 + 4 for `-r10` + 3), within `delegate.ps1`'s 49. `feature`'s 12-character cut is not used: many briefs can exist at once, and two names sharing a 12-character prefix would share run folders and worktrees. At most two runs at once (the two sandbox slots). A `sandbox: no free slot` error is not a failed lens: `delegate.ps1` already waited 60 seconds for a slot (`Get-SandboxSlot`). If one of this round's own runs is live, start the next lens when it finishes. Otherwise another session holds the slots: pause the round and tell the user. Failed runs follow `stages/design-review.md` "Failed reviewers": a run with `ok: false` or `timedOut: true` is retried once with the same command; if it fails again and the role has a second candidate, it is rerun once with `-From 2`; otherwise, or if that fails, the lens is **not run**, and the lead writes `r<k>/<persona>.not-run.md` with the reason, so resume does not launch it again. Any other `sandbox:` error is not retried (setup problem, reported to the user). A `quota stop:` error (Gemini quota ran out after launch) is retried once with the same command; the retry's pre-check then skips `agy` and runs the role's next candidate. A Cursor usage-limit message stops the round. After copying each `reviewFile`, the lead runs `delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId <id>`.
+Run id: `bs-<name>-r<k>-<code>`, with the full `<name>`. `<name>` follows `feature`'s pattern `^[a-z0-9][a-z0-9-]{0,30}$` (at most 31 characters), so a brief name is always a valid feature name, and the id is at most 41 characters (3 + 31 + 4 for `-r10` + 3), within `delegate.ps1`'s 49. `feature`'s 12-character cut is not used: many briefs can exist at once, and two names sharing a 12-character prefix would share run folders and worktrees. At most two runs at once (the two sandbox slots). A `sandbox: no free slot` error is not a failed lens: `delegate.ps1` already waited 60 seconds for a slot (`Get-SandboxSlot`). If one of this round's own runs is live, start the next lens when it finishes. Otherwise another session holds the slots: pause the round and tell the user. Failed runs follow `skills/feature/SKILL.md` "Failed delegate.ps1 runs" and `stages/design-review.md` "Failed reviewers" (one retry; `-From 2` if the role has a second candidate; `quota stop:` retried once; other `sandbox:` errors and a Cursor usage limit stop the round), with three differences: `sandbox: no free slot` is not a failed lens (above); a lens that still fails is recorded by writing `r<k>/<persona>.not-run.md` with the reason, not with `feature.ps1 decision`, so resume does not launch it again; and a lens that did not run is listed in `## Lens Runs` but does not block approving the brief. After copying each `reviewFile`, the lead runs `delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId <id>`.
 
 Before a round starts, the lead says in one line which lenses run, on which models, and how many runs that is.
 
@@ -177,9 +177,10 @@ Before a round starts, the lead says in one line which lenses run, on which mode
 The lead does the synthesizer's job (`skills/feature/egm/agents/synthesizer.md`, BRAINSTORM): deduplicate, rank by severity, and write `concepts_brief.md` in upstream's format, with these additions:
 
 *   `Name:` and `Status:` lines under the title: the kebab-case `<name>`, used by `feature` to find it, and `Draft` or `Approved`;
-*   a final `## Lens Runs` table with five columns: round, lens, `agent`/`model` that ran, status (`done`, `not run` or `dropped`), note. A `not run` row's note is the `.not-run.md` reason. Example rows: `| 1 | design_critic | agy/gemini-4-neon-medium | done | |` and `| 1 | zoom_out | — | dropped | "rewrite in Rust": outside the stated constraints |`.
+*   a `## Lens Runs` table of what was launched, five columns: round, lens, `agent`/`model` that ran, status (`done` or `not run`), note (for `not run`, the `.not-run.md` reason). Example row: `| 1 | design_critic | agy/gemini-4-neon-medium | done | |`;
+*   a final `## Dropped Findings` list: one line per finding the lead left out of the brief, with round, lens, the finding and the reason, for example `- r1 zoom_out: "rewrite in Rust" — outside the stated constraints`.
 
-A finding the lead leaves out of the brief gets its own `dropped` row under its round: the lens that raised it, `—` for the model, and the finding and a one-line reason as the note. Nothing is dropped silently.
+Nothing is dropped silently: every finding is in the brief or in `## Dropped Findings`.
 
 ### Resume
 
@@ -268,7 +269,7 @@ The chosen path is a one-field schema (`report`). Two others were weighed: no sc
 ## Non-Functional Requirements
 
 *   **Cost.** A round of three lenses is three Cursor (or `agy`) review runs from the shared allowance, about the size of three design-review lenses. A full seven-lens round is seven. The lead states the count before each round (G3). No Claude subagents are spawned.
-*   **Time.** Two runs at a time: a three-lens round is two waves.
+*   **Time.** Two runs at a time: a three-lens round is two waves when at most one of its lenses runs on `agy`; `agy` runs also queue on the machine-wide `xagent.agy` lock, so a round with two `agy` lenses takes one wave more. The lead's one-line launch statement names the models, so the user sees this before the round starts.
 *   **Privacy.** The concept file and lens reports stay in `.xagent/` (gitignored). Only the approved brief is committed, so the user reads what goes into the repo before it does (the repo is public).
 
 --------------------------------------------------------------------------------
@@ -279,7 +280,7 @@ The chosen path is a one-field schema (`report`). Two others were weighed: no sc
 |---|---|---|
 | Concept files or lens reports committed to the public repo | `.xagent/` is excluded before the first write; the brief commit names its one path | A user who force-adds `.xagent/` |
 | Two sessions work on the same brainstorm | None: one developer, one session per idea is assumed | The later write wins; the reports are still on disk |
-| Slots or the `agy` lock held by another session (a `feature` review, another brainstorm) | The round pauses and the user is told; `agy` runs queue on the machine-wide `xagent.agy` lock | A slow round; brainstorm runs pass no `-Feature`, so `feature`'s cap of 2 does not count them, and the two sandbox slots are the shared limit |
+| Slots or the `agy` lock held by another session (a `feature` review, another brainstorm) | `delegate.ps1`'s own 60-second slot wait absorbs short holds; if it expires, the round pauses and the user is told; `agy` runs queue on the machine-wide `xagent.agy` lock | A slow round; brainstorm runs pass no `-Feature`, so `feature`'s cap of 2 does not count them, and the two sandbox slots are the shared limit |
 | Rounds go on without end | Each round states its run count first (G3); the user decides when to approve | Cost is the user's call |
 | Resume picks the wrong round state | `Lenses:` line, `.not-run.md` stubs, brief `Status:` | Skill text, not tested code (Alternative F) |
 | A lens model is poor at ideation | `## Lens Runs` shows who ran; trigger in Future Improvements | Until a note is written, the shared map is used |
@@ -304,12 +305,12 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 *   **Proposed Changes**:
     *   New parameter `[ValidateSet('review','brainstorm')] [string]$Mode = 'review'` in the `Run` set. Non-review profiles ignore `-Mode review`.
     *   Validation in the early parameter checks (today lines 866–877, before `-TaskFile` is resolved and before any role, model list or `agy` check runs): `-Mode brainstorm` with any profile other than `review` fails with `Fail "-Mode brainstorm requires -Profile review"` (one JSON line, exit 1, no agent started).
-    *   Standard lookup (today lines 1003–1012): skipped when `$Mode -eq 'brainstorm'`. `-Standard` is then ignored and not checked for existence.
+    *   Standard lookup (today lines 1003–1012): skipped when `$Mode -eq 'brainstorm'`, and `-Standard` passed with `-Mode brainstorm` fails in the early checks with `Fail "-Standard does not apply to -Mode brainstorm"`, since standards grade documents.
     *   Review prompt build (today lines 1104–1112), when `$Mode -eq 'brainstorm'`: write `Mode: BRAINSTORM`; no `Target Standard` part; no `Harness context` paragraph; the heading `# Feature concept (FeatureConcept: brainstorm this; the repository is available read-only for context)` before the task file's text.
     *   Outer prompt (today near line 1130), in brainstorm mode: "Read .xagent/<task>. It starts with your reviewer persona and instructions, followed by the caller parameters and a feature concept. Follow the persona's BRAINSTORM instructions exactly. This is READ-ONLY: do not create, modify or delete files. Reply with your full brainstorm report as your final message."
     *   `agy` launch branch (today near line 1174), in brainstorm mode: copy and pass the new `brainstorm.schema.json` (file 2) instead of `review.schema.json`.
     *   Result handling (today lines 1394–1410), in brainstorm mode: the `reviewFile` body is `$result.report` when the run returned one, otherwise the final text; the `findings`/`## Verdict:` rewrite is skipped. An `agy` brainstorm run whose `report` is empty or whitespace fails like an empty `agy` answer does today (`ok: false`).
-    *   Summary JSON: `mode` added unconditionally, next to `profile` (`review` or `brainstorm`; `review` for every non-review run). No existing test asserts the exact summary key set. `runs.jsonl` is unchanged.
+    *   Summary JSON: `mode` added next to `profile` for `-Profile review` runs only (`review` or `brainstorm`); other runs have no `mode` key, as they have no `reviewFile`. No existing test asserts the exact summary key set. `runs.jsonl` is unchanged.
     *   Comment-based help: one `-Mode` line and one example.
     *   With `-Mode review` (the default), the task file, outer prompt, `agy` arguments and report rewrite are unchanged; the regression test in file 3 checks the task file and the `agy` arguments.
 
@@ -323,10 +324,10 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 *   **Type / Scope**: Pester tests, using the existing fake-Cursor and fake-`agy` harnesses (`Invoke-AgyCase`).
 *   **Proposed Changes**:
     *   `fake-agy.ps1`: when the `--json-schema` argument names `brainstorm.schema.json`, print `structured_output` as `{"report":"## Fake brainstorm report"}` instead of the review shape; with `FAKE_AGY_RESULT=empty-report`, print `{"report":"  "}`.
-    *   Test: a Cursor review run with `-Mode brainstorm -Standard zoom-out-standard.md` writes a `.xagent/task-*.md` containing `Mode: BRAINSTORM` and the concept heading, and neither `Target Standard` nor `Harness context`. The summary has `mode: brainstorm`.
+    *   Test: a Cursor review run with `-Mode brainstorm` (persona `zoom_out`, whose default standard in `standards.json` is skipped) writes a `.xagent/task-*.md` containing `Mode: BRAINSTORM` and the concept heading, and neither `Target Standard` nor `Harness context`. The summary has `mode: brainstorm`.
     *   Test: an `agy` run with `-Mode brainstorm` passes `--json-schema .xagent/brainstorm.schema.json`; its `reviewFile` body is `## Fake brainstorm report` with no `## Verdict:` line. With `FAKE_AGY_RESULT=empty-report` the summary has `ok: false`.
-    *   Test: `-Profile code -Mode brainstorm` prints one JSON line with `ok: false` and the error above, and the fake Cursor log shows no launch.
-    *   Regression test: a review run without `-Mode` still writes `Mode: REVIEW`, its standard and the `Harness context` paragraph, an `agy` review run still passes `review.schema.json`, and the summary has `mode: review`.
+    *   Test: `-Profile code -Mode brainstorm`, and `-Mode brainstorm -Standard zoom-out-standard.md`, each print one JSON line with `ok: false` and their error, and the fake Cursor log shows no launch.
+    *   Regression test: a review run without `-Mode` still writes `Mode: REVIEW`, its standard and the `Harness context` paragraph, an `agy` review run still passes `review.schema.json`, and the summary has `mode: review`; a `code` run's summary has no `mode` key.
 
 #### 4. `skills/delegate/SKILL.md` (Modify)
 
@@ -390,15 +391,14 @@ Nothing here edits the vendored EGM files or the personas (G2, decision 001).
 *   **Type / Scope**: Python script, the `usage` report (`python benchmarks/bench.py usage`, which writes `benchmarks/REPORT.md`).
 *   **Proposed Changes**:
     *   "By feature" table: a run with no `feature` whose `taskId` starts with `bs-` is grouped as `(brainstorm skill)`, not as "no feature". Brainstorm lens runs pass no `-Feature` on purpose (so `feature`'s cap of 2 does not count them), and without this they would be mixed in with direct `delegate` use.
-    *   "By model and role" table: the key becomes `<agent>/<model> (<profile>)`, so Gemini runs through `agy` are told apart from Cursor runs.
-    *   Notes: the `agy` note ("trial runs from before the Antigravity policy check") becomes: `agy` rows from 2026-12-04 on are read-only lenses and council seats under the 2026-12-01 terms (`docs/designs/model-roles.md`); earlier `agy` rows are the pre-T0 trials. "Tokens are as the Cursor CLI reports them" names both CLIs.
+    *   Nothing else changes here. Showing the agent in the model table and correcting the report's `agy` note change every historical row, so they belong to the report regeneration in the `docs/HANDOFF.md` README-refresh item.
     *   `REPORT.md` itself is regenerated with the release, not in this feature (`docs/HANDOFF.md` README-refresh item).
 
 ### Verification Plan
 
 *   **Unit tests**: `Invoke-Pester skills/delegate/tests/DelegateLaunch.Tests.ps1` (the new tests and the existing review tests). The full `delegate` and `feature` suites still pass. Pester is the only executable gate; the skill and stage text are checked by the manual steps below.
 *   **Static checks**: none beyond Pester (the repo has no linter).
-*   **Report check (manual)**: `python benchmarks/bench.py usage` runs without error on this machine's log; the "By feature" table has a `(brainstorm skill)` row once a brainstorm has run, and the model table shows `agy/gemini-4-neon-medium (review)`. The regenerated `REPORT.md` is not committed in this feature.
+*   **Report check (manual)**: `python benchmarks/bench.py usage` runs without error on this machine's log; the "By feature" table has a `(brainstorm skill)` row once a brainstorm has run. The regenerated `REPORT.md` is not committed in this feature.
 *   **Routing check (manual)**: in a fresh session, "let's brainstorm X" starts `brainstorm`; "design a feature for X" starts `feature`; "this brainstorm was useful" starts nothing.
 *   **Live trial (manual)**: brainstorm the `egm-lite` light path end to end, with at least one `agy` lens (`design_critic`), interrupt it once mid-round and resume (CUJ 3), approve the brief, then start its design with `feature` and check that the overview is drafted from the brief without re-asking (CUJ 1). Record in `docs/test-plan.md`.
 
