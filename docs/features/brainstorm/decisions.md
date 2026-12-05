@@ -39,3 +39,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-05T09:58:03Z [stage] build -> signoff
 - 2026-12-05T19:15:42Z [decision] full suite: reused phase 3 run at 0da6742, only feature records changed since
 - 2026-12-05T19:27:12Z [fix-up] signoff drift: 5 files - brief kept from review lenses, GoldfishContext only-if-named and repo-relative, matching brief name proposed first, 3 stale HANDOFF lines, pyc removed and __pycache__ ignored
+- 2026-12-05T19:27:12Z [decision] drift: agy brainstorm run with no result and no text keeps agy: no output (names denied tools) instead of brainstorm: empty report; both fail with no report; noted in as-built.md
