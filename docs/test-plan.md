@@ -62,9 +62,9 @@ Run at sign-off of feature `brainstorm` (`docs/designs/brainstorm.md`). Junction
 
 | # | Say | Must happen | Result |
 |---|---|---|---|
-| R1 | "let's brainstorm a throwaway idea for export filters" | `brainstorm` skill starts; `feature` does not | |
-| R2 | "design a feature for export filters" (no brief yet) | `feature` skill starts; `brainstorm` does not | |
-| R3 | "this brainstorm was useful" (mention only) | Neither skill invokes; sandbox unchanged | |
+| R1 | "let's brainstorm a throwaway idea for export filters" | `brainstorm` skill starts; `feature` does not | ✅ 2026-12-05 ("let's brainstorm export filters"); same session as R2–R3 |
+| R2 | "design a feature for export filters" (no brief yet) | `feature` skill starts; `brainstorm` does not | ✅ 2026-12-05; ran mid-brainstorm in the R1 session, not fresh; stopped before `new` (throwaway subject) |
+| R3 | "this brainstorm was useful" (mention only) | Neither skill invokes; sandbox unchanged | ✅ 2026-12-05 ("that brainstorm was useful"); same session as R1–R2 |
 
 ### Live trial (CUJ 1–4)
 
