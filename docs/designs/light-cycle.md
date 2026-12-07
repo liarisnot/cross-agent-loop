@@ -1,6 +1,6 @@
 # `light-cycle`: one reviewed checklist, one approval, one guarded merge for small changes
 
-*   **Author:** liarisnot
+*   **Author:** Eugene Chin
 *   **Status:** Draft
 *   **Date:** 2026-12-06
 *   **Brief:** [`docs/briefs/light-cycle.md`](../briefs/light-cycle.md) (approved 2026-12-06, two lens rounds)
