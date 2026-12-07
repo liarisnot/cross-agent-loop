@@ -388,3 +388,7 @@ Every file this feature changes, creates or deletes. Paths are from the repo roo
 3.  `AgyUsage.psm1`, fake `agy`, and the `agy` launch path in tests (D4 flags, quota, mutex, read-only refusal).
 4.  `Sandbox.psm1` `-Agent agy`, `-AgyLogin`/`-AgyLogout`, token copy and delete; Sandbox-tagged tests; `doctor`'s `agy` rows.
 5.  Skill text (D7), README, HANDOFF, test plan. Live checks V1–V6.
+
+--------------------------------------------------------------------------------
+
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*

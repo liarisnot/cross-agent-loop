@@ -864,3 +864,7 @@ Phases 1 and 2 share no files and can run at the same time. Workers in this buil
 *   **Token refresh:** after 3 sandboxed runs over at least one day, run `cursor-agent status` outside the sandbox. If it shows the user logged out, merge is blocked until the run home's `auth.json` is made read-only to the container (see "Cursor login and git config").
 *   **G6:** every `runs.jsonl` line with `feature: worker-sandbox` has `skillDir` under `D:\cross-agent-loop.frozen`. No build run fails because of unfinished sandbox code.
 *   **G7:** the `docs/test-plan.md` entry for the phase-3 task exists, with its review rounds, readiness findings and the comparison with `fb-stages`.
+
+--------------------------------------------------------------------------------
+
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
