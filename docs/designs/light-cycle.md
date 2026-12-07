@@ -67,18 +67,169 @@ Anything outside the plan (an unexpected error, a hit cap, a scope change, a fin
 *   **`feature` and `light-cycle` starting each other.** A cycle that hits the really-a-feature criteria stops and tells the user. It does not open a feature itself.
 *   **Running beside a feature or another cycle.** One open piece of work per repo (G6).
 *   **Changing or routing the vendored `egm-lite`.** It stays byte-identical to upstream (decision 001). `light-cycle` names it as its ancestor and writes out its own phases.
-*   **New `delegate.ps1` modes or new model roles.** The cycle uses existing profiles and roles. Adding a `family` field to the existing candidates in `models.json` is in scope.
+*   **New `delegate.ps1` modes, new model roles or a `family` field in `models.json`.** The cycle uses existing profiles and roles, and takes a model's family from the existing `Get-RoleFamily` (D2).
 *   **Changing the guard through a light cycle.** A diff that touches the merge command, `feature.ps1`, `delegate.ps1` or the light cycle's own gate rules stops for the user. Other wording fixes in skill files stay on the light path.
 
 ## Decisions
 
-Decided in the brainstorm (`docs/briefs/light-cycle.md`, Key Decisions) and carried over without change: the cycle steps above; `fix/<name>` must not already exist, the start needs a clean tree on `main`, and the branch is deleted after a clean merge and kept on a stop; the `--no-ff` merge with a trailer and a CHANGELOG `[Unreleased]` entry; tests only through `-SandboxRun`, with no fallback to running them on the host; run ids `lc-<name>-…` with `<name>` capped near 24 characters; one progress line before each automatic step.
+Decided in the brainstorm (`docs/briefs/light-cycle.md`, Key Decisions) and carried over without change: the cycle steps above; `fix/<name>` must not already exist, the start needs a clean tree on `main`, and the branch is deleted after a clean merge and kept on a stop; the `--no-ff` merge with a trailer and a CHANGELOG `[Unreleased]` entry; tests only through `-SandboxRun`, with no fallback to running them on the host; run ids `lc-<name>-…`; one progress line before each automatic step.
 
-## Open Questions
+Decided while drafting (2026-12-07):
 
-These need the author's choice in the Technical Plan:
+*   **D1. A new script plus a shared module.** The cycle's commands live in a new `skills/light-cycle/scripts/light-cycle.ps1`. The checks it shares with `feature.ps1` (is a feature in progress, is a cycle open, the repo lock, the `--no-ff` merge that aborts on conflict) move into a new module, `skills/feature/scripts/WorkGuard.psm1`, which both scripts import. Rejected: subcommands in `feature.ps1` (it grows by 400–600 lines and the two flows' merge code tangles); a separate script that runs `feature.ps1 status` as a subprocess (an extra process per call and a dependency on that command's JSON output).
+*   **D2. Family comes from `Get-RoleFamily`.** `skills/delegate/scripts/Roles.psm1` already derives a model's family from its name prefix (`grok-4.7-high` → `grok`), and `feature.ps1 doctor` uses it. The cycle uses the same function on the model each run summary reports. This replaces the brief's `family` field in `models.json`: same check, no new config to keep in step.
+*   **D3. The user's checkout stays on `main`.** `fix/<name>` is created as a branch without checking it out. Workers start from it in their own worktrees, and the script moves `fix/<name>` forward to each accepted worker commit (fast-forward only). The user's checkout never sits on `fix/<name>`, so a stop or a crash cannot strand it there. This answers the brainstorm's "checkout stranding" risk.
+*   **D4. The script records evidence; the lead hands it over.** `delegate.ps1` prints its summary only to the screen. The lead saves each summary to a file and passes it to `light-cycle.ps1 record`. The script checks that the summary's run logs exist under `.xagent/runs/<id>/`, that its review file exists, and that its model is not blocked. It then reads agent, model, family and verdict from those files, not from the lead's words. Tests are not handed over: `light-cycle.ps1 test` runs `delegate.ps1 -SandboxRun` itself and records the result against the commit it tested.
+*   **D5. Reviewers end with a verdict line.** Each review's task file asks the goldfish to end its report with exactly one line: `VERDICT: clean`, `VERDICT: findings` or `VERDICT: feature` (meaning the change meets the really-a-feature criteria). The script reads that line from the review file. A missing or malformed line counts as `findings`.
 
-*   **Q1. Where the merge command lives.** A new subcommand of `feature.ps1`, a new `light-cycle.ps1` beside it, or a `delegate.ps1` mode. This decides how the shared "anything in progress?" check (G6) is reused.
-*   **Q2. Cycle record and file-list format.** JSON with a schema like `feature.json`, and the file list as a fenced JSON block inside the checklist or a separate file.
-*   **Q3. Where the really-a-feature criteria live.** For example `skills/light-cycle/criteria.md`, read by both `light-cycle` and `brainstorm`.
-*   **Q4. The concrete caps.** Envelope size cap, diff size cap, run cap and worker timeout values.
+## Critical User Journeys (CUJs)
+
+### CUJ 1: A clean small fix
+
+*   **Given**: The repo is on `main` with a clean tree. No feature is in progress and no cycle is open.
+*   **When**: The user says "small fix: the status report drops the last task".
+*   **Then**: The lead proposes a name (`status-last-task`) and starts the cycle, which creates `fix/status-last-task` without leaving `main`. The lead writes the checklist and file list. One goldfish reviews it. The lead shows the user the checklist, the review findings and the sandbox environment check, and asks once for approval. After "approve", the user sees only progress lines: worker, diff review, compliance, tests, merge. The cycle ends with one `--no-ff` merge commit on `main` with the trailer `Xagent-Cycle: status-last-task`, a CHANGELOG entry, `fix/status-last-task` deleted and every run cleaned up.
+
+### CUJ 2: A repair inside scope
+
+*   **Given**: CUJ 1 up to the first diff review.
+*   **When**: The diff review ends `VERDICT: findings` (a missing edge-case test), or the sandbox tests fail.
+*   **Then**: The lead resumes the worker with the findings (fix-up round 1). The worker may touch only listed files and envelope files. A new diff review and a new test run follow on the new commit. The user is not asked. If a third round would be needed, the cycle stops and asks.
+
+### CUJ 3: It turns out to be a feature
+
+*   **Given**: The user started a cycle for "make status show token costs per phase".
+*   **When**: The checklist review ends `VERDICT: feature` because a stored format changes.
+*   **Then**: The cycle stops before asking for approval. The lead tells the user which criterion was hit and suggests designing it as a feature. `fix/<name>` is kept with no commits on it. The cycle record says `stopped` with the reason. Nothing runs until the user decides.
+
+### CUJ 4: A session dies mid-cycle
+
+*   **Given**: A cycle in phase `executing`, and the Claude Code session is closed.
+*   **When**: The user opens a new session and says "small fix: …" or "design a feature for …".
+*   **Then**: `light-cycle.ps1 start` (or `feature.ps1 new`) refuses: a cycle is open. The lead reports the open cycle's name, phase and branch, and what is left (worker worktrees). The user either says "drop the cycle", which runs `light-cycle.ps1 stop`, cleans up its runs and keeps the branch, or finishes it by hand.
+
+### CUJ 5: A cycle tries to change its own guard
+
+*   **Given**: This repo, and a checklist whose file list includes `skills/feature/scripts/WorkGuard.psm1`.
+*   **When**: The lead runs `light-cycle.ps1 approve`.
+*   **Then**: The script refuses: guard paths are listed. The lead tells the user that this change needs `feature` or a hand edit. If a guard path shows up only in the diff (the worker went out of scope), the merge refuses for the same reason.
+
+## Technical Plan (Architecture)
+
+### Components
+
+```text
+  user ── plain words ──> light-cycle skill (SKILL.md, prose, run by the lead)
+                              │
+            ┌─────────────────┼───────────────────────────┐
+            v                 v                           v
+   light-cycle.ps1      delegate.ps1                criteria.md
+   start / record /     -Profile review (goldfish)   (shared size rule,
+   approve / test /     -Profile code   (worker)      also read by
+   merge / stop /       -SandboxRun     (tests,       brainstorm)
+   status               called by light-cycle.ps1 test)
+            │
+            v
+   WorkGuard.psm1  <──── feature.ps1 (new, finish, merge)
+   in-progress check, open-cycle check,
+   repo lock, merge-or-abort
+            │
+            v
+   .xagent/light-cycle/<name>/   checklist.md, files.json, cycle.json
+   refs/heads/fix/<name>         (never checked out by the user)
+```
+
+*   **`skills/light-cycle/SKILL.md`** — the skill the lead follows. It writes out the phases below in full, with `egm-lite` named as its ancestor. Section 2A's checklist shape and Section 4B's diff-review rubric are copied in where the goldfish task files need them; the vendored file is not referenced by section number. It also copies the `delegate.ps1` failure rules it needs (one retry; `sandbox:` errors stop; a usage limit stops; `sandbox: no free slot` and `agy: busy` handled as in `brainstorm`). It does not link to headings in `feature`.
+*   **`skills/light-cycle/scripts/light-cycle.ps1`** — the only writer of `cycle.json` and the only command in the cycle that moves `fix/<name>` or `main`. One JSON object out per call, `ok: true` on exit 0 and `{ok: false, error}` on exit 1, like `feature.ps1`.
+*   **`skills/feature/scripts/WorkGuard.psm1`** — shared by both scripts. It holds `Get-InProgressFeatures` and the helpers it needs (moved out of `feature.ps1` unchanged), `Get-OpenCycles` (reads `.xagent/light-cycle/*/cycle.json`), a repo-level lock at `.xagent/work.lock`, and `Invoke-MergeNoFfOrAbort` (the merge, conflict-file listing and `merge --abort` that `Invoke-MergeFeature` and `Invoke-FinishFeature` each do today).
+*   **`skills/light-cycle/criteria.md`** — the really-a-feature criteria (G8). The checklist reviewer's task file includes it. `brainstorm` reads it at Step 4 when it is installed beside it.
+*   **`skills/light-cycle/schemas/`** — `cycle.schema.json` and `files.schema.json`, checked on every write.
+
+### Cycle files
+
+All under `.xagent/light-cycle/<name>/`, git-ignored, never merged.
+
+*   **`checklist.md`** — prose in `egm-lite`'s Section 2A shape: items, rationale, risks. Only people and goldfish read it.
+*   **`files.json`** — the script's only input for paths. `primary` is the list of repo paths the change may touch. `test` is the sandbox test command. `envelope` sets `changelog` (on or off) and `fixtures` (extra glob patterns). The script never parses `checklist.md`.
+*   **`cycle.json`** — the cycle record:
+    *   `name`, `branch` and `baseSha` (`main` at start);
+    *   `phase` and `stop` (the reason and the time, when stopped);
+    *   `approved`: the SHA-256 of `checklist.md` and of `files.json`, the user's words and the time;
+    *   `counters`: checklist rounds, fix-up rounds and total runs;
+    *   `runs[]`: step, run id, agent, model, family, the commit the run saw, verdict and review file;
+    *   `tests[]`: commit, status, exit code and run id;
+    *   `compliance`: the commit and the lead's result.
+
+### Phases
+
+```text
+start ─> checklist ─> checklist-review ─(clean, ≤2 rounds)─> awaiting-approval
+   ─(approve)─> executing ─> diff-review ─(findings, ≤2 fix-ups)─> executing
+                              └─(clean + compliance + tests)─> merging ─> merged
+any phase ─(stop, cap, feature verdict, guard path, conflict)─> stopped
+```
+
+`light-cycle.ps1` commands and what each checks:
+
+| Command | Does | Refuses when |
+|---|---|---|
+| `start -Name` | Creates `fix/<name>` at `main` (no checkout), writes `cycle.json` in `checklist` | Tree not clean or not on `main`; `fix/<name>` exists; a feature is in progress; a cycle is open; the name does not match `^[a-z0-9][a-z0-9-]{0,23}$` |
+| `record -Step <checklist-review\|worker\|diff-review> -SummaryFile` | Checks and records one `delegate.ps1` run (D4). For `worker`, fast-forwards `fix/<name>` to the worker's commit. Increments the counters | Logs or review file missing; family equals the author's (checklist: none may be Claude, already blocked; diff review: the family of the latest worker run); the run cap is reached; a round cap is exceeded; a worker commit is not a descendant of `fix/<name>` |
+| `approve -Quote` | Stores the hashes and the user's words, and moves to `executing` | No clean checklist review on the current hashes; `VERDICT: feature` recorded; `files.json` lists a guard path |
+| `test` | Runs `delegate.ps1 -SandboxRun` with the `files.json` test command on `fix/<name>`'s head, and records the result with that commit | Not in `diff-review` |
+| `compliance -Result <ok\|missing>` | Records the lead's item-by-item check for the current commit | Not in `diff-review` |
+| `merge` | The guarded merge into `main` (below), deletes `fix/<name>`, moves to `merged` | Any check fails; the cycle moves to `stopped` with that reason |
+| `stop -Reason` | Moves to `stopped`, keeps `fix/<name>` | Already merged |
+| `status` | Lists open cycles with phase, branch and what remains | Never |
+
+### The guarded merge
+
+`merge` takes the repo lock and checks, in order:
+
+1.  The phase is `diff-review`, `main` is checked out and the tree is clean.
+2.  The hashes of `checklist.md` and `files.json` equal the approved ones.
+3.  The last diff review is `VERDICT: clean`, saw the current `fix/<name>` head, and its family differs from the last worker's.
+4.  The last test run passed on the current head.
+5.  A compliance result of `ok` was recorded on the current head.
+6.  Every changed path (`baseSha...fix/<name>`) is in `primary` or the envelope. Envelope paths are:
+    *   `CHANGELOG.md`, when `changelog` is on;
+    *   a file whose name contains `test` (any case), or that sits under a `test`, `tests` or `fixtures` folder;
+    *   anything matching a `fixtures` pattern.
+    Envelope changes total at most 200 lines.
+7.  When the repo has a `CHANGELOG.md`, it changed.
+8.  No changed path is a guard path. Guard paths, checked only where they exist in the repo: `skills/light-cycle/`, `skills/feature/scripts/`, `skills/delegate/scripts/` and `skills/delegate/models.json`.
+9.  The whole diff is at most 600 changed lines. This is the mechanical part of the criteria.
+10. No `VERDICT: feature` was recorded, and no counter is over its cap.
+
+Then `Invoke-MergeNoFfOrAbort` merges with the message `fix(<name>): <first checklist line>` and the trailer `Xagent-Cycle: <name>`. A conflict aborts, moves the cycle to `stopped` with the conflicting files, and leaves `main` as it was.
+
+### Caps
+
+| Cap | Value | On hit |
+|---|---|---|
+| Checklist-review rounds | 2 | stop and ask |
+| Fix-up rounds (worker runs after the first) | 2 | stop and ask |
+| `delegate.ps1` runs per cycle, retries and failed runs included | 10 | stop and ask |
+| Worker run time | `-TimeoutSec 1200` | stop and ask, no cold retry |
+| Worker profile | `code` only | `code-hard` stops and asks |
+| Lenses per review round | 1 | — |
+| Envelope lines | 200 | merge refuses |
+| Whole diff | 600 lines | merge refuses |
+
+### Collisions (G6)
+
+`WorkGuard.psm1`'s repo lock is taken by `feature.ps1 new`, `feature.ps1 finish`, `light-cycle.ps1 start` and `light-cycle.ps1 merge`. Under it, `feature.ps1 new` and `finish` refuse when `Get-OpenCycles` is not empty, and `light-cycle.ps1 start` refuses when a feature is in progress or a cycle is open. A cycle is open unless its phase is `merged` or `stopped`. Cycle runs do not pass `-Feature`, so they stay outside a feature's run cap. Inside a cycle, the skill runs one `delegate.ps1` call at a time.
+
+### Run ids
+
+Ids are `lc-<name>-<step><n>`: `c1`, `c2` for checklist reviews, `w1`…`w3` for workers, `d1`…`d3` for diff reviews and `t1`… for tests. With `<name>` at most 24 characters, the longest id is 33 characters, under `delegate.ps1`'s 49-character limit. `benchmarks/bench.py usage` counts the `lc-` prefix as its own group.
+
+### Routing
+
+`light-cycle`'s description fires on "small fix: X", "fix X with a light cycle", "light cycle for X" and close paraphrases. It does not fire on "design a feature for X", "let's brainstorm X", or a sentence that only mentions a fix. `feature` and `brainstorm` each gain a must-not-fire row naming `light-cycle`. A test reads the three `SKILL.md` descriptions and fails when two skills claim the same phrase.
+
+## Non-Functional Requirements
+
+*   **Cost.** The happy path is 1 checklist review, 1 worker, 1 diff review and 1 sandbox test run. From `benchmarks/REPORT.md` medians, that is about 0.35–0.6M tokens without cache and 7–12 minutes. The caps bound the worst case at 10 runs.
+*   **Rollback.** Each cycle is one merge commit with an `Xagent-Cycle` trailer, so `git revert -m 1 <sha>` undoes it.
+*   **Trust.** D4 guards against the lead forgetting or drifting, not against a lead that fakes a summary file. A faked file would need run logs on disk under `.xagent/runs/<id>/` to pass.
