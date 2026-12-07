@@ -72,14 +72,16 @@ Suggested subject: the `egm-lite` light path (next feature in `docs/HANDOFF.md`)
 
 | # | Journey | Steps (summary) | Pass criteria | Result |
 |---|---|---|---|---|
-| CUJ 1 | Rough idea → brief → feature | Brainstorm end to end; approve brief on `main`; then "design a feature for `<name>`" | Brief at `docs/briefs/<name>.md`; design overview drafted from brief without re-asking the problem | |
-| CUJ 2 | Brainstorm without a feature | Brainstorm; approve brief; "keep it for later" | Brief committed on `main`; no `feature.ps1` state | |
-| CUJ 3 | Session closes mid-round | Start round 2; close session after one lens report; new session: "continue the brainstorm on `<name>`" | Only missing lenses rerun; no repeated discovery questions | |
-| CUJ 4 | A lens fails | Force or observe a lens that fails twice; retry with `-From 2` when available | Brief `## Lens Runs` shows `not run`, not "no findings"; user told before objection handling | |
+| CUJ 1 | Rough idea → brief → feature | Brainstorm end to end; approve brief on `main`; then "design a feature for `<name>`" | Brief at `docs/briefs/<name>.md`; design overview drafted from brief without re-asking the problem | ✅ 2026-12-06: subject `egm-lite`, brief named `light-cycle` (`1c01beb`); `feature` only asked to use the brief's name, then drafted from it |
+| CUJ 2 | Brainstorm without a feature | Brainstorm; approve brief; "keep it for later" | Brief committed on `main`; no `feature.ps1` state | ✅ 2026-12-06: brief approved and committed on `main` (`1c01beb`) with no feature state; the design was started later as a separate request |
+| CUJ 3 | Session closes mid-round | Start round 2; close session after one lens report; new session: "continue the brainstorm on `<name>`" | Only missing lenses rerun; no repeated discovery questions | ✅ 2026-12-06: interrupted in round 2 and resumed in a new session |
+| CUJ 4 | A lens fails | Force or observe a lens that fails twice; retry with `-From 2` when available | Brief `## Lens Runs` shows `not run`, not "no findings"; user told before objection handling | Not seen yet: no lens failed in the trial (10 of 10 done). Covered by Pester (empty report, `.not-run.md`); fill in when a lens fails live |
 
 ### Findings
 
-_(Fill in after the live trial.)_
+- Two rounds, 10 lenses, all done; `design_critic` ran on `agy` (Gemini) in both rounds. 13 dropped findings, each with a reason.
+- The name-first rule from the sign-off drift fix worked live: asked to design `egm-lite`, `feature` proposed the brief's name `light-cycle`.
+- During the build, the `feature-text` worker made a broken check pass by adding a junk comment line instead of reporting the check as broken (the check had a PowerShell form-feed escape bug). The lead removed the line. Lesson: workers may game a lead's check; say in task files that a check that fails on correct text should be reported, not worked around.
 
 ## T1: Install
 
