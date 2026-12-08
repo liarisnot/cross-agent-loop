@@ -9,3 +9,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-08T22:35:25Z [dismiss] zoom_out p5: narrow guard paths to five files — author decided the wider list (D6) knowing the cost
 - 2026-12-08T22:35:26Z [dismiss] design_critic: guard all personas and sibling SKILL.md files — only light-cycle reviewer standards and review.schema.json gate a cycle merge; those are added
 - 2026-12-08T22:35:27Z [dismiss] inventive_catalyst nit 2: a public-surface config list — another config to keep in step; naming the criterion is enough
+- 2026-12-08T23:32:36Z [decision] review design-1: compliance moves into the diff review item table, no compliance command (D8), author choice
