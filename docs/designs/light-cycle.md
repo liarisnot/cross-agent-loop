@@ -10,7 +10,7 @@
 
 ## Overview
 
-This repo has two ways to get code written by a non-Claude worker. `delegate` runs one worker on a task file and leaves review, testing and merging to the lead's judgment. `feature` takes a change from design doc to `main` through three recorded gates, multi-lens design review, a plan and phased build. Bug fixes and refactors that need some thought but no design doc fit neither. `delegate` has no mandatory review before the worker runs and no rule for when a merge is safe. `feature`'s fixed cost is far above what such a change needs (see The Problem).
+This repo has two ways to get code written by a non-Claude worker. `delegate` runs one worker on a task file and leaves review, testing and merging to the lead's judgment. `feature` takes a change from design doc to `main` through three recorded gates, multi-lens design review, a plan and phased build. Bug fixes and refactors that need some thought but no design doc fit neither. `delegate` has no mandatory review before the worker runs and no rule for when a merge is safe. `feature` took about 30 runs and an hour of the user's time for two two-line functions (see The Problem).
 
 This design adds a third skill, `light-cycle`, beside `feature` and `delegate`. It descends from the vendored EGM `egm-lite` (`skills/feature/egm/skills/egm-lite/SKILL.md`) but writes out its own phases. One cycle runs as follows:
 
