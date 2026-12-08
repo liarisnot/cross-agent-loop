@@ -233,3 +233,71 @@ Ids are `lc-<name>-<step><n>`: `c1`, `c2` for checklist reviews, `w1`…`w3` for
 *   **Cost.** The happy path is 1 checklist review, 1 worker, 1 diff review and 1 sandbox test run. From `benchmarks/REPORT.md` medians, that is about 0.35–0.6M tokens without cache and 7–12 minutes. The caps bound the worst case at 10 runs.
 *   **Rollback.** Each cycle is one merge commit with an `Xagent-Cycle` trailer, so `git revert -m 1 <sha>` undoes it.
 *   **Trust.** D4 guards against the lead forgetting or drifting, not against a lead that fakes a summary file. A faked file would need run logs on disk under `.xagent/runs/<id>/` to pass.
+
+## Alternatives Considered
+
+### Alternative A: Use `delegate` alone, with no new skill
+
+*   **Pros**: Nothing new to build or maintain. `delegate` already runs workers, preflight reviews and merges.
+*   **Cons**: No mandatory review before the worker runs, no recorded approval and no rule for when a merge into `main` is safe. Quality depends on what the lead remembers.
+*   **Reason for Rejection**: Rejected by author: a mandatory cross-family review, one approval and a guarded merge are the core requirements, and `delegate` has none of them.
+
+### Alternative B: Route the vendored `egm-lite` unchanged
+
+*   **Pros**: No new process text. Upstream fixes arrive with each EGM sync.
+*   **Cons**: Its spec review is optional, every phase needs a typed command, its checklist sits at the repo root, its goldfish runs as a Claude subagent, and it has no sandbox, no branch and no merge.
+*   **Reason for Rejection**: Rejected by author: each of those conflicts with a rule here (mandatory non-Claude review, plain-language entry, sandboxed workers, guarded merge).
+
+### Alternative C: Follow `egm-lite` with a list of differences, as `brainstorm` does with `egm-brainstorm`
+
+*   **Pros**: A short skill file; drift from upstream is visible as a diff.
+*   **Cons**: Upstream edits change the cycle silently (an optional spec review, command aliases, an extra halt). The difference list grows until it is a rewrite anyway, and the cycle then depends on upstream section numbers.
+*   **Reason for Rejection**: Rejected by author (brainstorm round 2, item 7): the skill writes out its own phases and names `egm-lite` as its ancestor.
+
+### Alternative D: Skip the checklist review or the user's approval on routine changes
+
+*   **Pros**: Cheaper and faster for one-line fixes. `egm-lite`'s adaptive gating already does this.
+*   **Cons**: A misunderstanding in the lead's checklist then passes the worker and the lead's own review unchecked.
+*   **Reason for Rejection**: Rejected by author (brainstorm Step 1): at least one cross-family checklist review and one user approval are required in every cycle.
+
+### Alternative E: The lead reviews the diff alone
+
+*   **Pros**: One run fewer per round. The worker is already a non-Claude model.
+*   **Cons**: The lead wrote the checklist, so a mistake baked into it passes the lead's diff review too.
+*   **Reason for Rejection**: Rejected by author (brainstorm round 1): a goldfish from another family reviews the diff, and the lead checks compliance.
+
+### Alternative F: Merge on the lead's word (prose-only guard)
+
+*   **Pros**: No script; the skill stays prose like `brainstorm`.
+*   **Cons**: Nothing stops a merge after a skipped review, a changed checklist, or tests that ran on an older commit. This is a third merge policy into `main`, unlike `feature.ps1 finish`, which refuses without recorded gates.
+*   **Reason for Rejection**: Rejected by author (brainstorm rounds 1 and 2): one script command checks recorded evidence and refuses otherwise.
+
+### Alternative G: A self-healing merge
+
+*   **Pros**: Fewer stops. Stash a dirty tree, drop conflicting hunks outside the checklist, and escalate only what cannot be fixed automatically.
+*   **Cons**: Each recovery changes what goes into `main` with nobody watching, and it can hide the drift the guard exists to catch.
+*   **Reason for Rejection**: Rejected by author (brainstorm round 2): a refusal stops the cycle. Failed tests still go back to a repair round, as decided.
+
+### Alternative H: A `family` field in `models.json`
+
+*   **Pros**: Families are explicit and do not depend on how models are named.
+*   **Cons**: A second source of truth beside `Get-RoleFamily`, which `feature.ps1 doctor` already uses, and one more field to keep in step on every model change.
+*   **Reason for Rejection**: Rejected by author while drafting (D2): the existing function gives the same check. If a model name ever breaks the prefix rule, the fix goes into `Get-RoleFamily` for both users.
+
+### Alternative I: Subcommands in `feature.ps1`, or a separate script that runs `feature.ps1 status`
+
+*   **Pros**: Subcommands reuse the in-progress check and the merge code with no refactor. A subprocess call needs no change to `feature.ps1` beyond a small check.
+*   **Cons**: Subcommands grow `feature.ps1` by 400–600 lines and tangle two merge flows. A subprocess adds a process per call and depends on `status`'s JSON output.
+*   **Reason for Rejection**: Rejected by author while drafting (D1): a new script plus the shared `WorkGuard.psm1` module.
+
+### Alternative J: Check out `fix/<name>` in the user's checkout, as `feature` does
+
+*   **Pros**: Same model as `feature`; the user can look at the branch directly.
+*   **Cons**: A stop or crash leaves the checkout on `fix/<name>`, and there is no `reconcile` to bring it back.
+*   **Reason for Rejection**: Rejected by author while drafting (D3): the branch is only moved by the script, and the checkout stays on `main`.
+
+### Alternative K: Resume an interrupted cycle
+
+*   **Pros**: A crash late in a cycle does not waste the reviews and worker runs already done.
+*   **Cons**: It brings back the pid files, killed-run handling and `reconcile` logic that made `feature.ps1` heavy, for a cycle meant to take minutes.
+*   **Reason for Rejection**: Rejected by author (brainstorm round 2, item 6): a new session reports the open cycle's phase and waits. The cycle record keeps resume possible later.
