@@ -13,3 +13,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-08T23:32:37Z [decision] review design-1: script counts lc run folders and reads models from runs.jsonl, lead still launches runs (D4), author choice
 - 2026-12-08T23:32:37Z [decision] review design-1: model-run cap 12 incl retries; worst cycle within rounds stays 8 (author: 8 is already high)
 - 2026-12-08T23:49:25Z [reaudit] d2: phase 9
+- 2026-12-08T23:58:25Z [dismiss] style d2 nit 4: two 'about' hedges in the 2026-11-12 cost sentence — HANDOFF records them as approximations
