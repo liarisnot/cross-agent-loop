@@ -12,3 +12,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-08T23:32:36Z [decision] review design-1: compliance moves into the diff review item table, no compliance command (D8), author choice
 - 2026-12-08T23:32:37Z [decision] review design-1: script counts lc run folders and reads models from runs.jsonl, lead still launches runs (D4), author choice
 - 2026-12-08T23:32:37Z [decision] review design-1: model-run cap 12 incl retries; worst cycle within rounds stays 8 (author: 8 is already high)
+- 2026-12-08T23:49:25Z [reaudit] d2: phase 9
