@@ -74,13 +74,15 @@ Anything outside the plan (an unexpected error, a hit cap, a scope change, a fin
 
 Decided in the brainstorm (`docs/briefs/light-cycle.md`, Key Decisions) and carried over without change: the cycle steps above; `fix/<name>` must not already exist, the start needs a clean tree on `main`, and the branch is deleted after a clean merge and kept on a stop; the `--no-ff` merge with a trailer and a CHANGELOG `[Unreleased]` entry; tests only through `-SandboxRun`, with no fallback to running them on the host; run ids `lc-<name>-…`; one progress line before each automatic step.
 
-Decided while drafting (2026-12-07):
+Decided while drafting (2026-12-07 and 2026-12-08, the last two after comparing the draft with the brief):
 
 *   **D1. A new script plus a shared module.** The cycle's commands live in a new `skills/light-cycle/scripts/light-cycle.ps1`. The checks it shares with `feature.ps1` (is a feature in progress, is a cycle open, the repo lock, the `--no-ff` merge that aborts on conflict) move into a new module, `skills/feature/scripts/WorkGuard.psm1`, which both scripts import. Rejected: subcommands in `feature.ps1` (it grows by 400–600 lines and the two flows' merge code tangles); a separate script that runs `feature.ps1 status` as a subprocess (an extra process per call and a dependency on that command's JSON output).
 *   **D2. Family comes from `Get-RoleFamily`.** `skills/delegate/scripts/Roles.psm1` already derives a model's family from its name prefix (`grok-4.7-high` → `grok`), and `feature.ps1 doctor` uses it. The cycle uses the same function on the model each run summary reports. This replaces the brief's `family` field in `models.json`: same check, no new config to keep in step.
 *   **D3. The user's checkout stays on `main`.** `fix/<name>` is created as a branch without checking it out. Workers start from it in their own worktrees, and the script moves `fix/<name>` forward to each accepted worker commit (fast-forward only). The user's checkout never sits on `fix/<name>`, so a stop or a crash cannot strand it there. This answers the brainstorm's "checkout stranding" risk.
 *   **D4. The script records evidence; the lead hands it over.** `delegate.ps1` prints its summary only to the screen. The lead saves each summary to a file and passes it to `light-cycle.ps1 record`. The script checks that the summary's run logs exist under `.xagent/runs/<id>/`, that its review file exists, and that its model is not blocked. It then reads agent, model, family and verdict from those files, not from the lead's words. Tests are not handed over: `light-cycle.ps1 test` runs `delegate.ps1 -SandboxRun` itself and records the result against the commit it tested.
 *   **D5. Reviewers end with a verdict line.** Each review's task file asks the goldfish to end its report with exactly one line: `VERDICT: clean`, `VERDICT: findings` or `VERDICT: feature` (meaning the change meets the really-a-feature criteria). The script reads that line from the review file. A missing or malformed line counts as `findings`.
+*   **D6. Guard paths are whole folders.** The brief named "the merge command, `feature.ps1`, `delegate.ps1` or the light cycle's own gate text". The design guards all of `skills/light-cycle/`, `skills/feature/scripts/`, `skills/delegate/scripts/` and `skills/delegate/models.json`. A script cannot tell gate text in `SKILL.md` from other wording, and the approval rules live only in that prose. The cost, accepted by the author: even a typo fix in `skills/light-cycle/SKILL.md` stops for a hand edit or `feature`.
+*   **D7. Unlisted test files must sit beside a listed file.** The envelope accepts a test file only in a `primary` file's folder or that folder's `test`, `tests` or `fixtures` subfolder. This narrows a draft rule that allowed test files anywhere in the repo, so a worker cannot add tests in unrelated parts of the repo.
 
 ## Critical User Journeys (CUJs)
 
@@ -193,7 +195,7 @@ any phase ─(stop, cap, feature verdict, guard path, conflict)─> stopped
 5.  A compliance result of `ok` was recorded on the current head.
 6.  Every changed path (`baseSha...fix/<name>`) is in `primary` or the envelope. Envelope paths are:
     *   `CHANGELOG.md`, when `changelog` is on;
-    *   a file whose name contains `test` (any case), or that sits under a `test`, `tests` or `fixtures` folder;
+    *   a file whose name contains `test` (any case) and that sits in the same folder as a `primary` file, or in a `test`, `tests` or `fixtures` subfolder of that folder;
     *   anything matching a `fixtures` pattern.
     Envelope changes total at most 200 lines.
 7.  When the repo has a `CHANGELOG.md`, it changed.
@@ -422,6 +424,7 @@ Ids are `lc-<name>-c1`, `-c2` for checklist reviews, `lc-<name>-w` for the worke
 
 *   **Type / Scope**: Pester 5 tests. They use `New-TestRepo` (dot-sourced from `skills/feature/tests/TestHelpers.ps1`), and `skills/feature/tests/fixtures/fake-delegate.ps1` through `XAGENT_DELEGATE_SCRIPT` for `test`.
 *   **Proposed Changes**: One test per refusal in the [Phases](#phases) table and per merge check 1–10, plus:
+    *   a test file in a primary file's folder or its `tests` subfolder is accepted, and a test file in an unrelated folder is refused;
     *   a clean end-to-end path (`start` → records → `approve` → `test` → `compliance` → `merge`) whose merge commit has the trailer and two parents, and whose `fix/<name>` is deleted;
     *   a fix-up round that raises the counter, and a third worker run that is refused;
     *   a summary from the worker's family recorded as the diff review, which the merge then refuses;
