@@ -7,3 +7,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-08T22:35:24Z [dismiss] structural: heading titles differ from standard labels — they follow the egm-draft template
 - 2026-12-08T22:35:24Z [dismiss] inventive_catalyst Major 3: resume depends on undocumented delegate internals — xagent/<id> branch, worktree and same-TaskId -Resume are documented in skills/delegate/SKILL.md lines 27 and 106
 - 2026-12-08T22:35:25Z [dismiss] zoom_out p5: narrow guard paths to five files — author decided the wider list (D6) knowing the cost
+- 2026-12-08T22:35:26Z [dismiss] design_critic: guard all personas and sibling SKILL.md files — only light-cycle reviewer standards and review.schema.json gate a cycle merge; those are added
