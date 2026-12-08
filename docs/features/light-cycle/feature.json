@@ -1,6 +1,6 @@
 {
   "name": "light-cycle",
-  "stage": "design",
+  "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/light-cycle.md",
   "gates": {}
