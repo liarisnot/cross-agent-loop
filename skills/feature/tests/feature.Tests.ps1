@@ -3756,9 +3756,16 @@ Describe 'feature.ps1 doctor' {
         }
         $requiredOk = @($r.Json.checks | Where-Object { $_.required } | ForEach-Object { [bool]$_.ok })
         $r.Json.ready | Should -Be ($requiredOk -notcontains $false)
-        @($r.Json.permissionRules).Count | Should -Be 2
+        $lightCycleScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../light-cycle/scripts/light-cycle.ps1'))
+        $lightCyclePresent = Test-Path -LiteralPath $lightCycleScript
+        $expectedPermissionRuleCount = if ($lightCyclePresent) { 3 } else { 2 }
+        @($r.Json.permissionRules).Count | Should -Be $expectedPermissionRuleCount
         ($r.Json.permissionRules | Where-Object { $_ -match '/scripts/feature\.ps1 \*\)$' }).Count | Should -Be 1
         ($r.Json.permissionRules | Where-Object { $_ -match '/scripts/delegate\.ps1 \*\)$' }).Count | Should -Be 1
+        if ($lightCyclePresent) {
+            $expectedLightCycleRule = "Bash(pwsh -NoProfile -File $(($lightCycleScript -replace '\\', '/')) *)"
+            ($r.Json.permissionRules | Where-Object { $_ -eq $expectedLightCycleRule }).Count | Should -Be 1
+        }
         $r.Raw | Should -Not -Match '@'
         $sandboxCheck = $r.Json.checks | Where-Object { $_.name -eq 'sandbox' } | Select-Object -First 1
         $sandboxCheck.required | Should -BeFalse
