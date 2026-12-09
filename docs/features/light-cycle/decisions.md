@@ -17,3 +17,5 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-09T04:28:09Z [gate] design-locked: "lock the design"
 - 2026-12-09T04:28:10Z [stage] design-review -> plan
 - 2026-12-09T19:57:00Z [decision] review plan-3: declined by the user
+- 2026-12-09T19:57:01Z [gate] plan-approved: "approve the plan and start building"
+- 2026-12-09T19:57:01Z [decision] checkin: on-problems
