@@ -1113,13 +1113,6 @@ Describe 'light-cycle stop' {
     }
 
     Context 'not implemented' {
-        It 'test is not implemented' {
-            $repo = New-TestRepo
-            $r = Invoke-LightCycle @('test', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
-            $r.ExitCode | Should -Be 1
-            $r.Json.error | Should -BeExactly 'not implemented: test'
-        }
-
         It 'merge is not implemented' {
             $repo = New-TestRepo
             $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
@@ -1918,6 +1911,312 @@ Describe 'light-cycle approve' {
         Enter-WorkLock -Path $lock -Busy 'x'
         try {
             $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'another session is working on this cycle'
+        } finally {
+            Exit-WorkLock -Path $lock
+        }
+    }
+}
+
+Describe 'light-cycle test' {
+    BeforeAll {
+        $script:SavedDelegateScript = $env:XAGENT_DELEGATE_SCRIPT
+        $script:SavedFakeSandbox = $env:XAGENT_FAKE_SANDBOX
+        $script:FakeDelegate = (Resolve-Path (Join-Path $PSScriptRoot '../../feature/tests/fixtures/fake-delegate.ps1')).Path
+        $env:XAGENT_DELEGATE_SCRIPT = $script:FakeDelegate
+    }
+    AfterAll {
+        if ($null -eq $script:SavedDelegateScript) {
+            Remove-Item Env:XAGENT_DELEGATE_SCRIPT -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_DELEGATE_SCRIPT = $script:SavedDelegateScript
+        }
+        if ($null -eq $script:SavedFakeSandbox) {
+            Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_SANDBOX = $script:SavedFakeSandbox
+        }
+    }
+
+    function script:Invoke-TestCommand {
+        param([string]$Repo, [string]$Name)
+        return Invoke-LightCycle @('test', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo
+    }
+
+    function script:Enter-DiffReview {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$FilesJson = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command exit 0","changelog":false}'
+        )
+        Start-LightCycle $Repo $Name | Out-Null
+        Write-ChecklistFiles -Repo $Repo -Name $Name -FilesJson $FilesJson
+        $sum = New-FakeRun -Repo $Repo -TaskId "lc-$Name-c1" -Model $script:ReviewModel -ReviewText "Looks coherent.`nVERDICT: clean" -Role 'readiness'
+        Invoke-Record $Repo $Name 'checklist-review' $sum | Out-Null
+        Invoke-LightCycle @('approve', '-Repo', $Repo, '-Name', $Name, '-Quote', 'go') -WorkingDirectory $Repo | Out-Null
+        $wt = New-WorkerTree $Repo $Name
+        $tip = Add-WorktreeCommit $wt 'worker change'
+        $wsum = New-FakeRun -Repo $Repo -TaskId "lc-$Name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $rec = Invoke-Record $Repo $Name 'worker' $wsum
+        if ($rec.ExitCode -ne 0) { throw "worker record failed: $($rec.Raw)" }
+        return [pscustomobject]@{ Repo = $Repo; Name = $Name; Worktree = $wt; Tip = $tip }
+    }
+
+    function script:Set-FakeSandboxMode {
+        param([string]$Mode)
+        if ([string]::IsNullOrWhiteSpace($Mode)) {
+            Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_SANDBOX = $Mode
+        }
+    }
+
+    AfterEach {
+        Set-FakeSandboxMode ''
+    }
+
+    It 'stores a passing run and stays in diff-review' {
+        $repo = New-TestRepo
+        $ctx = Enter-DiffReview $repo 'tst-pass'
+        $r = Invoke-TestCommand $repo 'tst-pass'
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.phase | Should -Be 'diff-review'
+        $r.Json.status | Should -Be 'ran'
+        $r.Json.exitCode | Should -Be 0
+        $r.Json.passed | Should -BeTrue
+        $r.Json.commit | Should -Be $ctx.Tip
+        $cycle = Read-TestCycle $repo 'tst-pass'
+        $cycle.tests.Count | Should -Be 1
+        $cycle.tests[0].status | Should -Be 'ran'
+        $cycle.tests[0].exitCode | Should -Be 0
+        $cycle.counters.tests | Should -Be 1
+    }
+
+    It 'stores a failing run and moves to executing' {
+        $repo = New-TestRepo
+        $files = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command exit 1","changelog":false}'
+        Enter-DiffReview $repo 'tst-fail' -FilesJson $files | Out-Null
+        $r = Invoke-TestCommand $repo 'tst-fail'
+        $r.ExitCode | Should -Be 0
+        $r.Json.passed | Should -BeFalse
+        $r.Json.phase | Should -Be 'executing'
+        $r.Json.status | Should -Be 'ran'
+        $r.Json.exitCode | Should -Be 1
+        (Read-TestCycle $repo 'tst-fail').phase | Should -Be 'executing'
+    }
+
+    It 'stores timeout and moves to executing' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-tmo' | Out-Null
+        Set-FakeSandboxMode 'timeout'
+        $r = Invoke-TestCommand $repo 'tst-tmo'
+        $r.ExitCode | Should -Be 0
+        $r.Json.passed | Should -BeFalse
+        $r.Json.phase | Should -Be 'executing'
+        $r.Json.status | Should -Be 'timeout'
+        $r.Json.PSObject.Properties.Name | Should -Contain 'exitCode'
+        $r.Json.exitCode | Should -Be $null
+        $entry = (Read-TestCycle $repo 'tst-tmo').tests[0]
+        $entry.status | Should -Be 'timeout'
+        $entry.exitCode | Should -Be $null
+    }
+
+    It 'stops when test fails and worker runs are exhausted' {
+        $repo = New-TestRepo
+        $files = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command exit 1","changelog":false}'
+        Enter-DiffReview $repo 'tst-stop' -FilesJson $files | Out-Null
+        $cycle = Read-TestCycle $repo 'tst-stop'
+        $cycle.counters.workerRuns = 3
+        Write-CycleFixture -Repo $repo -CycleName 'tst-stop' -Cycle $cycle
+        $r = Invoke-TestCommand $repo 'tst-stop'
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $stopped = Read-TestCycle $repo 'tst-stop'
+        $stopped.stop.reason | Should -BeExactly 'test failed and worker runs exhausted'
+    }
+
+    It 'refuses environment-missing without storing a result' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-env' | Out-Null
+        Set-FakeSandboxMode 'environment-missing'
+        $r = Invoke-TestCommand $repo 'tst-env'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'environment-missing'
+        $r.Json.proposal.text | Should -Be 'fake'
+        (Read-TestCycle $repo 'tst-env').tests.Count | Should -Be 0
+        (Read-TestCycle $repo 'tst-env').phase | Should -Be 'diff-review'
+    }
+
+    It 'refuses sandbox error without storing' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-err' | Out-Null
+        Set-FakeSandboxMode 'error'
+        $r = Invoke-TestCommand $repo 'tst-err'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'sandbox: fake'
+        (Read-TestCycle $repo 'tst-err').tests.Count | Should -Be 0
+    }
+
+    It 'refuses slot-busy without storing' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-slot' | Out-Null
+        Set-FakeSandboxMode 'slot-busy'
+        $r = Invoke-TestCommand $repo 'tst-slot'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'sandbox: no free slot (both slots busy)'
+    }
+
+    It 'refuses when delegate prints no JSON' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-nj' | Out-Null
+        Set-FakeSandboxMode 'nojson'
+        $r = Invoke-TestCommand $repo 'tst-nj'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'sandbox: delegate.ps1 printed no JSON'
+    }
+
+    It 'passes sandbox args without Feature and with 900s timeout' {
+        $repo = New-TestRepo
+        $ctx = Enter-DiffReview $repo 'tst-args'
+        $argsFile = Join-Path (Split-Path -Path $ctx.Worktree -Parent) 'fake-delegate-args.txt'
+        if (Test-Path -LiteralPath $argsFile) { Remove-Item -LiteralPath $argsFile -Force }
+        Invoke-TestCommand $repo 'tst-args' | Out-Null
+        $text = Get-Content -LiteralPath $argsFile -Raw
+        $wtEsc = [regex]::Escape($ctx.Worktree)
+        $text | Should -Match '-SandboxRun'
+        $text | Should -Match "-Worktree $wtEsc"
+        $text | Should -Match '-TimeoutSec 900'
+        $text | Should -Not -Match '-Feature'
+    }
+
+    It 'refuses the wrong phase' {
+        $repo = New-TestRepo
+        $name = 'tst-phase'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $r = Invoke-TestCommand $repo $name
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'test is not allowed in phase executing'
+    }
+
+    It 'refuses a missing worker worktree' {
+        $repo = New-TestRepo
+        $name = 'tst-nowt'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 }
+        $r = Invoke-TestCommand $repo $name
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker worktree is missing'
+    }
+
+    It 'refuses a dirty worker worktree' {
+        $repo = New-TestRepo
+        $ctx = Enter-DiffReview $repo 'tst-dirty'
+        Set-Content -LiteralPath (Join-Path $ctx.Worktree 'dirty.txt') -Value 'x' -NoNewline
+        $r = Invoke-TestCommand $repo 'tst-dirty'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker worktree dirty'
+    }
+
+    It 'refuses when worktree is not at the fix tip' {
+        $repo = New-TestRepo
+        $ctx = Enter-DiffReview $repo 'tst-tip'
+        Add-WorktreeCommit $ctx.Worktree 'extra' | Out-Null
+        $r = Invoke-TestCommand $repo 'tst-tip'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker worktree is not at the fix/tst-tip tip'
+    }
+
+    It 'refuses when a result for the tip already exists' {
+        $repo = New-TestRepo
+        $ctx = Enter-DiffReview $repo 'tst-dup'
+        $cycle = Read-TestCycle $repo 'tst-dup'
+        $cycle.tests = @(@{
+            commit   = $ctx.Tip
+            status   = 'ran'
+            exitCode = 0
+            at       = '2026-12-09T12:00:00Z'
+        })
+        Write-CycleFixture -Repo $repo -CycleName 'tst-dup' -Cycle $cycle
+        $r = Invoke-TestCommand $repo 'tst-dup'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "a test result for $($ctx.Tip) already exists"
+    }
+
+    It 'refuses a missing files.json' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-nofile' | Out-Null
+        Remove-Item -LiteralPath (Join-Path $repo '.xagent/light-cycle/tst-nofile/files.json') -Force
+        $r = Invoke-TestCommand $repo 'tst-nofile'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json is missing'
+    }
+
+    It 'refuses files.json that fails its schema' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-schema' | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo '.xagent/light-cycle/tst-schema/files.json') -Value '{"primary":["README.md"],"test":"x","changelog":false,"extra":1}' -NoNewline -Encoding utf8NoBOM
+        $r = Invoke-TestCommand $repo 'tst-schema'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json failed its schema'
+    }
+
+    It 'refuses corrupt files.json' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-badjson' | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo '.xagent/light-cycle/tst-badjson/files.json') -Value '{not json' -NoNewline -Encoding utf8NoBOM
+        $r = Invoke-TestCommand $repo 'tst-badjson'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json failed its schema'
+    }
+
+    It 'refuses an empty test command in files.json' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-emptycmd' -FilesJson '{"primary":["README.md"],"test":"   ","changelog":false}' | Out-Null
+        $r = Invoke-TestCommand $repo 'tst-emptycmd'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json test command is empty'
+    }
+
+    It 'refuses a missing delegate script' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-nodeleg' | Out-Null
+        $saved = $env:XAGENT_DELEGATE_SCRIPT
+        $missing = [IO.Path]::GetFullPath((Join-Path $TestDrive 'no-delegate.ps1'))
+        $env:XAGENT_DELEGATE_SCRIPT = $missing
+        try {
+            $r = Invoke-TestCommand $repo 'tst-nodeleg'
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly "delegate.ps1 not found: $missing"
+        } finally {
+            $env:XAGENT_DELEGATE_SCRIPT = $saved
+        }
+    }
+
+    It 'refuses an invalid cycle name' {
+        $repo = New-TestRepo
+        $r = Invoke-LightCycle @('test', '-Repo', $repo, '-Name', 'Bad_Name') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'invalid cycle name'
+    }
+
+    It 'refuses when cycle.json is missing' {
+        $repo = New-TestRepo
+        $r = Invoke-TestCommand $repo 'tst-nocycle'
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'cycle.json is missing or unreadable: tst-nocycle'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/light-cycle/tst-nocycle') | Should -BeFalse
+    }
+
+    It 'refuses while the cycle lock is held' {
+        $repo = New-TestRepo
+        Enter-DiffReview $repo 'tst-lock' | Out-Null
+        $lock = Join-Path $repo '.xagent/light-cycle/tst-lock/.lock'
+        Enter-WorkLock -Path $lock -Busy 'x'
+        try {
+            $r = Invoke-TestCommand $repo 'tst-lock'
             $r.ExitCode | Should -Be 1
             $r.Json.error | Should -BeExactly 'another session is working on this cycle'
         } finally {
