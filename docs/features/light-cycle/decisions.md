@@ -24,3 +24,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-09T20:44:52Z [fix-up] workguard-move: 1 files, 1 lines - Import-WorkGuard silences the unapproved-verb warning like feature.ps1's import
 - 2026-12-09T20:53:49Z [decision] workguard-lock: preflight fixes in task context - export test update, silent output and disposed stream, today's delete-error policy, parent-folder and out-of-order release tests, stack push timing
 - 2026-12-09T21:14:37Z [decision] workguard-lock: worker timed out at 1200 s with the work in the worktree (likely during tests); retry once without -Resume, -TimeoutSec 2400, original task passed with -TargetFile
+- 2026-12-09T21:40:06Z [decision] workguard-helpers: preflight fixes in task context - stale 3095 line ref, unreadable covers any read/parse/shape failure, fixtures exercise name/branch and phase-less records, signatures pinned; whole-file acceptance kept (the file is the task's own tests, ~10 s)
