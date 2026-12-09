@@ -2747,12 +2747,18 @@ function Invoke-DoctorCommand {
 function Get-DoctorPermissionRules {
     $featureSkillDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $delegateSkillDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate'))
+    $lightSkillDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../light-cycle'))
     $featScript = ($featureSkillDir -replace '\\', '/') + '/scripts/feature.ps1'
     $delScript = ($delegateSkillDir -replace '\\', '/') + '/scripts/delegate.ps1'
-    return @(
+    $lightScript = ($lightSkillDir -replace '\\', '/') + '/scripts/light-cycle.ps1'
+    $rules = @(
         "Bash(pwsh -NoProfile -File $featScript *)"
         "Bash(pwsh -NoProfile -File $delScript *)"
     )
+    if (Test-Path -LiteralPath (Join-Path $lightSkillDir 'scripts/light-cycle.ps1')) {
+        $rules += "Bash(pwsh -NoProfile -File $lightScript *)"
+    }
+    return $rules
 }
 
 function Get-DoctorSandboxDetail($Support) {
