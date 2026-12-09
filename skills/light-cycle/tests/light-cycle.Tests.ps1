@@ -572,9 +572,13 @@ BeforeAll {
             [string]$Profile = 'review',
             [string]$ReviewText,
             [bool]$Ok = $true,
+            [bool]$TimedOut = $false,
+            [string]$SummaryError,
             [string]$BaseSha,
             [string]$Worktree,
-            [string]$SessionId
+            [string]$SessionId,
+            [string]$LogModel,
+            [switch]$NoLogLine
         )
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $runDir = Join-Path $Repo '.xagent' 'runs' $TaskId
@@ -584,30 +588,38 @@ BeforeAll {
         $reviewPath = $null
         if ($ReviewText) {
             $reviewName = "$stamp-$Agent.review.md"
-            $reviewPath = Join-Path $runDir $reviewName
-            Set-Content -LiteralPath $reviewPath -Value $ReviewText -NoNewline
+            $written = Join-Path $runDir $reviewName
+            Set-Content -LiteralPath $written -Value $ReviewText -NoNewline
+            $root = ([IO.Path]::GetFullPath($Repo)).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+            $rel = [IO.Path]::GetRelativePath($root, [IO.Path]::GetFullPath($written))
+            $reviewPath = Join-Path (Get-RunLogRepo $Repo) $rel
         }
         if (-not $BaseSha) {
             $BaseSha = @(& git -C $Repo rev-parse main)[0]
         }
-        $repoFull = ([IO.Path]::GetFullPath($Repo)).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-        $ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
-        $rec = [ordered]@{
-            ts      = $ts
-            repo    = $repoFull
-            taskId  = $TaskId
-            agent   = $Agent
-            profile = $Profile
-            model   = $Model
-            role    = $Role
+        $repoFull = Get-RunLogRepo $Repo
+        if (-not $PSBoundParameters.ContainsKey('LogModel')) { $LogModel = $Model }
+        if (-not $NoLogLine) {
+            $ts = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
+            $rec = [ordered]@{
+                ts      = $ts
+                repo    = $repoFull
+                taskId  = $TaskId
+                agent   = $Agent
+                profile = $Profile
+                model   = $LogModel
+                role    = $Role
+            }
+            New-Item -ItemType Directory -Force -Path $script:TestLogDir | Out-Null
+            Add-Content -LiteralPath (Join-Path $script:TestLogDir 'runs.jsonl') -Value ($rec | ConvertTo-Json -Compress)
         }
-        New-Item -ItemType Directory -Force -Path $script:TestLogDir | Out-Null
-        Add-Content -LiteralPath (Join-Path $script:TestLogDir 'runs.jsonl') -Value ($rec | ConvertTo-Json -Compress)
+        $errorValue = $null
+        if ($PSBoundParameters.ContainsKey('SummaryError')) { $errorValue = $SummaryError }
         $sumDir = Join-Path $Repo '.xagent' 'light-cycle-summaries'
         New-Item -ItemType Directory -Force -Path $sumDir | Out-Null
         $summary = @{
             ok         = $Ok
-            timedOut   = $false
+            timedOut   = $TimedOut
             agent      = $Agent
             model      = $Model
             taskId     = $TaskId
@@ -615,12 +627,128 @@ BeforeAll {
             worktree   = $Worktree
             reviewFile = $reviewPath
             sessionId  = $SessionId
-            error      = $null
+            error      = $errorValue
         }
         $sumPath = Join-Path $sumDir "$TaskId.json"
         $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $sumPath -Encoding utf8NoBOM
         return $sumPath
     }
+
+    function script:Get-RunLogRepo {
+        param([string]$Repo)
+        $top = @(& git -C $Repo rev-parse --show-toplevel 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $top) {
+            $text = ([string]$top[0]).Trim().TrimEnd('/').Replace('/', [IO.Path]::DirectorySeparatorChar)
+            return [IO.Path]::GetFullPath($text).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        }
+        return ([IO.Path]::GetFullPath($Repo)).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    }
+
+    function script:Start-LightCycle {
+        param([string]$Repo, [string]$Name)
+        $r = Invoke-LightCycle @('start', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo
+        if ($r.ExitCode -ne 0) { throw "start ${Name} failed: $($r.Raw)" }
+        return $r
+    }
+
+    function script:Write-ChecklistFiles {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$Checklist = "# Fix the status line`n`n- keep the last task`n",
+            [string]$FilesJson = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command true","changelog":false}'
+        )
+        $work = Join-Path $Repo ".xagent/light-cycle/$Name"
+        Set-Content -LiteralPath (Join-Path $work 'checklist.md') -Value $Checklist -NoNewline -Encoding utf8NoBOM
+        Set-Content -LiteralPath (Join-Path $work 'files.json') -Value $FilesJson -NoNewline -Encoding utf8NoBOM
+    }
+
+    function script:Invoke-Record {
+        param([string]$Repo, [string]$Name, [string]$Step, [string]$Summary)
+        return Invoke-LightCycle @('record', '-Repo', $Repo, '-Name', $Name, '-Step', $Step, '-SummaryFile', $Summary) -WorkingDirectory $Repo
+    }
+
+    function script:Read-TestCycle {
+        param([string]$Repo, [string]$Name)
+        $path = Join-Path $Repo ".xagent/light-cycle/$Name/cycle.json"
+        return (Get-Content -Raw -LiteralPath $path | ConvertFrom-Json)
+    }
+
+    function script:Get-CycleRuns {
+        param($Cycle)
+        if ($null -eq $Cycle.runs) { return @() }
+        return @($Cycle.runs)
+    }
+
+    function script:ConvertTo-CycleTimestampText {
+        param($Value)
+        if ($Value -is [datetime]) {
+            return $Value.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+        return [string]$Value
+    }
+
+    function script:Set-CyclePhase {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$Phase,
+            [hashtable]$Counters,
+            [array]$Runs,
+            [string]$WorkerWorktree
+        )
+        $main = @(& git -C $Repo rev-parse main)[0]
+        $obj = New-CycleBase
+        $obj.name = $Name
+        $obj.branch = "fix/$Name"
+        $obj.phase = $Phase
+        $obj.baseSha = $main
+        if ($Counters) { $obj.counters = $Counters }
+        if ($Runs) { $obj.runs = @($Runs) }
+        if ($WorkerWorktree) { $obj.workerWorktree = $WorkerWorktree }
+        Write-CycleFixture -Repo $Repo -CycleName $Name -Cycle $obj
+    }
+
+    function script:Add-PromptFiles {
+        param([string]$Repo, [string]$FolderName, [int]$Count)
+        $dir = Join-Path $Repo ".xagent/runs/$FolderName"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        for ($i = 0; $i -lt $Count; $i++) {
+            Set-Content -LiteralPath (Join-Path $dir "extra-$i.prompt.txt") -Value 'p' -NoNewline
+        }
+    }
+
+    function script:Get-PromptCount {
+        param([string]$Repo, [string]$Name)
+        $n = 0
+        foreach ($id in @("lc-$Name-c1", "lc-$Name-c2", "lc-$Name-w", "lc-$Name-d1", "lc-$Name-d2", "lc-$Name-d3")) {
+            $dir = Join-Path $Repo ".xagent/runs/$id"
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            $n += @(Get-ChildItem -LiteralPath $dir -File -Filter '*.prompt.txt').Count
+        }
+        return $n
+    }
+
+    function script:New-WorkerTree {
+        param([string]$Repo, [string]$Name)
+        $wt = Join-Path $TestDrive ("wt-{0}-{1}" -f $Name, [guid]::NewGuid().ToString('n').Substring(0, 8))
+        & git -C $Repo worktree add -b "xagent/lc-$Name-w" $wt "fix/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "worktree add failed for $Name" }
+        return $wt
+    }
+
+    function script:Add-WorktreeCommit {
+        param([string]$Worktree, [string]$Message = 'work')
+        Set-Content -LiteralPath (Join-Path $Worktree 'change.txt') -Value $Message -NoNewline
+        & git -C $Worktree add change.txt 2>&1 | Out-Null
+        & git -C $Worktree commit -m $Message 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worktree commit failed' }
+        return @(& git -C $Worktree rev-parse HEAD)[0]
+    }
+
+    $script:ReviewModel = 'deepseek-v41-flash-1017-medium'
+    $script:WorkerModel = 'composer-2.5'
+    $script:TsPattern = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
 
     Import-Module (Join-Path $PSScriptRoot '../../feature/scripts/WorkGuard.psm1') -Force -ErrorAction Stop -WarningAction SilentlyContinue
 }
@@ -983,34 +1111,817 @@ Describe 'light-cycle stop' {
         $r.ExitCode | Should -Be 1
         $r.Json.error | Should -BeExactly 'reason required'
     }
+
+    Context 'not implemented' {
+        It 'test is not implemented' {
+            $repo = New-TestRepo
+            $r = Invoke-LightCycle @('test', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'not implemented: test'
+        }
+
+        It 'merge is not implemented' {
+            $repo = New-TestRepo
+            $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'not implemented: merge'
+        }
+    }
 }
 
-Describe 'light-cycle stubs' {
-    It 'record is not implemented' {
-        $repo = New-TestRepo
-        $r = Invoke-LightCycle @('record', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
-        $r.ExitCode | Should -Be 1
-        $r.Json.error | Should -BeExactly 'not implemented: record'
+Describe 'light-cycle verdict' {
+    BeforeAll {
+        . (Get-LightCycleFunctionScript -Name @('Get-ReviewVerdict'))
     }
 
-    It 'approve is not implemented' {
-        $repo = New-TestRepo
-        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
-        $r.ExitCode | Should -Be 1
-        $r.Json.error | Should -BeExactly 'not implemented: approve'
+    It 'fixture <name> yields <want>' -ForEach @(
+        $script:ExpectedVerdict.GetEnumerator() | ForEach-Object { @{ name = $_.Key; want = $_.Value } }
+    ) {
+        $path = Join-Path $script:FixturesDir $name
+        Get-ReviewVerdict -Path $path | Should -BeExactly $want
     }
 
-    It 'test is not implemented' {
-        $repo = New-TestRepo
-        $r = Invoke-LightCycle @('test', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
-        $r.ExitCode | Should -Be 1
-        $r.Json.error | Should -BeExactly 'not implemented: test'
+    It 'REALLY-A-FEATURE with a criterion is feature' {
+        Get-ReviewVerdict -Lines @(
+            'The change adds a public command.'
+            'REALLY-A-FEATURE: interface "Add exported Get-Status cmdlet"'
+            'VERDICT: clean'
+        ) | Should -BeExactly 'feature'
     }
 
-    It 'merge is not implemented' {
+    It 'REALLY-A-FEATURE without a criterion turns clean into findings' {
+        Get-ReviewVerdict -Lines @(
+            'REALLY-A-FEATURE: because it is big'
+            'VERDICT: clean'
+        ) | Should -BeExactly 'findings'
+    }
+}
+
+Describe 'light-cycle record' {
+    It 'refuses an invalid step' {
         $repo = New-TestRepo
-        $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
+        $name = 'rec-step'
+        Start-LightCycle $repo $name | Out-Null
+        $r = Invoke-LightCycle @('record', '-Repo', $repo, '-Name', $name, '-Step', 'Worker', '-SummaryFile', (Join-Path $TestDrive 'missing-summary.json')) -WorkingDirectory $repo
         $r.ExitCode | Should -Be 1
-        $r.Json.error | Should -BeExactly 'not implemented: merge'
+        $r.Json.error | Should -BeExactly 'invalid step'
+    }
+
+    It 'refuses a missing summary file' {
+        $repo = New-TestRepo
+        $name = 'rec-sum'
+        Start-LightCycle $repo $name | Out-Null
+        $r = Invoke-Record $repo $name 'checklist-review' (Join-Path $TestDrive 'no-such-summary.json')
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'summary file is missing or unreadable'
+    }
+
+    It 'refuses an unreadable summary file' {
+        $repo = New-TestRepo
+        $name = 'rec-badsum'
+        Start-LightCycle $repo $name | Out-Null
+        $bad = Join-Path $TestDrive 'bad-summary.json'
+        Set-Content -LiteralPath $bad -Value '{not json' -NoNewline
+        $r = Invoke-Record $repo $name 'checklist-review' $bad
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'summary file is missing or unreadable'
+    }
+
+    It 'refuses a record in the wrong phase' {
+        $repo = New-TestRepo
+        $name = 'rec-phase'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'record -Step worker is not allowed in phase checklist'
+    }
+
+    It 'refuses a run id that is not next' {
+        $repo = New-TestRepo
+        $name = 'rec-id'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c2" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "run id is lc-$name-c2, expected lc-$name-c1"
+    }
+
+    It 'refuses a missing run folder' {
+        $repo = New-TestRepo
+        $name = 'rec-folder'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        Remove-Item -LiteralPath (Join-Path $repo ".xagent/runs/lc-$name-c1") -Recurse -Force
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "run folder is missing: lc-$name-c1"
+    }
+
+    It 'refuses a succeeded run with no runs.jsonl line' {
+        $repo = New-TestRepo
+        $name = 'rec-nolog'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean" -NoLogLine
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "no runs.jsonl line for lc-$name-c1"
+    }
+
+    It 'refuses a model mismatch' {
+        $repo = New-TestRepo
+        $name = 'rec-mismatch'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model 'composer-2.5' -LogModel 'grok-4.7-high' -ReviewText "VERDICT: clean"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'model mismatch: summary composer-2.5, runs.jsonl grok-4.7-high'
+    }
+
+    It 'refuses a blocked model' {
+        $repo = New-TestRepo
+        $name = 'rec-blocked'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model 'claude-test-model' -ReviewText "VERDICT: clean"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'blocked model: claude-test-model'
+    }
+
+    It 'refuses a missing review file' {
+        $repo = New-TestRepo
+        $name = 'rec-norev'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'review file is missing or outside the run folder'
+    }
+
+    It 'refuses a review file outside the run folder' {
+        $repo = New-TestRepo
+        $name = 'rec-outside'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        $outside = Join-Path $TestDrive 'outside-review.md'
+        Set-Content -LiteralPath $outside -Value "VERDICT: clean" -NoNewline
+        $obj = Get-Content -Raw -LiteralPath $sum | ConvertFrom-Json
+        $obj.reviewFile = $outside
+        $obj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $sum -Encoding utf8NoBOM
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'review file is missing or outside the run folder'
+    }
+
+    It 'refuses a missing checklist.md' {
+        $repo = New-TestRepo
+        $name = 'rec-nocheck'
+        Start-LightCycle $repo $name | Out-Null
+        $files = Join-Path $repo ".xagent/light-cycle/$name/files.json"
+        Set-Content -LiteralPath $files -Value '{"primary":["README.md"],"test":"pwsh -NoProfile -Command true","changelog":false}' -NoNewline
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'checklist.md is missing'
+    }
+
+    It 'refuses a missing files.json' {
+        $repo = New-TestRepo
+        $name = 'rec-nofiles'
+        Start-LightCycle $repo $name | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/checklist.md") -Value "# Fix the status line`n" -NoNewline
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json is missing'
+    }
+
+    It 'refuses when cycle.json is missing and does not create a folder' {
+        $repo = New-TestRepo
+        $name = 'rec-nocycle'
+        $sum = Join-Path $TestDrive 'orphan-summary.json'
+        Set-Content -LiteralPath $sum -Value '{"ok":true,"taskId":"lc-rec-nocycle-c1"}' -NoNewline
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'cycle.json is missing or unreadable: rec-nocycle'
+        Test-Path -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name") | Should -BeFalse
+    }
+
+    It 'refuses an invalid cycle name' {
+        $repo = New-TestRepo
+        $r = Invoke-LightCycle @('record', '-Repo', $repo, '-Name', 'Bad_Name', '-Step', 'checklist-review', '-SummaryFile', (Join-Path $TestDrive 'x.json')) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'invalid cycle name'
+    }
+
+    It 'refuses while the cycle lock is held' {
+        $repo = New-TestRepo
+        $name = 'rec-lock'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        $lock = Join-Path $repo ".xagent/light-cycle/$name/.lock"
+        Enter-WorkLock -Path $lock -Busy 'x'
+        try {
+            $r = Invoke-Record $repo $name 'checklist-review' $sum
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'another session is working on this cycle'
+        } finally {
+            Exit-WorkLock -Path $lock
+        }
+    }
+
+    It 'stores a clean checklist review and moves to awaiting-approval' {
+        $repo = New-TestRepo
+        $name = 'rec-clean'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "Looks coherent.`nVERDICT: clean" -Role 'readiness'
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.name | Should -Be $name
+        $r.Json.phase | Should -Be 'awaiting-approval'
+        $r.Json.step | Should -Be 'checklist-review'
+        $r.Json.runId | Should -Be "lc-$name-c1"
+        $r.Json.verdict | Should -Be 'clean'
+        $r.Json.agent | Should -Be 'cursor'
+        $r.Json.model | Should -Be $script:ReviewModel
+        $r.Json.nextRunId | Should -BeNullOrEmpty
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'awaiting-approval'
+        $cycle.counters.checklistReviews | Should -Be 1
+        $runs = Get-CycleRuns $cycle
+        $runs.Count | Should -Be 1
+        $runs[0].ok | Should -BeTrue
+        $runs[0].verdict | Should -Be 'clean'
+        $runs[0].family | Should -Be 'deepseek'
+        $runs[0].model | Should -Be $script:ReviewModel
+        $runs[0].commit | Should -Be (@(& git -C $repo rev-parse main)[0])
+        $checkHash = (Get-FileHash -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/checklist.md") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $filesHash = (Get-FileHash -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/files.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $runs[0].checklistHash | Should -Be $checkHash
+        $runs[0].filesHash | Should -Be $filesHash
+        (ConvertTo-CycleTimestampText $runs[0].at) | Should -Match $script:TsPattern
+        Test-Path -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/.lock") | Should -BeFalse
+        $raw = Get-Content -Raw -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/cycle.json")
+        Test-Json -Json $raw -SchemaFile $script:CycleSchema | Should -BeTrue
+    }
+
+    It 'moves findings on the first checklist review to checklist-review' {
+        $repo = New-TestRepo
+        $name = 'rec-find1'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "Thin rationale.`nVERDICT: findings"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'checklist-review'
+        $r.Json.verdict | Should -Be 'findings'
+        $r.Json.nextRunId | Should -Be "lc-$name-c2"
+        (Read-TestCycle $repo $name).counters.checklistReviews | Should -Be 1
+    }
+
+    It 'moves findings on the second checklist review to awaiting-approval' {
+        $repo = New-TestRepo
+        $name = 'rec-find2'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $first = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: findings"
+        $r1 = Invoke-Record $repo $name 'checklist-review' $first
+        $r1.ExitCode | Should -Be 0
+        $second = New-FakeRun -Repo $repo -TaskId "lc-$name-c2" -Model $script:ReviewModel -ReviewText "Still open.`nVERDICT: findings"
+        $r2 = Invoke-Record $repo $name 'checklist-review' $second
+        $r2.ExitCode | Should -Be 0
+        $r2.Json.phase | Should -Be 'awaiting-approval'
+        $r2.Json.verdict | Should -Be 'findings'
+        $r2.Json.nextRunId | Should -BeNullOrEmpty
+        $cycle = Read-TestCycle $repo $name
+        $cycle.counters.checklistReviews | Should -Be 2
+        (Get-CycleRuns $cycle).Count | Should -Be 2
+    }
+
+    It 'stops on a feature verdict' {
+        $repo = New-TestRepo
+        $name = 'rec-feat'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "REALLY-A-FEATURE: size `"too big`"`nVERDICT: findings"
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $r.Json.verdict | Should -Be 'feature'
+        $r.Json.nextRunId | Should -BeNullOrEmpty
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'stopped'
+        $cycle.stop.reason | Should -BeExactly 'review verdict: feature'
+        (ConvertTo-CycleTimestampText $cycle.stop.at) | Should -Match $script:TsPattern
+        (Get-CycleRuns $cycle)[0].verdict | Should -Be 'feature'
+    }
+
+    It 'stores a failed run without changing phase or nextRunId' {
+        $repo = New-TestRepo
+        $name = 'rec-fail'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model 'composer-2.5' -LogModel 'grok-4.7-high' -Ok $false -SummaryError 'worker failed'
+        $before = (Read-TestCycle $repo $name).phase
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be $before
+        $r.Json.verdict | Should -BeNullOrEmpty
+        $r.Json.nextRunId | Should -Be "lc-$name-c1"
+        $r.Json.model | Should -Be 'grok-4.7-high'
+        $r.Json.agent | Should -Be 'cursor'
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'checklist'
+        $cycle.counters.checklistReviews | Should -Be 0
+        $run = (Get-CycleRuns $cycle)[0]
+        $run.ok | Should -BeFalse
+        $run.error | Should -BeExactly 'worker failed'
+        $run.model | Should -Be 'grok-4.7-high'
+        $run.family | Should -BeNullOrEmpty
+        $run.commit | Should -BeNullOrEmpty
+        $run.verdict | Should -BeNullOrEmpty
+        $run.checklistHash | Should -BeNullOrEmpty
+        $run.filesHash | Should -BeNullOrEmpty
+    }
+
+    It 'stores a timed-out run as failed with no log line' {
+        $repo = New-TestRepo
+        $name = 'rec-timeout'
+        Start-LightCycle $repo $name | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -Ok $true -TimedOut $true -NoLogLine
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'checklist'
+        $r.Json.nextRunId | Should -Be "lc-$name-c1"
+        $r.Json.model | Should -BeNullOrEmpty
+        $r.Json.agent | Should -Be 'cursor'
+        $r.Json.verdict | Should -BeNullOrEmpty
+        $run = (Get-CycleRuns (Read-TestCycle $repo $name))[0]
+        $run.ok | Should -BeFalse
+        $run.error | Should -BeExactly 'timed out'
+        $run.model | Should -BeNullOrEmpty
+    }
+
+    It 'unrecorded run folder prompt files count toward the cap' {
+        $repo = New-TestRepo
+        $name = 'rec-uncount'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        Add-PromptFiles -Repo $repo -FolderName "lc-$name-w" -Count 11
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        (Get-PromptCount $repo $name) | Should -Be 12
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $cycle = Read-TestCycle $repo $name
+        $cycle.stop.reason | Should -BeExactly 'model run cap reached'
+        $cycle.counters.workerRuns | Should -Be 0
+        (Get-CycleRuns $cycle)[0].step | Should -Be 'checklist-review'
+    }
+
+    It 'record after the 12th launch stores the run and stops' {
+        $repo = New-TestRepo
+        $name = 'rec-cap'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        Add-PromptFiles -Repo $repo -FolderName "lc-$name-c1" -Count 1
+        foreach ($suffix in @('c2', 'w', 'd1', 'd2', 'd3')) {
+            Add-PromptFiles -Repo $repo -FolderName "lc-$name-$suffix" -Count 2
+        }
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean"
+        (Get-PromptCount $repo $name) | Should -Be 12
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.phase | Should -Be 'stopped'
+        $r.Json.verdict | Should -Be 'clean'
+        $r.Json.nextRunId | Should -BeNullOrEmpty
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'stopped'
+        $cycle.stop.reason | Should -BeExactly 'model run cap reached'
+        (ConvertTo-CycleTimestampText $cycle.stop.at) | Should -Match $script:TsPattern
+        $runs = Get-CycleRuns $cycle
+        $runs.Count | Should -Be 1
+        $runs[0].ok | Should -BeTrue
+        $runs[0].verdict | Should -Be 'clean'
+        $runs[0].runId | Should -Be "lc-$name-c1"
+    }
+
+    It 'stores a failed run at the model cap and stops' {
+        $repo = New-TestRepo
+        $name = 'rec-failcap'
+        Start-LightCycle $repo $name | Out-Null
+        Add-PromptFiles -Repo $repo -FolderName "lc-$name-d1" -Count 11
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -Ok $false -SummaryError 'launch failed'
+        (Get-PromptCount $repo $name) | Should -Be 12
+        $r = Invoke-Record $repo $name 'checklist-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $cycle = Read-TestCycle $repo $name
+        $cycle.stop.reason | Should -BeExactly 'model run cap reached'
+        $run = (Get-CycleRuns $cycle)[0]
+        $run.ok | Should -BeFalse
+        $run.error | Should -BeExactly 'launch failed'
+        $cycle.counters.checklistReviews | Should -Be 0
+    }
+
+    It 'reads runs.jsonl under LOCALAPPDATA when XAGENT_LOG_DIR is unset' {
+        $repo = New-TestRepo
+        $name = 'rec-local'
+        Start-LightCycle $repo $name | Out-Null
+        Write-ChecklistFiles $repo $name
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean" -NoLogLine
+        $savedLog = $env:XAGENT_LOG_DIR
+        $savedLocal = $env:LOCALAPPDATA
+        try {
+            $local = Join-Path $TestDrive 'localappdata-rec'
+            $xagent = Join-Path $local 'xagent'
+            New-Item -ItemType Directory -Force -Path $xagent | Out-Null
+            $repoFull = Get-RunLogRepo $repo
+            $line = @{ ts = '2026-12-09T00:00:00'; repo = $repoFull; taskId = "lc-$name-c1"; agent = 'cursor'; profile = 'review'; model = $script:ReviewModel; role = 'readiness' } | ConvertTo-Json -Compress
+            Set-Content -LiteralPath (Join-Path $xagent 'runs.jsonl') -Value $line -NoNewline -Encoding utf8NoBOM
+            $env:LOCALAPPDATA = $local
+            Remove-Item Env:\XAGENT_LOG_DIR
+            $r = Invoke-Record $repo $name 'checklist-review' $sum
+            $r.ExitCode | Should -Be 0
+            $r.Json.model | Should -Be $script:ReviewModel
+            $r.Json.phase | Should -Be 'awaiting-approval'
+        } finally {
+            if ($null -ne $savedLog) { $env:XAGENT_LOG_DIR = $savedLog } else { Remove-Item Env:\XAGENT_LOG_DIR -ErrorAction SilentlyContinue }
+            if ($null -ne $savedLocal) { $env:LOCALAPPDATA = $savedLocal } else { Remove-Item Env:\LOCALAPPDATA -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'refuses a missing worker worktree' {
+        $repo = New-TestRepo
+        $name = 'rec-nowt'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree (Join-Path $TestDrive 'missing-wt') -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker worktree is missing'
+    }
+
+    It 'refuses a worker worktree with uncommitted changes' {
+        $repo = New-TestRepo
+        $name = 'rec-dirty'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $wt = New-WorkerTree $repo $name
+        Set-Content -LiteralPath (Join-Path $wt 'notes.txt') -Value 'dirty' -NoNewline
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker worktree has uncommitted changes'
+    }
+
+    It 'refuses a missing fix branch before moving it' {
+        $repo = New-TestRepo
+        $name = 'rec-nobranch'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $wt = New-WorkerTree $repo $name
+        & git -C $repo branch -D "fix/$name" 2>&1 | Out-Null
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "branch fix/$name is missing"
+    }
+
+    It 'refuses a worker head that is not a strict descendant' {
+        $repo = New-TestRepo
+        $name = 'rec-desc'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $wt = New-WorkerTree $repo $name
+        $before = @(& git -C $repo rev-parse "fix/$name")[0]
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "worker head is not a strict descendant of fix/$name"
+        @(& git -C $repo rev-parse "fix/$name")[0] | Should -Be $before
+    }
+
+    It 'refuses when the worker run cap is already reached' {
+        $repo = New-TestRepo
+        $name = 'rec-wcap'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing' -Counters @{ checklistReviews = 1; workerRuns = 3; diffReviews = 0; tests = 0 }
+        $wt = New-WorkerTree $repo $name
+        $head = Add-WorktreeCommit $wt 'fourth'
+        $before = @(& git -C $repo rev-parse "fix/$name")[0]
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'worker run cap reached'
+        @(& git -C $repo rev-parse "fix/$name")[0] | Should -Be $before
+        @(& git -C $repo rev-parse "fix/$name")[0] | Should -Not -Be $head
+    }
+
+    It 'records a worker run and moves fix to the worktree head' {
+        $repo = New-TestRepo
+        $name = 'rec-worker'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'executing'
+        $wt = New-WorkerTree $repo $name
+        $head = Add-WorktreeCommit $wt 'implement'
+        New-Item -ItemType Directory -Force (Join-Path $wt '__pycache__') | Out-Null
+        Set-Content -LiteralPath (Join-Path $wt '__pycache__/a.pyc') -Value 'cache' -NoNewline
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $repo $name 'worker' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'diff-review'
+        $r.Json.step | Should -Be 'worker'
+        $r.Json.runId | Should -Be "lc-$name-w"
+        $r.Json.verdict | Should -BeNullOrEmpty
+        $r.Json.model | Should -Be $script:WorkerModel
+        $r.Json.nextRunId | Should -Be "lc-$name-d1"
+        @(& git -C $repo rev-parse --abbrev-ref HEAD)[0] | Should -Be 'main'
+        @(& git -C $repo rev-parse "fix/$name")[0] | Should -Be $head
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'diff-review'
+        $cycle.workerWorktree | Should -Be $wt
+        $cycle.counters.workerRuns | Should -Be 1
+        $run = (Get-CycleRuns $cycle)[0]
+        $run.commit | Should -Be $head
+        $run.family | Should -Be 'composer'
+        $run.verdict | Should -BeNullOrEmpty
+        $run.checklistHash | Should -BeNullOrEmpty
+        $run.filesHash | Should -BeNullOrEmpty
+        $raw = Get-Content -Raw -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/cycle.json")
+        Test-Json -Json $raw -SchemaFile $script:CycleSchema | Should -BeTrue
+    }
+
+    It 'refuses a diff review that is not on the fix tip' {
+        $repo = New-TestRepo
+        $name = 'rec-tip'
+        Start-LightCycle $repo $name | Out-Null
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 }
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:ReviewModel -BaseSha ('b' * 40) -ReviewText "VERDICT: clean" -Role 'judge-c'
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly "diff review is not on the fix/$name tip"
+    }
+
+    It 'refuses a same-family diff review' {
+        $repo = New-TestRepo
+        $name = 'rec-family'
+        Start-LightCycle $repo $name | Out-Null
+        $main = @(& git -C $repo rev-parse main)[0]
+        $workerRun = @{
+            step = 'worker'; runId = "lc-$name-w"; ok = $true; error = $null
+            agent = 'cursor'; model = $script:WorkerModel; family = 'composer'; commit = $main
+            verdict = $null; checklistHash = $null; filesHash = $null; at = $script:Ts
+        }
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 } -Runs @($workerRun)
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:WorkerModel -BaseSha $main -ReviewText "VERDICT: clean" -Role 'judge-c'
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'diff review family matches the worker: composer'
+        (Get-CycleRuns (Read-TestCycle $repo $name)).Count | Should -Be 1
+    }
+
+    It 'records a clean diff review from another family and stays in diff-review' {
+        $repo = New-TestRepo
+        $name = 'rec-diff'
+        Start-LightCycle $repo $name | Out-Null
+        $main = @(& git -C $repo rev-parse main)[0]
+        $workerRun = @{
+            step = 'worker'; runId = "lc-$name-w"; ok = $true; error = $null
+            agent = 'cursor'; model = $script:WorkerModel; family = 'composer'; commit = $main
+            verdict = $null; checklistHash = $null; filesHash = $null; at = $script:Ts
+        }
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 } -Runs @($workerRun)
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:ReviewModel -BaseSha $main -ReviewText "Item table.`nVERDICT: clean" -Role 'judge-c'
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'diff-review'
+        $r.Json.verdict | Should -Be 'clean'
+        $r.Json.model | Should -Be $script:ReviewModel
+        $r.Json.nextRunId | Should -BeNullOrEmpty
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'diff-review'
+        $cycle.counters.diffReviews | Should -Be 1
+        $run = (Get-CycleRuns $cycle)[1]
+        $run.family | Should -Be 'deepseek'
+        $run.commit | Should -Be $main
+        $run.checklistHash | Should -BeNullOrEmpty
+        $run.filesHash | Should -BeNullOrEmpty
+    }
+
+    It 'sends diff findings back to executing while worker runs remain' {
+        $repo = New-TestRepo
+        $name = 'rec-back'
+        Start-LightCycle $repo $name | Out-Null
+        $main = @(& git -C $repo rev-parse main)[0]
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 }
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:ReviewModel -BaseSha $main -ReviewText "VERDICT: findings"
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'executing'
+        $r.Json.verdict | Should -Be 'findings'
+        $r.Json.nextRunId | Should -Be "lc-$name-w"
+    }
+
+    It 'stops when diff findings exhaust worker runs' {
+        $repo = New-TestRepo
+        $name = 'rec-exh'
+        Start-LightCycle $repo $name | Out-Null
+        $main = @(& git -C $repo rev-parse main)[0]
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 3; diffReviews = 2; tests = 0 }
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:ReviewModel -BaseSha $main -ReviewText "VERDICT: findings"
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $cycle = Read-TestCycle $repo $name
+        $cycle.stop.reason | Should -BeExactly 'worker runs exhausted'
+        (ConvertTo-CycleTimestampText $cycle.stop.at) | Should -Match $script:TsPattern
+        (Get-CycleRuns $cycle)[0].verdict | Should -Be 'findings'
+    }
+
+    It 'stops a diff review on a feature verdict' {
+        $repo = New-TestRepo
+        $name = 'rec-dfeat'
+        Start-LightCycle $repo $name | Out-Null
+        $main = @(& git -C $repo rev-parse main)[0]
+        Set-CyclePhase -Repo $repo -Name $name -Phase 'diff-review' -Counters @{ checklistReviews = 1; workerRuns = 1; diffReviews = 0; tests = 0 }
+        $sum = New-FakeRun -Repo $repo -TaskId "lc-$name-d1" -Model $script:ReviewModel -BaseSha $main -ReviewText "REALLY-A-FEATURE: trade-off `"keep both formats`""
+        $r = Invoke-Record $repo $name 'diff-review' $sum
+        $r.ExitCode | Should -Be 0
+        $r.Json.phase | Should -Be 'stopped'
+        $r.Json.verdict | Should -Be 'feature'
+        (Read-TestCycle $repo $name).stop.reason | Should -BeExactly 'review verdict: feature'
+    }
+}
+
+Describe 'light-cycle approve' {
+    function script:Enter-AwaitingApproval {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$Checklist = "# Fix the status line`n`n- keep the last task`n",
+            [string]$FilesJson = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command true","changelog":false}'
+        )
+        Start-LightCycle $Repo $Name | Out-Null
+        Write-ChecklistFiles -Repo $Repo -Name $Name -Checklist $Checklist -FilesJson $FilesJson
+        $sum = New-FakeRun -Repo $Repo -TaskId "lc-$Name-c1" -Model $script:ReviewModel -ReviewText "Looks coherent.`nVERDICT: clean" -Role 'readiness'
+        $rec = Invoke-Record $Repo $Name 'checklist-review' $sum
+        if ($rec.ExitCode -ne 0) { throw "record failed: $($rec.Raw)" }
+        return $rec
+    }
+
+    It 'stores and prints the checklist title' {
+        $repo = New-TestRepo
+        $name = 'ap-ok'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        $hash = (Get-FileHash -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/checklist.md") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'ship it') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.name | Should -Be $name
+        $r.Json.phase | Should -Be 'executing'
+        $r.Json.checklistHash | Should -Be $hash
+        $r.Json.title | Should -BeExactly 'Fix the status line'
+        $cycle = Read-TestCycle $repo $name
+        $cycle.phase | Should -Be 'executing'
+        $cycle.title | Should -BeExactly 'Fix the status line'
+        $cycle.approved.quote | Should -BeExactly 'ship it'
+        $cycle.approved.checklistHash | Should -Be $hash
+        $cycle.approved.filesHash | Should -Be (Get-FileHash -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/files.json") -Algorithm SHA256).Hash.ToLowerInvariant()
+        (ConvertTo-CycleTimestampText $cycle.approved.at) | Should -Match $script:TsPattern
+        $raw = Get-Content -Raw -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/cycle.json")
+        Test-Json -Json $raw -SchemaFile $script:CycleSchema | Should -BeTrue
+    }
+
+    It 'cuts a long title with Limit-CommitMessage' {
+        $repo = New-TestRepo
+        $name = 'ap-long'
+        $line = '# ' + ('status line ' * 12)
+        $stripped = [regex]::Replace($line, '^[#\s]+', '')
+        $want = Limit-CommitMessage $stripped
+        Enter-AwaitingApproval $repo $name -Checklist ($line + "`n") | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.title | Should -BeExactly $want
+        (Read-TestCycle $repo $name).title | Should -BeExactly $want
+    }
+
+    It 'refuses an empty quote' {
+        $repo = New-TestRepo
+        $name = 'ap-quote'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', '') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'quote required'
+    }
+
+    It 'refuses approve in the wrong phase' {
+        $repo = New-TestRepo
+        $name = 'ap-phase'
+        Start-LightCycle $repo $name | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'approve is not allowed in phase checklist'
+    }
+
+    It 'refuses when checklist or files changed since the last checklist review' {
+        $repo = New-TestRepo
+        $name = 'ap-hash'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        Add-Content -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/checklist.md") -Value 'edited' -Encoding utf8NoBOM
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'checklist or files changed since the last checklist review'
+    }
+
+    It 'refuses files.json that fails its schema' {
+        $repo = New-TestRepo
+        $name = 'ap-schema'
+        $bad = '{"primary":["README.md"],"test":"pwsh -NoProfile -Command true","changelog":false,"extra":1}'
+        Enter-AwaitingApproval $repo $name -FilesJson $bad | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json failed its schema'
+    }
+
+    It 'refuses a bad primary path' {
+        $repo = New-TestRepo
+        $name = 'ap-primary'
+        $files = '{"primary":["C:/abs.ps1"],"test":"pwsh -NoProfile -Command true","changelog":false}'
+        Test-Json -Json $files -SchemaFile $script:FilesSchema | Should -BeTrue
+        Enter-AwaitingApproval $repo $name -FilesJson $files | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'bad primary path: C:/abs.ps1'
+    }
+
+    It 'refuses a guard path' {
+        $repo = New-TestRepo
+        $name = 'ap-guard'
+        New-Item -ItemType Directory -Force (Join-Path $repo 'skills/delegate') | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'skills/delegate/models.json') -Value '{}' -NoNewline
+        $files = '{"primary":["skills/delegate/models.json"],"test":"pwsh -NoProfile -Command true","changelog":false}'
+        Enter-AwaitingApproval $repo $name -FilesJson $files | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'guard path: skills/delegate/models.json'
+    }
+
+    It 'refuses an empty checklist title' {
+        $repo = New-TestRepo
+        $name = 'ap-empty'
+        Enter-AwaitingApproval $repo $name -Checklist "#`n`n- item`n" | Out-Null
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'checklist title is empty'
+    }
+
+    It 'refuses a missing checklist.md' {
+        $repo = New-TestRepo
+        $name = 'ap-nocheck'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        Remove-Item -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/checklist.md") -Force
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'checklist.md is missing'
+    }
+
+    It 'refuses a missing files.json' {
+        $repo = New-TestRepo
+        $name = 'ap-nofiles'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        Remove-Item -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name/files.json") -Force
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'files.json is missing'
+    }
+
+    It 'refuses when cycle.json is missing and does not create a folder' {
+        $repo = New-TestRepo
+        $name = 'ap-nocycle'
+        $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'cycle.json is missing or unreadable: ap-nocycle'
+        Test-Path -LiteralPath (Join-Path $repo ".xagent/light-cycle/$name") | Should -BeFalse
+    }
+
+    It 'refuses while the cycle lock is held' {
+        $repo = New-TestRepo
+        $name = 'ap-lock'
+        Enter-AwaitingApproval $repo $name | Out-Null
+        $lock = Join-Path $repo ".xagent/light-cycle/$name/.lock"
+        Enter-WorkLock -Path $lock -Busy 'x'
+        try {
+            $r = Invoke-LightCycle @('approve', '-Repo', $repo, '-Name', $name, '-Quote', 'yes') -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'another session is working on this cycle'
+        } finally {
+            Exit-WorkLock -Path $lock
+        }
     }
 }

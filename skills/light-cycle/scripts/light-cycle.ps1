@@ -13,6 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$PSNativeCommandUseErrorActionPreference = $false
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
@@ -39,6 +40,7 @@ $null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../de
 
 $script:SkillDir = Split-Path $PSScriptRoot -Parent
 $script:CycleSchema = Join-Path $script:SkillDir 'schemas/cycle.schema.json'
+$script:FilesSchema = Join-Path $script:SkillDir 'schemas/files.schema.json'
 
 function Out-LightCycleOk([hashtable]$h) {
     $h['ok'] = $true
@@ -444,6 +446,558 @@ function Invoke-StopCycle {
     }
 }
 
+function Get-ReviewVerdict {
+    param(
+        [string]$Path,
+        [string[]]$Lines
+    )
+    $fileLines = @()
+    if ($PSBoundParameters.ContainsKey('Lines')) {
+        $fileLines = @($Lines)
+    } else {
+        $fileLines = @(Get-Content -LiteralPath $Path)
+    }
+
+    $featureRe = '^\s*REALLY-A-FEATURE:\s*(interface|size|trade-off|guard)\b'
+    $schemaRe = '^## Verdict:\s*(ready|ready-with-fixes|not-ready)\s*$'
+    $textRe = '^VERDICT:\s*(clean|findings)\s*$'
+    $anyFeatureRe = '^\s*REALLY-A-FEATURE:'
+
+    foreach ($line in $fileLines) {
+        if ($null -eq $line) { continue }
+        $text = ([string]$line).TrimEnd("`r")
+        if ([regex]::IsMatch($text, $featureRe)) { return 'feature' }
+    }
+
+    $schemaValue = $null
+    foreach ($line in $fileLines) {
+        if ($null -eq $line) { continue }
+        $text = ([string]$line).TrimEnd("`r")
+        $m = [regex]::Match($text, $schemaRe)
+        if ($m.Success) {
+            $schemaValue = $m.Groups[1].Value
+            break
+        }
+    }
+
+    $verdict = $null
+    if ($null -ne $schemaValue) {
+        if ($schemaValue -ceq 'ready') { $verdict = 'clean' } else { $verdict = 'findings' }
+    } else {
+        $textValue = $null
+        foreach ($line in $fileLines) {
+            if ($null -eq $line) { continue }
+            $text = ([string]$line).TrimEnd("`r")
+            $m = [regex]::Match($text, $textRe)
+            if ($m.Success) { $textValue = $m.Groups[1].Value }
+        }
+        if ($null -ne $textValue) { $verdict = $textValue } else { $verdict = 'findings' }
+    }
+
+    if ($verdict -ceq 'clean') {
+        foreach ($line in $fileLines) {
+            if ($null -eq $line) { continue }
+            $text = ([string]$line).TrimEnd("`r")
+            if ([regex]::IsMatch($text, $anyFeatureRe)) { return 'findings' }
+        }
+    }
+    return $verdict
+}
+
+function Get-ObjectProperty {
+    param(
+        [object]$Object,
+        [string]$Property
+    )
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Property]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+function Read-RunSummary {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw 'summary file is missing or unreadable'
+    }
+    try {
+        $text = [IO.File]::ReadAllText($Path)
+        $obj = $text | ConvertFrom-Json
+        if ($obj -isnot [pscustomobject]) { throw 'not an object' }
+        return $obj
+    } catch {
+        throw 'summary file is missing or unreadable'
+    }
+}
+
+function Get-NewestRunLogLine {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$TaskId
+    )
+    $logDir = $env:XAGENT_LOG_DIR
+    if ([string]::IsNullOrWhiteSpace($logDir)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { return $null }
+        $logDir = Join-Path $env:LOCALAPPDATA 'xagent'
+    }
+    $logPath = Join-Path $logDir 'runs.jsonl'
+    if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) { return $null }
+
+    $wantRepo = [IO.Path]::GetFullPath($Repository).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $latest = $null
+    foreach ($line in [IO.File]::ReadAllLines($logPath)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $obj = $null
+        try {
+            $obj = $line | ConvertFrom-Json
+        } catch {
+            continue
+        }
+        if ($obj -isnot [pscustomobject]) { continue }
+        $tid = Get-ObjectProperty $obj 'taskId'
+        if ([string]$tid -cne $TaskId) { continue }
+        $repoVal = Get-ObjectProperty $obj 'repo'
+        if ([string]::IsNullOrWhiteSpace([string]$repoVal)) { continue }
+        try {
+            $lineRepo = [IO.Path]::GetFullPath([string]$repoVal).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        } catch {
+            continue
+        }
+        if (-not $lineRepo.Equals($wantRepo, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $latest = $obj
+    }
+    return $latest
+}
+
+function Get-LightCycleFileHash {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$MissingMessage
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw $MissingMessage }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Assert-ReviewFileInRun {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$TaskId,
+        [object]$ReviewFile
+    )
+    $text = [string]$ReviewFile
+    if ([string]::IsNullOrWhiteSpace($text) -or -not (Test-Path -LiteralPath $text -PathType Leaf)) {
+        throw 'review file is missing or outside the run folder'
+    }
+    $runDir = [IO.Path]::GetFullPath((Join-Path $Repository '.xagent' 'runs' $TaskId))
+    $full = [IO.Path]::GetFullPath($text)
+    $prefix = $runDir.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    if (-not $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'review file is missing or outside the run folder'
+    }
+}
+
+function Get-ChecklistTitle {
+    param([Parameter(Mandatory)][string]$Path)
+    foreach ($line in @(Get-Content -LiteralPath $Path)) {
+        if ($null -eq $line) { continue }
+        $text = ([string]$line).TrimEnd("`r")
+        if ($text -notmatch '\S') { continue }
+        $stripped = [regex]::Replace($text, '^[#\s]+', '')
+        return (Limit-CommitMessage $stripped)
+    }
+    return ''
+}
+
+function Add-CycleRun {
+    param(
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][object]$Run
+    )
+    $list = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Cycle.runs) {
+        foreach ($existing in @($Cycle.runs)) {
+            if ($null -ne $existing) { $list.Add($existing) }
+        }
+    }
+    $list.Add($Run)
+    $Cycle.runs = $list.ToArray()
+}
+
+function Set-CycleStop {
+    param(
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][string]$Reason
+    )
+    $Cycle.phase = 'stopped'
+    $Cycle.stop = [pscustomobject]@{
+        reason = $Reason
+        at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+}
+
+function Apply-ModelRunCap {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][object]$Cycle
+    )
+    $count = Get-RunPromptCount -Repository $Repository -CycleName $Name
+    if ($count -ge $MaxModelRuns) {
+        Set-CycleStop -Cycle $Cycle -Reason 'model run cap reached'
+    }
+}
+
+function New-CycleRunRecord {
+    param(
+        [string]$StepName,
+        [string]$RunId,
+        [bool]$Ok,
+        [object]$ErrorMessage,
+        [object]$Agent,
+        [object]$Model,
+        [object]$Family,
+        [object]$Commit,
+        [object]$Verdict,
+        [object]$ChecklistHash,
+        [object]$FilesHash
+    )
+    if ($Agent -isnot [string]) { $Agent = $null }
+    if ($Model -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$Model)) { $Model = $null }
+    if ($Family -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$Family)) { $Family = $null }
+    if ($Commit -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$Commit)) { $Commit = $null }
+    if ($Verdict -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$Verdict)) { $Verdict = $null }
+    if ($ChecklistHash -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$ChecklistHash)) { $ChecklistHash = $null }
+    if ($FilesHash -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$FilesHash)) { $FilesHash = $null }
+    if ($ErrorMessage -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$ErrorMessage)) { $ErrorMessage = $null }
+    return [pscustomobject]@{
+        step          = $StepName
+        runId         = $RunId
+        ok            = [bool]$Ok
+        error         = $ErrorMessage
+        agent         = $Agent
+        model         = $Model
+        family        = $Family
+        commit        = $Commit
+        verdict       = $Verdict
+        checklistHash = $ChecklistHash
+        filesHash     = $FilesHash
+        at            = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+}
+
+function Assert-CycleFilePresent {
+    param([Parameter(Mandatory)][string]$Repository)
+    if ([string]::IsNullOrWhiteSpace($Name) -or -not (Test-CycleName $Name)) { throw 'invalid cycle name' }
+    $cyclePath = Join-Path (Get-CycleWorkDir $Repository $Name) 'cycle.json'
+    if (-not (Test-Path -LiteralPath $cyclePath -PathType Leaf)) {
+        throw "cycle.json is missing or unreadable: $Name"
+    }
+}
+
+function Invoke-ChecklistReviewRecord {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][object]$Summary,
+        [Parameter(Mandatory)][string]$Phase
+    )
+    $taskId = [string](Get-ObjectProperty $Summary 'taskId')
+    $reviewFile = Get-ObjectProperty $Summary 'reviewFile'
+    Assert-ReviewFileInRun -Repository $Repository -TaskId $taskId -ReviewFile $reviewFile
+    $verdict = Get-ReviewVerdict -Path ([string]$reviewFile)
+    $work = Get-CycleWorkDir $Repository $Name
+    $checklistHash = Get-LightCycleFileHash -Path (Join-Path $work 'checklist.md') -MissingMessage 'checklist.md is missing'
+    $filesHash = Get-LightCycleFileHash -Path (Join-Path $work 'files.json') -MissingMessage 'files.json is missing'
+    $commit = ([string](Get-ObjectProperty $Summary 'baseSha')).Trim().ToLowerInvariant()
+    $Cycle.counters.checklistReviews = [int]$Cycle.counters.checklistReviews + 1
+    if ($verdict -ceq 'feature') {
+        Set-CycleStop -Cycle $Cycle -Reason 'review verdict: feature'
+    } elseif ($verdict -ceq 'clean') {
+        $Cycle.phase = 'awaiting-approval'
+    } elseif ($Phase -ceq 'checklist') {
+        $Cycle.phase = 'checklist-review'
+    } else {
+        $Cycle.phase = 'awaiting-approval'
+    }
+    return [pscustomobject]@{
+        Verdict        = $verdict
+        Commit         = $commit
+        ChecklistHash  = $checklistHash
+        FilesHash      = $filesHash
+    }
+}
+
+function Invoke-WorkerRecord {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][object]$Summary
+    )
+    $wt = [string](Get-ObjectProperty $Summary 'worktree')
+    if ([string]::IsNullOrWhiteSpace($wt) -or -not (Test-Path -LiteralPath $wt -PathType Container)) {
+        throw 'worker worktree is missing'
+    }
+    $porcelain = @(& git -C $wt status --porcelain 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw 'worker worktree is missing' }
+    foreach ($line in $porcelain) {
+        if ($null -eq $line) { continue }
+        if (Test-MergeBlockingPorcelainLine ([string]$line)) {
+            throw 'worker worktree has uncommitted changes'
+        }
+    }
+    $headOut = (& git -C $wt rev-parse --verify HEAD 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD failed' }
+    $head = $headOut.ToLowerInvariant()
+    if ($head -notmatch '^[0-9a-f]{40}$') { throw 'git rev-parse HEAD failed' }
+    $oldRaw = Get-FixBranchSha -Repository $Repository -CycleName $Name
+    if ([string]::IsNullOrWhiteSpace([string]$oldRaw)) { throw "branch fix/$Name is missing" }
+    $old = ([string]$oldRaw).Trim().ToLowerInvariant()
+    $descendant = $false
+    if ($head -cne $old) {
+        & git -C $Repository merge-base --is-ancestor $old $head 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { $descendant = $true }
+    }
+    if (-not $descendant) {
+        throw "worker head is not a strict descendant of fix/$Name"
+    }
+    if ([int]$Cycle.counters.workerRuns -ge $MaxWorkerRuns) {
+        throw 'worker run cap reached'
+    }
+    $update = & git -C $Repository update-ref "refs/heads/fix/$Name" $head $old 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "git update-ref failed: $($update.Trim())" }
+    $Cycle.counters.workerRuns = [int]$Cycle.counters.workerRuns + 1
+    if ([string]::IsNullOrWhiteSpace([string]$Cycle.workerWorktree)) {
+        $Cycle.workerWorktree = $wt
+    }
+    $Cycle.phase = 'diff-review'
+    return [pscustomobject]@{
+        Verdict       = $null
+        Commit        = $head
+        ChecklistHash = $null
+        FilesHash     = $null
+    }
+}
+
+function Invoke-DiffReviewRecord {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][object]$Summary,
+        [Parameter(Mandatory)][string]$Family
+    )
+    $tipRaw = Get-FixBranchSha -Repository $Repository -CycleName $Name
+    if ([string]::IsNullOrWhiteSpace([string]$tipRaw)) { throw "branch fix/$Name is missing" }
+    $tip = ([string]$tipRaw).Trim().ToLowerInvariant()
+    $baseSha = ([string](Get-ObjectProperty $Summary 'baseSha')).Trim().ToLowerInvariant()
+    if ($baseSha -cne $tip) { throw "diff review is not on the fix/$Name tip" }
+    foreach ($run in @($Cycle.runs)) {
+        if ($null -eq $run) { continue }
+        if ([string]$run.step -ceq 'worker' -and $run.ok -eq $true -and [string]$run.family -ceq $Family) {
+            throw "diff review family matches the worker: $Family"
+        }
+    }
+    $taskId = [string](Get-ObjectProperty $Summary 'taskId')
+    $reviewFile = Get-ObjectProperty $Summary 'reviewFile'
+    Assert-ReviewFileInRun -Repository $Repository -TaskId $taskId -ReviewFile $reviewFile
+    $verdict = Get-ReviewVerdict -Path ([string]$reviewFile)
+    $Cycle.counters.diffReviews = [int]$Cycle.counters.diffReviews + 1
+    if ($verdict -ceq 'feature') {
+        Set-CycleStop -Cycle $Cycle -Reason 'review verdict: feature'
+    } elseif ($verdict -ceq 'findings') {
+        if ([int]$Cycle.counters.workerRuns -lt $MaxWorkerRuns) {
+            $Cycle.phase = 'executing'
+        } else {
+            Set-CycleStop -Cycle $Cycle -Reason 'worker runs exhausted'
+        }
+    }
+    return [pscustomobject]@{
+        Verdict       = $verdict
+        Commit        = $baseSha
+        ChecklistHash = $null
+        FilesHash     = $null
+    }
+}
+
+function Invoke-RecordCycle {
+    param([string]$Repository)
+
+    Assert-CycleFilePresent -Repository $Repository
+
+    $stepName = [string]$Step
+    if ($stepName -cne 'checklist-review' -and $stepName -cne 'worker' -and $stepName -cne 'diff-review') {
+        throw 'invalid step'
+    }
+    $summary = Read-RunSummary -Path $SummaryFile
+
+    $work = Get-CycleWorkDir $Repository $Name
+    $cycleLock = Join-Path $work '.lock'
+    Enter-WorkLock -Path $cycleLock -Busy 'another session is working on this cycle'
+    $result = $null
+    try {
+        $cycle = Read-Cycle -Repository $Repository -Name $Name
+        $phase = [string]$cycle.phase
+        $allowed = $false
+        if ($stepName -ceq 'checklist-review') {
+            $allowed = ($phase -ceq 'checklist' -or $phase -ceq 'checklist-review')
+        } elseif ($stepName -ceq 'worker') {
+            $allowed = ($phase -ceq 'executing')
+        } else {
+            $allowed = ($phase -ceq 'diff-review')
+        }
+        if (-not $allowed) {
+            throw "record -Step $stepName is not allowed in phase $phase"
+        }
+
+        $fixSha = Get-FixBranchSha -Repository $Repository -CycleName $Name
+        $expected = Get-NextRunId -Cycle $cycle -FixSha $fixSha
+        $taskId = [string](Get-ObjectProperty $summary 'taskId')
+        if ($taskId -cne $expected) {
+            throw "run id is $taskId, expected $expected"
+        }
+        $runDir = Join-Path $Repository '.xagent' 'runs' $taskId
+        if (-not (Test-Path -LiteralPath $runDir -PathType Container)) {
+            throw "run folder is missing: $taskId"
+        }
+
+        $logLine = Get-NewestRunLogLine -Repository $Repository -TaskId $taskId
+        $okVal = Get-ObjectProperty $summary 'ok'
+        $timedOut = Get-ObjectProperty $summary 'timedOut'
+        $failed = ($okVal -ne $true) -or ($timedOut -eq $true)
+
+        $agent = $null
+        $model = $null
+        $verdict = $null
+
+        if ($failed) {
+            if ($null -ne $logLine) {
+                $agent = Get-ObjectProperty $logLine 'agent'
+                $model = Get-ObjectProperty $logLine 'model'
+            } else {
+                $agent = Get-ObjectProperty $summary 'agent'
+                $model = $null
+            }
+            $err = Get-ObjectProperty $summary 'error'
+            if ($err -is [string] -and -not [string]::IsNullOrWhiteSpace($err)) {
+                $errorMessage = $err
+            } elseif ($timedOut -eq $true) {
+                $errorMessage = 'timed out'
+            } else {
+                $errorMessage = $null
+            }
+            $run = New-CycleRunRecord -StepName $stepName -RunId $taskId -Ok $false -ErrorMessage $errorMessage -Agent $agent -Model $model -Family $null -Commit $null -Verdict $null -ChecklistHash $null -FilesHash $null
+            Add-CycleRun -Cycle $cycle -Run $run
+            $agent = $run.agent
+            $model = $run.model
+            Apply-ModelRunCap -Repository $Repository -Cycle $cycle
+        } else {
+            if ($null -eq $logLine) { throw "no runs.jsonl line for $taskId" }
+            $logModelText = [string](Get-ObjectProperty $logLine 'model')
+            $sumModelText = [string](Get-ObjectProperty $summary 'model')
+            if ($logModelText -cne $sumModelText) {
+                throw "model mismatch: summary $sumModelText, runs.jsonl $logModelText"
+            }
+            $models = Read-ModelsConfig
+            if (Test-ModelBlocked -Config $models -Model $logModelText) {
+                throw "blocked model: $logModelText"
+            }
+            $family = Get-RoleFamily -Model $logModelText
+            $agent = Get-ObjectProperty $logLine 'agent'
+            $model = $logModelText
+
+            if ($stepName -ceq 'checklist-review') {
+                $stored = Invoke-ChecklistReviewRecord -Repository $Repository -Cycle $cycle -Summary $summary -Phase $phase
+            } elseif ($stepName -ceq 'worker') {
+                $stored = Invoke-WorkerRecord -Repository $Repository -Cycle $cycle -Summary $summary
+            } else {
+                $stored = Invoke-DiffReviewRecord -Repository $Repository -Cycle $cycle -Summary $summary -Family $family
+            }
+            $verdict = $stored.Verdict
+            $run = New-CycleRunRecord -StepName $stepName -RunId $taskId -Ok $true -ErrorMessage $null -Agent $agent -Model $model -Family $family -Commit $stored.Commit -Verdict $verdict -ChecklistHash $stored.ChecklistHash -FilesHash $stored.FilesHash
+            Add-CycleRun -Cycle $cycle -Run $run
+            $agent = $run.agent
+            $model = $run.model
+            $verdict = $run.verdict
+            Apply-ModelRunCap -Repository $Repository -Cycle $cycle
+        }
+
+        Write-Cycle -Repository $Repository -Name $Name -Cycle $cycle
+        $fixAfter = Get-FixBranchSha -Repository $Repository -CycleName $Name
+        $next = Get-NextRunId -Cycle $cycle -FixSha $fixAfter
+        $result = @{
+            name      = $Name
+            phase     = [string]$cycle.phase
+            step      = $stepName
+            runId     = $taskId
+            verdict   = $verdict
+            agent     = $agent
+            model     = $model
+            nextRunId = $next
+        }
+    } finally {
+        Exit-WorkLock -Path $cycleLock
+    }
+    Out-LightCycleOk $result
+}
+
+function Invoke-ApproveCycle {
+    param([string]$Repository)
+
+    Assert-CycleFilePresent -Repository $Repository
+
+    $work = Get-CycleWorkDir $Repository $Name
+    $cycleLock = Join-Path $work '.lock'
+    Enter-WorkLock -Path $cycleLock -Busy 'another session is working on this cycle'
+    $result = $null
+    try {
+        $cycle = Read-Cycle -Repository $Repository -Name $Name
+        if ([string]::IsNullOrWhiteSpace($Quote)) { throw 'quote required' }
+        if ([string]$cycle.phase -cne 'awaiting-approval') {
+            throw "approve is not allowed in phase $($cycle.phase)"
+        }
+        $checklistPath = Join-Path $work 'checklist.md'
+        $filesPath = Join-Path $work 'files.json'
+        $checklistHash = Get-LightCycleFileHash -Path $checklistPath -MissingMessage 'checklist.md is missing'
+        $filesHash = Get-LightCycleFileHash -Path $filesPath -MissingMessage 'files.json is missing'
+        $last = $null
+        foreach ($run in @($cycle.runs)) {
+            if ($null -eq $run) { continue }
+            if ([string]$run.step -ceq 'checklist-review' -and $run.ok -eq $true) { $last = $run }
+        }
+        if ($null -eq $last -or [string]$last.checklistHash -cne $checklistHash -or [string]$last.filesHash -cne $filesHash) {
+            throw 'checklist or files changed since the last checklist review'
+        }
+        $filesRaw = [IO.File]::ReadAllText($filesPath)
+        if (-not (Test-Json -Json $filesRaw -SchemaFile $script:FilesSchema -ErrorAction SilentlyContinue)) {
+            throw 'files.json failed its schema'
+        }
+        $files = $filesRaw | ConvertFrom-Json
+        foreach ($p in @($files.primary)) {
+            $text = [string]$p
+            if (-not (Test-PrimaryPath $text)) { throw "bad primary path: $text" }
+            if (Test-GuardPath -Repository $Repository -Path $text) { throw "guard path: $text" }
+        }
+        $title = Get-ChecklistTitle -Path $checklistPath
+        if ([string]::IsNullOrWhiteSpace($title)) { throw 'checklist title is empty' }
+        $cycle.approved = [pscustomobject]@{
+            checklistHash = $checklistHash
+            filesHash     = $filesHash
+            quote         = $Quote
+            at            = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+        $cycle.title = $title
+        $cycle.phase = 'executing'
+        Write-Cycle -Repository $Repository -Name $Name -Cycle $cycle
+        $result = @{
+            name          = $Name
+            phase         = 'executing'
+            checklistHash = $checklistHash
+            title         = $title
+        }
+    } finally {
+        Exit-WorkLock -Path $cycleLock
+    }
+    Out-LightCycleOk $result
+}
+
 function Invoke-NotImplemented([string]$Sub) {
     throw "not implemented: $Sub"
 }
@@ -465,10 +1019,10 @@ try {
             Invoke-StopCycle $repoRoot
         }
         'record' {
-            Invoke-NotImplemented 'record'
+            Invoke-RecordCycle $repoRoot
         }
         'approve' {
-            Invoke-NotImplemented 'approve'
+            Invoke-ApproveCycle $repoRoot
         }
         'test' {
             Invoke-NotImplemented 'test'
