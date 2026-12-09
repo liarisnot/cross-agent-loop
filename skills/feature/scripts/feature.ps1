@@ -841,42 +841,51 @@ function Invoke-NewFeature {
     param([string]$Repository)
     if (-not $Name) { throw 'feature name required' }
     if (-not (Test-FeatureName $Name)) { throw 'invalid feature name' }
-    if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
-    & git -C $Repository show-ref --verify --quiet "refs/heads/feature/$Name" 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) { throw "branch feature/$Name already exists" }
-    if (@(Get-InProgressFeatures $Repository).Count -gt 0) { throw 'another feature is in progress' }
 
-    $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc
-    $designDoc = $designInfo.designDoc
-    $designDocExists = $designInfo.designDocExists
-
-    Enter-FeatureLock $Repository $Name
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
     try {
-        Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" 'main' | Out-Null
-        $featDir = Join-Path $Repository "docs/features/$Name"
-        New-Item -ItemType Directory -Force $featDir | Out-Null
-        $feature = [ordered]@{
-            name      = $Name
-            stage     = 'design'
-            checkin   = 'on-problems'
-            designDoc = $designDoc
-            gates     = @{}
-        }
-        $featPath = Join-Path $featDir 'feature.json'
-        Write-FeatureJsonFile $featPath $feature
-        $tpl = [IO.File]::ReadAllText($script:TemplateDecisions, [Text.UTF8Encoding]::new($false))
-        $tpl = $tpl -replace '<name>', $Name
-        Write-TextLf (Join-Path $featDir 'decisions.md') $tpl
-        $rel = "docs/features/$Name"
-        $null = Invoke-FeatureCommit $Repository "feature($Name): start" @($rel)
-        Out-FeatureOk @{
-            name            = $Name
-            branch          = "feature/$Name"
-            designDoc       = $designDoc
-            designDocExists = $designDocExists
+        if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
+        & git -C $Repository show-ref --verify --quiet "refs/heads/feature/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { throw "branch feature/$Name already exists" }
+        if (@(Get-InProgressFeatures $Repository).Count -gt 0) { throw 'another feature is in progress' }
+        $open = @(Get-OpenCycles -Repository $Repository)
+        if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
+
+        $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc
+        $designDoc = $designInfo.designDoc
+        $designDocExists = $designInfo.designDocExists
+
+        Enter-FeatureLock $Repository $Name
+        try {
+            Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" 'main' | Out-Null
+            $featDir = Join-Path $Repository "docs/features/$Name"
+            New-Item -ItemType Directory -Force $featDir | Out-Null
+            $feature = [ordered]@{
+                name      = $Name
+                stage     = 'design'
+                checkin   = 'on-problems'
+                designDoc = $designDoc
+                gates     = @{}
+            }
+            $featPath = Join-Path $featDir 'feature.json'
+            Write-FeatureJsonFile $featPath $feature
+            $tpl = [IO.File]::ReadAllText($script:TemplateDecisions, [Text.UTF8Encoding]::new($false))
+            $tpl = $tpl -replace '<name>', $Name
+            Write-TextLf (Join-Path $featDir 'decisions.md') $tpl
+            $rel = "docs/features/$Name"
+            $null = Invoke-FeatureCommit $Repository "feature($Name): start" @($rel)
+            Out-FeatureOk @{
+                name            = $Name
+                branch          = "feature/$Name"
+                designDoc       = $designDoc
+                designDocExists = $designDocExists
+            }
+        } finally {
+            Exit-FeatureLock
         }
     } finally {
-        Exit-FeatureLock
+        Exit-WorkLock -Path $workLock
     }
 }
 
@@ -2678,26 +2687,15 @@ function Invoke-MergeFeature {
             }
         }
 
-        $out = & git -C $Repository merge --no-ff -m $Message -m "Xagent-Task: $Task" $agentBranch 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            $conflictFiles = @()
-            try {
-                $conflictFiles = @(Invoke-GitRepo $Repository 'diff' '--name-only' '--diff-filter=U')
-            } catch { }
-            $hasMergeHead = $false
-            & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
-            if ($LASTEXITCODE -eq 0) { $hasMergeHead = $true }
-            if ($hasMergeHead) {
-                Invoke-GitRepo $Repository 'merge' '--abort' | Out-Null
+        $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $agentBranch -Message $Message -Trailer "Xagent-Task: $Task"
+        if (-not $m.ok) {
+            if (@($m.conflicts).Count -gt 0) {
+                throw ("merge conflict in " + ($m.conflicts -join ', '))
             }
-            if ($conflictFiles.Count -gt 0) {
-                throw ("merge conflict in " + ($conflictFiles -join ', '))
-            }
-            $msg = ($out | Out-String).Trim()
-            throw "git merge failed: $msg"
+            throw "git merge failed: $($m.output)"
         }
 
-        $mergeSha = @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
+        $mergeSha = $m.mergeSha
         Set-FeatureStateTask -Repository $Repository -FeatureName $FeatureName -TaskId $Task -Update {
             param($r)
             $r.status = 'merged'
@@ -3239,89 +3237,87 @@ function Invoke-DoctorFeature {
 function Invoke-FinishFeature {
     param([string]$Repository, [string]$FeatureName)
 
-    Enter-FeatureLock $Repository $FeatureName
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
     try {
-        Assert-OnFeatureBranch $Repository $FeatureName
-        $state = Get-HeadFeatureState $Repository $FeatureName
-        $feat = $state.Feature
-
-        if (-not $feat.gates.PSObject.Properties['signed-off']) {
-            throw 'signed-off is not recorded'
-        }
-        if (-not (Test-TreeClean $Repository)) {
-            throw 'working tree is not clean'
-        }
-        & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw 'no main branch'
-        }
-
-        $signSha = [string]$feat.gates.'signed-off'.sha
-        $featPrefix = "docs/features/$FeatureName/"
-        $diffPaths = @(Invoke-GitRepo $Repository 'diff' '--name-only' $signSha 'HEAD')
-        $badPaths = @($diffPaths | Where-Object {
-                $p = [string]$_
-                -not $p.StartsWith($featPrefix, [StringComparison]::Ordinal)
-            })
-        if ($badPaths.Count -gt 0) {
-            throw ('changed since sign-off: ' + ($badPaths -join ', '))
-        }
-
-        $doc = [string]$feat.designDoc
-        $dlProp = $feat.gates.PSObject.Properties['design-locked']
-        $expectedBlob = $null
-        if ($null -ne $dlProp) {
-            $blobProp = $dlProp.Value.PSObject.Properties['designBlob']
-            if ($null -ne $blobProp) { $expectedBlob = [string]$blobProp.Value }
-        }
-        $currentBlob = $null
+        Enter-FeatureLock $Repository $FeatureName
         try {
-            $currentBlob = @(Invoke-GitRepo $Repository 'rev-parse' "HEAD:$doc")[0]
-        } catch {
+            Assert-OnFeatureBranch $Repository $FeatureName
+            $state = Get-HeadFeatureState $Repository $FeatureName
+            $feat = $state.Feature
+
+            if (-not $feat.gates.PSObject.Properties['signed-off']) {
+                throw 'signed-off is not recorded'
+            }
+            if (-not (Test-TreeClean $Repository)) {
+                throw 'working tree is not clean'
+            }
+            & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'no main branch'
+            }
+
+            $signSha = [string]$feat.gates.'signed-off'.sha
+            $featPrefix = "docs/features/$FeatureName/"
+            $diffPaths = @(Invoke-GitRepo $Repository 'diff' '--name-only' $signSha 'HEAD')
+            $badPaths = @($diffPaths | Where-Object {
+                    $p = [string]$_
+                    -not $p.StartsWith($featPrefix, [StringComparison]::Ordinal)
+                })
+            if ($badPaths.Count -gt 0) {
+                throw ('changed since sign-off: ' + ($badPaths -join ', '))
+            }
+
+            $doc = [string]$feat.designDoc
+            $dlProp = $feat.gates.PSObject.Properties['design-locked']
+            $expectedBlob = $null
+            if ($null -ne $dlProp) {
+                $blobProp = $dlProp.Value.PSObject.Properties['designBlob']
+                if ($null -ne $blobProp) { $expectedBlob = [string]$blobProp.Value }
+            }
             $currentBlob = $null
-        }
-        if ($null -eq $expectedBlob -or $null -eq $currentBlob -or $currentBlob -cne $expectedBlob) {
-            throw 'design changed since design-locked'
-        }
-
-        Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
-        $featureBranch = "feature/$FeatureName"
-        $mergeMsg = "feature($FeatureName): finish"
-        $out = & git -C $Repository merge --no-ff -m $mergeMsg $featureBranch 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            $conflictFiles = @()
             try {
-                $conflictFiles = @(Invoke-GitRepo $Repository 'diff' '--name-only' '--diff-filter=U')
-            } catch { }
-
-            if ($conflictFiles.Count -gt 0) {
-                $filesJoin = $conflictFiles -join ', '
-                Invoke-GitRepo $Repository 'merge' '--abort' | Out-Null
-                Invoke-GitRepo $Repository 'switch' $featureBranch | Out-Null
-                $state2 = Get-HeadFeatureState $Repository $FeatureName
-                $feat2 = $state2.Feature
-                Remove-GateKeys $feat2 @('signed-off')
-                Write-FeatureJsonFile $state2.FeatPath $feat2
-                $decLine = Format-DecisionLine -Kind 'decision' -Body "finish: merge conflict in $filesJoin; signed-off cleared"
-                Append-TextLf $state2.DecPath $decLine.TrimEnd("`n")
-                $rel = "docs/features/$FeatureName"
-                $null = Invoke-FeatureCommit $Repository "feature($FeatureName): signed-off cleared" @($rel)
-                throw "merge conflict in $filesJoin; signed-off cleared, sign off again after resolving"
+                $currentBlob = @(Invoke-GitRepo $Repository 'rev-parse' "HEAD:$doc")[0]
+            } catch {
+                $currentBlob = $null
+            }
+            if ($null -eq $expectedBlob -or $null -eq $currentBlob -or $currentBlob -cne $expectedBlob) {
+                throw 'design changed since design-locked'
             }
 
-            & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                try { Invoke-GitRepo $Repository 'merge' '--abort' | Out-Null } catch { }
+            $open = @(Get-OpenCycles -Repository $Repository)
+            if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
+
+            Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
+            $featureBranch = "feature/$FeatureName"
+            $mergeMsg = "feature($FeatureName): finish"
+            $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $featureBranch -Message $mergeMsg
+            if (-not $m.ok) {
+                if (@($m.conflicts).Count -gt 0) {
+                    $filesJoin = $m.conflicts -join ', '
+                    Invoke-GitRepo $Repository 'switch' $featureBranch | Out-Null
+                    $state2 = Get-HeadFeatureState $Repository $FeatureName
+                    $feat2 = $state2.Feature
+                    Remove-GateKeys $feat2 @('signed-off')
+                    Write-FeatureJsonFile $state2.FeatPath $feat2
+                    $decLine = Format-DecisionLine -Kind 'decision' -Body "finish: merge conflict in $filesJoin; signed-off cleared"
+                    Append-TextLf $state2.DecPath $decLine.TrimEnd("`n")
+                    $rel = "docs/features/$FeatureName"
+                    $null = Invoke-FeatureCommit $Repository "feature($FeatureName): signed-off cleared" @($rel)
+                    throw "merge conflict in $filesJoin; signed-off cleared, sign off again after resolving"
+                }
+
+                try { Invoke-GitRepo $Repository 'switch' $featureBranch | Out-Null } catch { }
+                throw "git merge failed: $($m.output)"
             }
-            try { Invoke-GitRepo $Repository 'switch' $featureBranch | Out-Null } catch { }
-            $msg = ($out | Out-String).Trim()
-            throw "git merge failed: $msg"
+
+            $mergeSha = $m.mergeSha
+            Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha }
+        } finally {
+            Exit-FeatureLock
         }
-
-        $mergeSha = @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
-        Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha }
     } finally {
-        Exit-FeatureLock
+        Exit-WorkLock -Path $workLock
     }
 }
 
