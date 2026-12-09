@@ -808,43 +808,18 @@ function Enter-FeatureLock {
     $dir = Join-Path $Repository ".xagent/features/$FeatureName"
     New-Item -ItemType Directory -Force $dir | Out-Null
     $script:LockPath = Join-Path $dir '.lock'
-    $myStart = (Get-Process -Id $PID).StartTime.ToUniversalTime()
-    $take = $true
-    if (Test-Path -LiteralPath $script:LockPath) {
-        $take = $true
-        try {
-            $raw = [IO.File]::ReadAllText($script:LockPath)
-            $obj = $raw | ConvertFrom-Json
-            if ($null -eq $obj.pid -or $null -eq $obj.startTime) {
-                $take = $true
-            } else {
-                $theirIso = ([datetime]$obj.startTime).ToUniversalTime().ToString('o')
-                $lockLive = $false
-                try {
-                    $proc = Get-Process -Id ([int]$obj.pid) -ErrorAction Stop
-                    $procIso = $proc.StartTime.ToUniversalTime().ToString('o')
-                    $lockLive = ($procIso -eq $theirIso)
-                } catch { $lockLive = $false }
-                if ($lockLive) {
-                    throw 'another session is working on this feature'
-                }
-                $take = $true
-            }
-        } catch {
-            if ($_.Exception.Message -eq 'another session is working on this feature') { throw }
-            $take = $true
-        }
+    try {
+        Enter-WorkLock -Path $script:LockPath -Busy 'another session is working on this feature'
+        $script:LockHeld = $true
+    } catch {
+        $script:LockHeld = $false
+        throw
     }
-    if ($take) {
-        $body = (@{ pid = $PID; startTime = $myStart.ToString('o') } | ConvertTo-Json -Compress)
-        [IO.File]::WriteAllText($script:LockPath, $body, [Text.UTF8Encoding]::new($false))
-    }
-    $script:LockHeld = $true
 }
 
 function Exit-FeatureLock {
-    if ($script:LockHeld -and $script:LockPath -and (Test-Path -LiteralPath $script:LockPath)) {
-        Remove-Item -LiteralPath $script:LockPath -Force -ErrorAction SilentlyContinue
+    if ($script:LockHeld -and $script:LockPath) {
+        Exit-WorkLock -Path $script:LockPath
     }
     $script:LockHeld = $false
     $script:LockPath = $null

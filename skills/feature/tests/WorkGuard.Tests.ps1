@@ -77,6 +77,8 @@ Describe 'WorkGuard repository' {
             'Get-DelegateSandboxJsonFromStdout'
             'ConvertFrom-DelegateSandboxResult'
             'Resolve-Repository'
+            'Enter-WorkLock'
+            'Exit-WorkLock'
         ) | Sort-Object
         $actual = @((Get-Module WorkGuard).ExportedFunctions.Keys) | Sort-Object
         ($actual -join "`n") | Should -Be ($expected -join "`n")
@@ -117,5 +119,114 @@ Describe 'WorkGuard sandbox' {
         $rest.RemoveAt($idx)
         $rest.RemoveAt($idx)
         ($rest -join "`n") | Should -Be ($empty -join "`n")
+    }
+}
+
+Describe 'WorkGuard locks' {
+    BeforeAll {
+        $script:wgHeldLockPaths = [System.Collections.Generic.List[string]]::new()
+    }
+
+    AfterEach {
+        foreach ($p in @($script:wgHeldLockPaths)) {
+            try { Exit-WorkLock -Path $p } catch { }
+        }
+        $script:wgHeldLockPaths.Clear()
+    }
+
+    It 'refuses when lock matches this process pid and start time' {
+        $lockPath = Join-Path $TestDrive 'wg-live.lock'
+        $start = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+        $body = (@{ pid = $PID; startTime = $start } | ConvertTo-Json -Compress)
+        New-Item -ItemType Directory -Force (Split-Path $lockPath -Parent) | Out-Null
+        [IO.File]::WriteAllText($lockPath, $body, [Text.UTF8Encoding]::new($false))
+        { Enter-WorkLock -Path $lockPath -Busy 'busy-msg' } | Should -Throw 'busy-msg'
+    }
+
+    It 'takes over a lock with a dead pid' {
+        $lockPath = Join-Path $TestDrive 'wg-dead.lock'
+        $dead = Start-Process -PassThru -WindowStyle Hidden -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', 'exit')
+        $deadPid = $dead.Id
+        $dead.WaitForExit()
+        $body = (@{ pid = $deadPid; startTime = '2020-01-01T00:00:00.0000000Z' } | ConvertTo-Json -Compress)
+        New-Item -ItemType Directory -Force (Split-Path $lockPath -Parent) | Out-Null
+        [IO.File]::WriteAllText($lockPath, $body, [Text.UTF8Encoding]::new($false))
+        Enter-WorkLock -Path $lockPath -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockPath) | Out-Null
+        $obj = [IO.File]::ReadAllText($lockPath) | ConvertFrom-Json
+        $obj.pid | Should -Be $PID
+    }
+
+    It 'takes over a lock with mismatched start time' {
+        $lockPath = Join-Path $TestDrive 'wg-mismatch.lock'
+        $body = (@{ pid = $PID; startTime = ((Get-Date).ToUniversalTime().AddHours(-1).ToString('o')) } | ConvertTo-Json -Compress)
+        New-Item -ItemType Directory -Force (Split-Path $lockPath -Parent) | Out-Null
+        [IO.File]::WriteAllText($lockPath, $body, [Text.UTF8Encoding]::new($false))
+        Enter-WorkLock -Path $lockPath -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockPath) | Out-Null
+        $obj = [IO.File]::ReadAllText($lockPath) | ConvertFrom-Json
+        $obj.pid | Should -Be $PID
+    }
+
+    It 'takes over an unreadable lock file' {
+        $lockPath = Join-Path $TestDrive 'wg-bad.lock'
+        New-Item -ItemType Directory -Force (Split-Path $lockPath -Parent) | Out-Null
+        [IO.File]::WriteAllText($lockPath, 'not json', [Text.UTF8Encoding]::new($false))
+        Enter-WorkLock -Path $lockPath -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockPath) | Out-Null
+        $obj = [IO.File]::ReadAllText($lockPath) | ConvertFrom-Json
+        $obj.pid | Should -Be $PID
+    }
+
+    It 'holds two locks and releases them in reverse order' {
+        $lockA = Join-Path $TestDrive 'wg-stack-a.lock'
+        $lockB = Join-Path $TestDrive 'wg-stack-b.lock'
+        Enter-WorkLock -Path $lockA -Busy 'busy-msg'
+        Enter-WorkLock -Path $lockB -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockA) | Out-Null
+        $script:wgHeldLockPaths.Add($lockB) | Out-Null
+        Exit-WorkLock -Path $lockB
+        $script:wgHeldLockPaths.Remove($lockB) | Out-Null
+        Test-Path -LiteralPath $lockB | Should -BeFalse
+        Test-Path -LiteralPath $lockA | Should -BeTrue
+        Exit-WorkLock -Path $lockA
+        $script:wgHeldLockPaths.Remove($lockA) | Out-Null
+        Test-Path -LiteralPath $lockA | Should -BeFalse
+    }
+
+    It 'does not throw when exiting a path never entered' {
+        $lockPath = Join-Path $TestDrive 'wg-never.lock'
+        { Exit-WorkLock -Path $lockPath } | Should -Not -Throw
+    }
+
+    It 'creates nested parent folders when entering a deep lock path' {
+        $lockPath = Join-Path $TestDrive 'nested/a/.lock'
+        Enter-WorkLock -Path $lockPath -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockPath) | Out-Null
+        Test-Path -LiteralPath $lockPath | Should -BeTrue
+        Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($lockPath)) | Should -BeTrue
+    }
+
+    It 'enter a then b, exit a then b, removes both lock files' {
+        $lockA = Join-Path $TestDrive 'wg-ab-a/.lock'
+        $lockB = Join-Path $TestDrive 'wg-ab-b/.lock'
+        Enter-WorkLock -Path $lockA -Busy 'busy-msg'
+        Enter-WorkLock -Path $lockB -Busy 'busy-msg'
+        $script:wgHeldLockPaths.Add($lockA) | Out-Null
+        $script:wgHeldLockPaths.Add($lockB) | Out-Null
+        Exit-WorkLock -Path $lockA
+        Exit-WorkLock -Path $lockB
+        $script:wgHeldLockPaths.Clear()
+        Test-Path -LiteralPath $lockA | Should -BeFalse
+        Test-Path -LiteralPath $lockB | Should -BeFalse
+    }
+
+    It 'leaves an existing lock file when exiting a path not on the stack' {
+        $lockPath = Join-Path $TestDrive 'wg-foreign.lock'
+        $body = (@{ pid = 1; startTime = '2020-01-01T00:00:00.0000000Z' } | ConvertTo-Json -Compress)
+        New-Item -ItemType Directory -Force (Split-Path $lockPath -Parent) | Out-Null
+        [IO.File]::WriteAllText($lockPath, $body, [Text.UTF8Encoding]::new($false))
+        Exit-WorkLock -Path $lockPath
+        Test-Path -LiteralPath $lockPath | Should -BeTrue
     }
 }

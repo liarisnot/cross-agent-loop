@@ -417,4 +417,93 @@ function ConvertFrom-DelegateSandboxResult {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository
+#region locks
+
+$script:WorkLockStack = [System.Collections.Generic.List[string]]::new()
+
+function Test-WorkLockIsLive {
+    param([string]$LockPath)
+    try {
+        $raw = [IO.File]::ReadAllText($LockPath)
+        $obj = $raw | ConvertFrom-Json
+        if ($null -eq $obj.pid -or $null -eq $obj.startTime) { return $false }
+        $theirIso = ([datetime]$obj.startTime).ToUniversalTime().ToString('o')
+        try {
+            $proc = Get-Process -Id ([int]$obj.pid) -ErrorAction Stop
+            $procIso = $proc.StartTime.ToUniversalTime().ToString('o')
+            return ($procIso -eq $theirIso)
+        } catch {
+            return $false
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Enter-WorkLock {
+    param(
+        [string]$Path,
+        [string]$Busy
+    )
+    $full = [IO.Path]::GetFullPath($Path)
+    $parent = [IO.Path]::GetDirectoryName($full)
+    if (-not [string]::IsNullOrEmpty($parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $myStart = (Get-Process -Id $PID).StartTime.ToUniversalTime()
+    $body = (@{ pid = $PID; startTime = $myStart.ToString('o') } | ConvertTo-Json -Compress)
+    $utf8 = [Text.UTF8Encoding]::new($false)
+
+    $stream = $null
+    try {
+        try {
+            $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        } catch [IO.IOException] {
+            if (Test-WorkLockIsLive $full) {
+                throw $Busy
+            }
+            Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+            try {
+                $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            } catch [IO.IOException] {
+                throw $Busy
+            }
+        }
+        try {
+            $writer = [IO.StreamWriter]::new($stream, $utf8)
+            try {
+                $writer.Write($body)
+            } finally {
+                $writer.Dispose()
+                $stream = $null
+            }
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        [void]$script:WorkLockStack.Add($full)
+    } catch {
+        if ($null -ne $stream) { $stream.Dispose() }
+        throw
+    }
+}
+
+function Exit-WorkLock {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    $idx = -1
+    for ($i = 0; $i -lt $script:WorkLockStack.Count; $i++) {
+        if ($script:WorkLockStack[$i] -ieq $full) {
+            $idx = $i
+            break
+        }
+    }
+    if ($idx -lt 0) {
+        return
+    }
+    Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+    $script:WorkLockStack.RemoveAt($idx) | Out-Null
+}
+
+#endregion
+
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock
