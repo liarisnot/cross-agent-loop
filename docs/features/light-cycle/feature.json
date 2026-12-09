@@ -10,5 +10,220 @@
       "sha": "eccf1c7237e02245b7c14c402667bdd01e75a820",
       "designBlob": "826bd55cc795d6ad5c35e893f661f6a5b3488b05"
     }
-  }
+  },
+  "summary": "Build docs/designs/light-cycle.md (locked 2026-12-08, gate eccf1c7) in the design's four phases. Phase 1 moves the shared git, lock and path helpers out of feature.ps1 into WorkGuard.psm1 (pure move first, then the new helpers, then feature.ps1's new/finish/merge on them). Phase 2 adds the light-cycle.ps1 state script and its schemas, then the doctor rule. Phase 3 adds the skill text, templates, review standards and routing edits. Phase 4 adds bench.py grouping and the docs. Live-skill risk: ~/.claude/skills/feature, delegate and brainstorm are junctions to this checkout, so every merge into feature/light-cycle changes the running feature.ps1. The lead reruns the task's test and `feature.ps1 status` on the merged tree right after each phase-1 merge, and reverts the merge at once if feature.ps1 fails to load. Phase tests 1-3 run the fast subset of the feature and light-cycle suites through -SandboxRun; phase 4 runs the full suite, whose delegate tests need one host run (asked as in model-roles). Lead steps, not tasks: the brainstorm brief author line, docs/HANDOFF.md, and the docs/test-plan.md CUJ 1-5 live trials at sign-off. No user steps. Deviations from the locked design: none intended; bench.py's grouping moves to a module-level function so it can be tested.",
+  "phases": [
+    {
+      "n": 1,
+      "rationale": "Shared module WorkGuard.psm1 (design files 1-4 and 20, without the doctor rule). A pure move lands first so a regression is isolated before new behaviour.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Fast -Path skills/feature/tests",
+      "tasks": [
+        {
+          "id": "workguard-move",
+          "title": "Move shared helpers from feature.ps1 into WorkGuard.psm1, with the lock stack",
+          "dependsOn": [],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/WorkGuard.Tests.ps1",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/TestHelpers.ps1",
+            "scripts/test.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\", \"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard*\", \"path rules*\", \"commit message*\", \"cache path*\", \"feature.ps1 lock*\", \"feature.ps1 new*\", \"feature.ps1 merge*\", \"feature.ps1 finish*\", \"scripts/test.ps1*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Create skills/feature/scripts/WorkGuard.psm1 as docs/designs/light-cycle.md, Detailed Implementation Plan file 1, says for the moved functions and the lock: move unchanged (same names, parameters and behaviour) Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Limit-CommitMessage, Resolve-Repository, New-TaskTestWrapper and ConvertFrom-DelegateSandboxResult, plus every private function they call (find them with Select-String and list any extra ones in your result). Add Enter-WorkLock -Path <file> -Busy <message> and Exit-WorkLock -Path <file>: the body of feature.ps1's Enter-FeatureLock/Exit-FeatureLock with the lock path and the busy error text as parameters, the same CreateNew open and pid/start-time liveness takeover, and module-scoped state kept as a stack so two locks can be held and are released in reverse order. Export every function. In feature.ps1, Import-Module WorkGuard.psm1 next to Roles.psm1 (same path style), delete the moved bodies, and make Enter-FeatureLock/Exit-FeatureLock one-line wrappers that keep today's lock file and error text. No other behaviour change in this task: no work.lock, no open-cycle check, no merge change. Tests: in feature.Tests.ps1, the 'path rules (unit)' and 'commit message (unit)' blocks (and any other block that loads a moved function through Get-FeatureFunctionScript, which parses feature.ps1 only) load the moved functions with Import-Module on WorkGuard.psm1 and keep Get-FeatureFunctionScript only for functions still in feature.ps1 (Get-OverlapKey, Test-OverlapKeysOverlap, Test-CachePath, ...). Add a TestHelpers.ps1 helper only if more than one block needs it. Create skills/feature/tests/WorkGuard.Tests.ps1 (Pester 5, dot-source TestHelpers.ps1, New-TestRepo) with Describe 'WorkGuard paths' (Test-PathInScope case-insensitive on forward-slash paths) and Describe 'WorkGuard locks' (a live holder refuses with the given message; a dead pid or mismatched start time is taken over; two locks held and released in reverse order). In scripts/test.ps1 add skills/light-cycle/tests to the default $candidates after skills/delegate/tests (it is skipped while missing).",
+          "delegateTaskId": "light-cycle-workguard-move"
+        },
+        {
+          "id": "workguard-helpers",
+          "title": "WorkGuard: Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName",
+          "dependsOn": [
+            "workguard-move"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Add to WorkGuard.psm1 the three new functions of docs/designs/light-cycle.md, file 1, and export them. Get-OpenCycles -Repository <path>: returns objects with name, phase and branch for each <repo>/.xagent/light-cycle/*/cycle.json whose phase is not merged or stopped; a file that fails to parse counts as open, named by its folder, phase 'unreadable', branch null; no folder gives an empty array. Invoke-MergeNoFfOrAbort -Repository -Branch -Message [-Trailer]: runs git merge --no-ff -m <Message> [-m <Trailer>] <Branch> in the repository (no second -m when -Trailer is empty or missing); on success returns {ok: $true, mergeSha}; on failure collects conflicting files (git diff --name-only --diff-filter=U), runs git merge --abort when MERGE_HEAD exists, and returns {ok: $false, conflicts, output} without throwing. Test-CycleName: true only for ^[a-z0-9][a-z0-9-]{0,23}$ (separate from Test-FeatureName). Tests in WorkGuard.Tests.ps1: Describe 'WorkGuard open cycles' (no folder, merged and stopped excluded, checklist and executing included, unreadable included), Describe 'WorkGuard merge' (clean merge: mergeSha with two parents and the trailer as the last paragraph; empty trailer gives a one-paragraph message; a conflict returns the file list and leaves no MERGE_HEAD), Describe 'WorkGuard cycle name' (24 characters accepted, 25 refused, leading dash and capitals refused). Do not touch feature.ps1.",
+          "delegateTaskId": "light-cycle-workguard-helpers"
+        },
+        {
+          "id": "feature-guard",
+          "title": "feature.ps1 new/finish refuse while a light cycle is open; merges via Invoke-MergeNoFfOrAbort",
+          "dependsOn": [
+            "workguard-helpers"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 new*\", \"feature.ps1 merge*\", \"feature.ps1 finish*\", \"feature.ps1 lock*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Implement docs/designs/light-cycle.md file 2 except the doctor rule. Invoke-NewFeature: take Enter-WorkLock on <repo>/.xagent/work.lock (busy text: 'another session is working in this repo') before Enter-FeatureLock and before Test-TreeClean, the in-progress check and the open-cycle check, and release both in a finally block (feature lock first, then the work lock). After the in-progress check, throw 'a light cycle is open: <name> (<phase>)' (first open cycle) when Get-OpenCycles is not empty. Invoke-FinishFeature: the same lock order and check, before switching to main; its merge calls Invoke-MergeNoFfOrAbort with no trailer; when conflicts is non-empty keep today's conflict branch (clear signed-off, log, commit, throw with today's text); any other failure keeps today's non-conflict branch. Invoke-MergeFeature: its merge calls Invoke-MergeNoFfOrAbort with the trailer 'Xagent-Task: <id>'; error texts unchanged. Tests in feature.Tests.ps1: in Describe 'feature.ps1 new', refuses while a fixture .xagent/light-cycle/x/cycle.json with phase executing exists (error names x and executing), and succeeds when the only cycle is merged; in Describe 'feature.ps1 finish', refuses the same way. Existing merge, finish and lock tests stay green unchanged.",
+          "delegateTaskId": "light-cycle-feature-guard"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "rationale": "The cycle state script and its schemas (design files 5, 6, 12), then the doctor rule now that light-cycle.ps1 exists. Schemas first: they are the interface both script tasks write against.",
+      "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Fast -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+      "tasks": [
+        {
+          "id": "cycle-schemas",
+          "title": "cycle.json and files.json schemas with fixtures",
+          "dependsOn": [],
+          "files": [
+            "skills/light-cycle/schemas/",
+            "skills/light-cycle/tests/light-cycle.Tests.ps1",
+            "skills/light-cycle/tests/fixtures/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/light-cycle.Tests.ps1\"); $c.Filter.FullName = @(\"light-cycle schemas*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Create skills/light-cycle/schemas/cycle.schema.json and files.schema.json (JSON Schema draft 2020-12, the style of skills/feature/schemas/) exactly from docs/designs/light-cycle.md, sections 'Cycle files' (the cycle.json and files.json examples, every property required, null where shown, additionalProperties false) and file 6 (phase, verdict and step enums; 40-hex commits; 64-hex hashes; files.json primary non-empty array of strings matching ^[^*?\\[\\]]+$, test non-empty string, changelog boolean). Path rules beyond the pattern (no '..' segment, no trailing '/', forward slashes) are the script's job, not the schema's. Create skills/light-cycle/tests/light-cycle.Tests.ps1 (Pester 5, dot-sources skills/feature/tests/TestHelpers.ps1) with only Describe 'light-cycle schemas': a valid cycle.json fixture for each phase shape (fresh checklist, executing with approved, stopped rebuilt record with nulls and empty runs/tests), files.json valid and invalid (glob, missing changelog, extra property) checked with Test-Json -SchemaFile. Add fixtures to skills/light-cycle/tests/fixtures/: summary-review-ok.json, summary-worker-ok.json, summary-failed.json (shape of a delegate.ps1 summary: ok, timedOut, agent, model, taskId, baseSha, worktree, reviewFile, sessionId, error), review-clean-text.md, review-findings-text.md, review-feature.md, review-ready-schema.md, review-not-ready-schema.md, review-feature-schema.md, review-feature-bad-criterion.md, review-both-forms.md per the design's D5 and file 12. Later tasks add Describes to this test file.",
+          "delegateTaskId": "light-cycle-cycle-schemas"
+        },
+        {
+          "id": "cycle-core",
+          "title": "light-cycle.ps1: start, record, approve, status, stop",
+          "dependsOn": [
+            "cycle-schemas",
+            "feature-guard"
+          ],
+          "files": [
+            "skills/light-cycle/scripts/light-cycle.ps1",
+            "skills/light-cycle/tests/light-cycle.Tests.ps1",
+            "skills/light-cycle/tests/fixtures/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/light-cycle.Tests.ps1\"); $c.Filter.FullName = @(\"light-cycle schemas*\", \"light-cycle start*\", \"light-cycle record*\", \"light-cycle verdict*\", \"light-cycle approve*\", \"light-cycle status*\", \"light-cycle stop*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Create skills/light-cycle/scripts/light-cycle.ps1 (PowerShell 7.4) per docs/designs/light-cycle.md file 5 with subcommands start, record, approve, status and stop only; test and merge come in the next task (leave them refusing 'not implemented'). Follow the design's sections Decisions D3-D5, Cycle files, Phases (table rows for these commands), Record checks, Output fields, Run ids, Caps (constants at the top of the file), Collisions (lock order) and Failure handling. Imports: ../../feature/scripts/WorkGuard.psm1 and ../../delegate/scripts/Roles.psm1 (Get-RoleFamily, Read-ModelsConfig, Test-ModelBlocked). Every write validates cycle.json with Test-Json against cycle.schema.json; approve validates files.json plus the script path rules (Test-PrimaryPath) and the guard paths of D6. Output: one JSON object per call, exit 0 with ok true, exit 1 with {ok:false,error}. runs.jsonl from $env:XAGENT_LOG_DIR else %LOCALAPPDATA%\\xagent\\, newest line matching repo (full path, case-insensitive) and taskId. Run-cap counting uses the six exact folder names of D4. Tests (Describes 'light-cycle start', 'light-cycle record', 'light-cycle verdict', 'light-cycle approve', 'light-cycle status', 'light-cycle stop' in light-cycle.Tests.ps1, with XAGENT_LOG_DIR in TestDrive and a New-FakeRun helper as file 12 says): one per refusal in the Phases table for these commands, D5 parsing for every fixture, the run-cap cases (unrecorded folder counts, 12th-launch record stops the cycle, runsLeft counting down, lc-status folders not counted for status-last-task, start refusing existing folders), model mismatch with runs.jsonl, same-family diff review refused at record, failed run stored without phase or nextRunId change, stop on unreadable cycle.json writing a schema-valid record, status listing one open and one stopped cycle.",
+          "delegateTaskId": "light-cycle-cycle-core"
+        },
+        {
+          "id": "cycle-test-merge",
+          "title": "light-cycle.ps1: test and the guarded merge",
+          "dependsOn": [
+            "cycle-core"
+          ],
+          "files": [
+            "skills/light-cycle/scripts/light-cycle.ps1",
+            "skills/light-cycle/tests/light-cycle.Tests.ps1",
+            "skills/light-cycle/tests/fixtures/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/light-cycle.Tests.ps1\"); $c.Filter.FullName = @(\"light-cycle test*\", \"light-cycle merge*\", \"light-cycle end to end*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Implement the test and merge subcommands of light-cycle.ps1 per docs/designs/light-cycle.md: Phases rows for test and merge, Test outcomes table, The guarded merge (all 10 checks, the envelope of D7, the 200-line envelope and 600-line diff caps, rename and binary handling, CHANGELOG.md with the changelog switch), Run commands (the -SandboxRun -Worktree command), and file 5's test and merge bullets. test resolves delegate.ps1 the way feature.ps1 does, honouring XAGENT_DELEGATE_SCRIPT; wraps the files.json test command with WorkGuard's New-TaskTestWrapper and reads the result with ConvertFrom-DelegateSandboxResult. merge runs on main, takes the repo lock then the cycle lock, merges with Invoke-MergeNoFfOrAbort and the trailer 'Xagent-Cycle: <name>', then deletes fix/<name> with git branch -d. Tests in light-cycle.Tests.ps1, Describes 'light-cycle test', 'light-cycle merge', 'light-cycle end to end', using skills/feature/tests/fixtures/fake-delegate.ps1 through XAGENT_DELEGATE_SCRIPT and XAGENT_FAKE_SANDBOX: each Test outcomes row; one test per merge check 1-10; the clean end-to-end path (start, record x3, approve, test, merge) with a two-parent merge commit carrying the trailer and fix/<name> deleted; a fix-up round and a fourth worker run refused; a cycle.json edited to hold a same-family diff review refused at merge; a checklist edited after approve refused; a test result on an older commit refused; envelope accept/refuse cases (test file beside a primary file, one in an unrelated folder, greatest.ps1 not a test file, over 200 lines); a rename and a binary file; CHANGELOG.md with changelog true and false. If fake-delegate.ps1 needs a new mode, stop and report it instead of editing it (it is outside this task's files).",
+          "delegateTaskId": "light-cycle-cycle-test-merge"
+        },
+        {
+          "id": "doctor-rule",
+          "title": "feature.ps1 doctor lists the light-cycle permission rule",
+          "dependsOn": [
+            "cycle-core"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 doctor*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/light-cycle.md files 2 and 4 (doctor parts): Get-DoctorPermissionRules adds 'Bash(pwsh -NoProfile -File <skills dir>/light-cycle/scripts/light-cycle.ps1 *)', written in the same style as the existing two rules, when light-cycle/scripts/light-cycle.ps1 exists in the skills folder beside feature. In feature.Tests.ps1 Describe 'feature.ps1 doctor', the 'reports prerequisites' assertion on permissionRules (count 2 today, near line 3673) becomes 3 when skills/light-cycle/scripts/light-cycle.ps1 exists in the real tree beside skills/feature, else 2, and checks the new rule's text. No other change.",
+          "delegateTaskId": "light-cycle-doctor-rule"
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "rationale": "Skill text, templates, review standards and routing (design files 7-11, 13-15). Standards and criteria first: the skill and templates name them.",
+      "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Fast -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+      "tasks": [
+        {
+          "id": "light-standards",
+          "title": "Really-a-feature criteria and the two light review standards",
+          "dependsOn": [],
+          "files": [
+            "skills/light-cycle/criteria.md",
+            "skills/delegate/personas/light-checklist-standard.md",
+            "skills/delegate/personas/light-diff-standard.md"
+          ],
+          "test": "pwsh -NoProfile -c '$c = Get-Content -Raw skills/light-cycle/criteria.md; $a = Get-Content -Raw skills/delegate/personas/light-checklist-standard.md; $b = Get-Content -Raw skills/delegate/personas/light-diff-standard.md; $ok = $true; foreach ($n in \"interface\",\"size\",\"trade-off\",\"guard\") { if ($c -notmatch [regex]::Escape($n)) { $ok = $false } }; if ($a -notmatch \"REALLY-A-FEATURE:\" -or $a -notmatch \"VERDICT: clean\" -or $b -notmatch \"VERDICT: findings\" -or $b -notmatch \"paraphrase\") { $ok = $false }; if (-not $ok) { exit 1 }'",
+          "profile": "code",
+          "brief": "Write the three prose files of docs/designs/light-cycle.md files 8 and 14. criteria.md: the really-a-feature criteria with their exact short names interface, size, trade-off, guard (size: over 600 changed lines or over 20 worker minutes; guard: a D6 guard path), one example each, and a first section saying which are mechanical (size by lines, guard) and which are judgment. light-checklist-standard.md and light-diff-standard.md: review standards in the format of the other *-standard.md files in skills/delegate/personas/ (read two first). Checklist: missing steps, wrong or missing primary files, unclear test command, untested paths, unverified assumptions (adapted from egm-lite Section 2B in skills/feature/egm/skills/egm-lite/SKILL.md), then the criteria check with the exact line form 'REALLY-A-FEATURE: <criterion> — \"<quoted checklist line>\"'. Diff: correctness, edge cases, test coverage, YAGNI, drift from the checklist (egm-lite Section 4B), then the D8 done/missing/extra item table and the CHANGELOG [Unreleased] check. Both: end a free-text report with 'VERDICT: clean' or 'VERDICT: findings'; a JSON report's verdict ready means clean; JSON-schema reviewers put the D8 table in the paraphrase field and a REALLY-A-FEATURE line first in a Blocker description, on its own line.",
+          "delegateTaskId": "light-cycle-light-standards"
+        },
+        {
+          "id": "light-skill",
+          "title": "light-cycle SKILL.md, task templates and routing test",
+          "dependsOn": [
+            "light-standards",
+            "cycle-test-merge"
+          ],
+          "files": [
+            "skills/light-cycle/SKILL.md",
+            "skills/light-cycle/templates/",
+            "skills/light-cycle/tests/Routing.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/Routing.Tests.ps1\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Write skills/light-cycle/SKILL.md per docs/designs/light-cycle.md file 7 and sections Routing, Run commands, Failure handling, CUJ 1-5 (the plain-language style of skills/brainstorm/SKILL.md: paths section, steps, rules; never ask the user to type a command). Write templates/checklist-review.md, templates/worker.md and templates/diff-review.md per files 9-11. Write skills/light-cycle/tests/Routing.Tests.ps1 per file 13: reads the description frontmatter of skills/feature/SKILL.md, skills/brainstorm/SKILL.md and skills/light-cycle/SKILL.md and checks the Routing section's phrase table (light-cycle: 'small fix: X', 'fix X with a light cycle', 'light cycle for X'; feature: 'design a feature for X'; brainstorm: 'let's brainstorm X'), as phrases each description names (fire) and the others do not name as fire phrases. Write only fire checks here (each phrase is named by its own skill's description); the exclusion checks for 'small fix: X' in feature and brainstorm come in the next task. Do not edit any file outside this task's list.",
+          "delegateTaskId": "light-cycle-light-skill"
+        },
+        {
+          "id": "skill-routing",
+          "title": "feature and brainstorm skill text: light-cycle refusals and routing",
+          "dependsOn": [
+            "light-skill"
+          ],
+          "files": [
+            "skills/feature/SKILL.md",
+            "skills/feature/stages/design.md",
+            "skills/feature/stages/signoff.md",
+            "skills/brainstorm/SKILL.md",
+            "skills/light-cycle/tests/Routing.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/Routing.Tests.ps1\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Apply docs/designs/light-cycle.md file 15 exactly: feature/SKILL.md gets 'small fix: X' in the description's Do not fire on sentence and in the entry-point table's must-not-fire row, and a router note that when new or finish refuses with 'a light cycle is open', the lead runs light-cycle.ps1 status and reports it as CUJ 4 says. stages/design.md adds that refusal to new's refusal list; stages/signoff.md to finish's. brainstorm/SKILL.md: 'small fix: X' in Do not fire on; in Step 4, when <skill dir>/../light-cycle/criteria.md exists and no criterion applies, offer 'fix it as a light cycle'; before Step 4 copies the brief to docs/briefs/, add one Key Decisions line, light cycle or feature, naming the criterion that applies. Add a Describe 'routing exclusions' to Routing.Tests.ps1: the feature and brainstorm descriptions list 'small fix: X' as a do-not-fire phrase. Change nothing else in these skill files (they are live for the running session).",
+          "delegateTaskId": "light-cycle-skill-routing"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "rationale": "Reporting and docs (design files 16-19). Last phase: the full suite.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1",
+      "tasks": [
+        {
+          "id": "bench-groups",
+          "title": "bench.py groups light-cycle runs",
+          "dependsOn": [],
+          "files": [
+            "benchmarks/bench.py"
+          ],
+          "test": "python -B -c \"import sys; sys.path.insert(0, 'benchmarks'); import bench as b; g = b.feature_group; assert g({'taskId': 'lc-fix-a-w'}) == '`light-cycle: fix-a`'; assert g({'taskId': 'lc-x-d3'}) == '`light-cycle: x`'; assert g({'taskId': 'lc-x-d4'}) == 'light-cycle (other)'; assert g({'taskId': 'bs-y-r1-zo'}) == '(brainstorm skill)'; assert g({'feature': 'f', 'taskId': 'lc-x-w'}) == '`f`'; print('ok')\"",
+          "profile": "code",
+          "brief": "Per docs/designs/light-cycle.md file 16: lift usage()'s nested by_feature into a module-level function feature_group(r) with the same behaviour, and add: a taskId matching ^lc-(.+)-(?:c[12]|w|d[1-3])$ groups as '`light-cycle: <group 1>`'; any other taskId starting 'lc-' groups as 'light-cycle (other)'. A record with a feature keeps the feature group first. usage() uses feature_group. Update the 'By feature' note paragraph to mention light-cycle groups. No other change; do not run usage (it rewrites benchmarks/REPORT.md).",
+          "delegateTaskId": "light-cycle-bench-groups"
+        },
+        {
+          "id": "light-docs",
+          "title": "README, CHANGELOG and test plan for light-cycle",
+          "dependsOn": [],
+          "files": [
+            "README.md",
+            "CHANGELOG.md",
+            "docs/test-plan.md"
+          ],
+          "test": "pwsh -NoProfile -c '$r = Get-Content -Raw README.md; $c = Get-Content -Raw CHANGELOG.md; $t = Get-Content -Raw docs/test-plan.md; if ($r -notmatch \"skills/light-cycle\" -or $r -match \"two permission rules\" -or $c -notmatch \"light-cycle\" -or $t -notmatch \"light-cycle\") { exit 1 }'",
+          "profile": "code",
+          "brief": "Per docs/designs/light-cycle.md files 17-19. README.md: a light-cycle section (example entry phrases from the design's Routing section, the one approval, the guarded merge, the caps), the ## Layout row for skills/light-cycle, in Installation the junction line for skills/light-cycle with a note that it needs feature and delegate beside it and its permission allow rule, and the sentence saying doctor prints two permission rules now says three. CHANGELOG.md: an [Unreleased] entry naming the light-cycle skill, WorkGuard.psm1, the two light review standards, and feature.ps1 new and finish refusing while a cycle is open (keep the file's existing format). docs/test-plan.md: a light-cycle section with routing checks for the five phrases of the Routing table plus one mention-only sentence that must not fire, and live-trial rows for CUJ 1-5 in a throwaway repo with an empty result column (CUJ 1 expects exactly one user question; CUJ 4 is run by closing the session during executing). Match the doc's existing table style.",
+          "delegateTaskId": "light-cycle-light-docs"
+        }
+      ]
+    }
+  ]
 }
