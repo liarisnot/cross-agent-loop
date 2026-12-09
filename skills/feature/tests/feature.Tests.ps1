@@ -171,8 +171,8 @@ Describe 'helpers' {
 
 Describe 'path rules (unit)' {
     BeforeAll {
+        Import-WorkGuard
         . (Get-FeatureFunctionScript -Name @(
-                'Normalize-ScopePath', 'Convert-ScopeGlobToRegex', 'Test-PathInScope',
                 'Get-OverlapKey', 'Test-OverlapKeysOverlap'
             ))
     }
@@ -231,7 +231,7 @@ Describe 'path rules (unit)' {
 
 Describe 'commit message (unit)' {
     BeforeAll {
-        . (Get-FeatureFunctionScript -Name @('Limit-CommitMessage'))
+        Import-WorkGuard
     }
 
     It 'leaves a 72-character message unchanged' {
@@ -270,7 +270,7 @@ Describe 'commit message (unit)' {
 
 Describe 'cache path (unit)' {
     BeforeAll {
-        . (Get-FeatureFunctionScript -Name @('Test-CachePath'))
+        Import-WorkGuard
     }
 
     $trueCases = @(
@@ -446,6 +446,17 @@ Describe 'feature.ps1 new' {
         Assert-FeatureOk $r
         $featJson = & git -C $repo show 'HEAD:docs/features/alpha/feature.json'
         ($featJson | ConvertFrom-Json).designDoc | Should -Be 'docs/designs/alpha.md'
+    }
+
+    It 'creates the feature branch when -Repo is set and the working directory is outside the repo' {
+        $repo = New-TestRepo
+        $outside = Join-Path $TestDrive 'outside-new'
+        New-Item -ItemType Directory -Force -Path $outside | Out-Null
+        $r = Invoke-Feature @('new', '-Name', 'fromout', '-Repo', $repo) -WorkingDirectory $outside
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/fromout' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
     }
 }
 
@@ -4200,5 +4211,14 @@ Describe 'fixture' {
         $r = Invoke-TestRunner -ExtraArgs @('-Fast', '-Path', $missing)
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'no test folders'
+    }
+
+    It 'includes skills/light-cycle/tests in the default candidates' {
+        Push-Location $script:repoRoot
+        try {
+            (Get-Content -Raw scripts/test.ps1) | Should -Match 'skills/light-cycle/tests'
+        } finally {
+            Pop-Location
+        }
     }
 }
