@@ -20,3 +20,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-09T19:57:01Z [gate] plan-approved: "approve the plan and start building"
 - 2026-12-09T19:57:01Z [decision] checkin: on-problems
 - 2026-12-09T19:57:02Z [stage] plan -> build
+- 2026-12-09T20:03:15Z [decision] workguard-move: preflight fixes in task context - Resolve-Repository exported (21 names), module prologue, order and no-shadow check, 'WorkGuard sandbox' Describe, -Cwd test, regions, full feature suite part of done
