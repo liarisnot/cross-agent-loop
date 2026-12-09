@@ -48,9 +48,29 @@ function Out-LightCycleOk([hashtable]$h) {
     exit 0
 }
 
-function Out-LightCycleFail([string]$msg) {
-    @{ ok = $false; error = $msg } | ConvertTo-Json -Compress
+function Out-LightCycleFail([string]$msg, [hashtable]$Extra) {
+    $h = @{ ok = $false; error = $msg }
+    if ($Extra) {
+        foreach ($key in $Extra.Keys) {
+            $h[$key] = $Extra[$key]
+        }
+    }
+    $h | ConvertTo-Json -Compress -Depth 10
     exit 1
+}
+
+function Stop-ProcessTree {
+    param([int]$ProcessId)
+    try {
+        $p = [Diagnostics.Process]::GetProcessById($ProcessId)
+    } catch [ArgumentException] {
+        return
+    }
+    try {
+        $p.Kill($true)
+    } catch [InvalidOperationException] {
+    }
+    $null = $p.WaitForExit(10000)
 }
 
 function Get-CycleWorkDir {
@@ -623,6 +643,72 @@ function Add-CycleRun {
     $Cycle.runs = $list.ToArray()
 }
 
+function Add-CycleTestEntry {
+    param(
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][object]$Entry
+    )
+    $list = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Cycle.tests) {
+        foreach ($existing in @($Cycle.tests)) {
+            if ($null -ne $existing) { $list.Add($existing) }
+        }
+    }
+    $list.Add($Entry)
+    $Cycle.tests = $list.ToArray()
+}
+
+function Invoke-TaskTestCommandInSandbox {
+    param(
+        [string]$Repository,
+        [string]$WorktreePath,
+        [string]$FeatureName,
+        [string]$TestCommand,
+        [int]$TimeoutSec,
+        [string]$DelegateScript
+    )
+    $psi = Get-VerifySandboxProcessStartInfo -DelegateScript $DelegateScript -Repository $Repository `
+        -WorktreePath $WorktreePath -FeatureName $FeatureName -TestCommand $TestCommand -TimeoutSec $TimeoutSec
+    $grace = 0
+    if (-not [int]::TryParse($env:XAGENT_VERIFY_GRACE_SEC, [ref]$grace) -or $grace -le 0) {
+        $grace = 300
+    }
+    $waitMs = [int][Math]::Min(([long]$TimeoutSec + $grace) * 1000, [int]::MaxValue)
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    $null = $proc.Start()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $finished = $proc.WaitForExit($waitMs)
+    if (-not $finished) {
+        Stop-ProcessTree -ProcessId $proc.Id
+        return @{
+            finished = $false
+            stdout   = ''
+            raw      = $null
+            res      = $null
+        }
+    }
+    $proc.WaitForExit()
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $jsonObj = Get-DelegateSandboxJsonFromStdout -Stdout $stdout
+    if ($null -eq $jsonObj) {
+        return @{
+            finished = $true
+            stdout   = $stdout
+            raw      = $null
+            res      = $null
+        }
+    }
+    $res = ConvertFrom-DelegateSandboxResult -Obj $jsonObj -TestCommand $TestCommand -TimeoutSec $TimeoutSec
+    return @{
+        finished = $true
+        stdout   = $stdout
+        raw      = $jsonObj
+        res      = $res
+    }
+}
+
 function Set-CycleStop {
     param(
         [Parameter(Mandatory)][object]$Cycle,
@@ -1002,6 +1088,161 @@ function Invoke-NotImplemented([string]$Sub) {
     throw "not implemented: $Sub"
 }
 
+function Invoke-TestCycle {
+    param([string]$Repository)
+
+    Assert-CycleFilePresent -Repository $Repository
+
+    $work = Get-CycleWorkDir $Repository $Name
+    $cycleLock = Join-Path $work '.lock'
+    Enter-WorkLock -Path $cycleLock -Busy 'another session is working on this cycle'
+    try {
+        $cycle = Read-Cycle -Repository $Repository -Name $Name
+        $phase = [string]$cycle.phase
+        if ($phase -cne 'diff-review') {
+            throw "test is not allowed in phase $phase"
+        }
+
+        $tipRaw = Get-FixBranchSha -Repository $Repository -CycleName $Name
+        if ([string]::IsNullOrWhiteSpace([string]$tipRaw)) { throw "branch fix/$Name is missing" }
+        $tip = ([string]$tipRaw).Trim().ToLowerInvariant()
+
+        $wt = [string]$cycle.workerWorktree
+        if ([string]::IsNullOrWhiteSpace($wt) -or -not (Test-Path -LiteralPath $wt -PathType Container)) {
+            throw 'worker worktree is missing'
+        }
+
+        $porcelain = @(& git -c core.quotepath=off -C $wt status --porcelain --untracked-files=all 2>&1)
+        if ($LASTEXITCODE -ne 0) { throw 'worker worktree is missing' }
+        foreach ($line in $porcelain) {
+            if ($null -eq $line) { continue }
+            if (Test-MergeBlockingPorcelainLine ([string]$line)) {
+                throw 'worker worktree dirty'
+            }
+        }
+
+        $wtHeadOut = (& git -C $wt rev-parse HEAD 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'worker worktree is not at the fix/<name> tip' }
+        $wtHead = $wtHeadOut.ToLowerInvariant()
+        if ($wtHead -cne $tip) { throw "worker worktree is not at the fix/$Name tip" }
+
+        foreach ($te in @($cycle.tests)) {
+            if ($null -eq $te) { continue }
+            $c = [string]$te.commit
+            if ($c.Length -gt 0 -and $c.Trim().ToLowerInvariant() -ceq $tip) {
+                throw "a test result for $tip already exists"
+            }
+        }
+
+        $filesPath = Join-Path $work 'files.json'
+        if (-not (Test-Path -LiteralPath $filesPath -PathType Leaf)) {
+            throw 'files.json is missing'
+        }
+        $filesRaw = [IO.File]::ReadAllText($filesPath)
+        if (-not (Test-Json -Json $filesRaw -SchemaFile $script:FilesSchema -ErrorAction SilentlyContinue)) {
+            throw 'files.json failed its schema'
+        }
+        $files = $filesRaw | ConvertFrom-Json
+        $testCmd = [string]$files.test
+        if ([string]::IsNullOrWhiteSpace($testCmd)) {
+            throw 'files.json test command is empty'
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($env:XAGENT_DELEGATE_SCRIPT)) {
+            $delegatePath = [IO.Path]::GetFullPath($env:XAGENT_DELEGATE_SCRIPT)
+        } else {
+            $delegatePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/delegate.ps1'))
+        }
+        if (-not (Test-Path -LiteralPath $delegatePath)) {
+            throw "delegate.ps1 not found: $delegatePath"
+        }
+
+        $sandbox = Invoke-TaskTestCommandInSandbox -Repository $Repository -WorktreePath $wt `
+            -FeatureName '' -TestCommand $testCmd -TimeoutSec $TestTimeoutSec -DelegateScript $delegatePath
+
+        if (-not $sandbox.finished) {
+            Out-LightCycleFail 'sandbox: delegate.ps1 did not finish'
+        }
+        $raw = $sandbox.raw
+        if ($null -eq $raw) {
+            Out-LightCycleFail 'sandbox: delegate.ps1 printed no JSON'
+        }
+        $res = $sandbox.res
+
+        if ($raw.ok -eq $false) {
+            $err = ''
+            if ($null -ne $raw.PSObject.Properties['error']) {
+                $err = [string]$raw.error
+            }
+            if ([string]::IsNullOrWhiteSpace($err)) {
+                $err = 'sandbox: delegate.ps1 reported ok false'
+            }
+            Out-LightCycleFail $err
+        }
+
+        $st = ''
+        if ($null -ne $raw.PSObject.Properties['status']) {
+            $st = [string]$raw.status
+        }
+
+        if ($st -ceq 'environment-missing') {
+            $proposal = $null
+            if ($null -ne $raw.PSObject.Properties['proposal']) {
+                $proposal = $raw.proposal
+            }
+            Out-LightCycleFail 'environment-missing' @{ proposal = $proposal }
+        }
+
+        $storedStatus = $null
+        $storedExit = $null
+        $passed = $false
+        if ($st -ceq 'ran') {
+            $storedStatus = 'ran'
+            $storedExit = 0
+            if ($null -ne $raw.PSObject.Properties['exitCode']) {
+                $storedExit = [int]$raw.exitCode
+            }
+            $passed = ($storedExit -eq 0)
+        } elseif ($st -ceq 'timeout') {
+            $storedStatus = 'timeout'
+            $storedExit = $null
+            $passed = $false
+        } else {
+            Out-LightCycleFail "delegate.ps1 returned status $st"
+        }
+
+        $entry = [pscustomobject]@{
+            commit   = $tip
+            status   = $storedStatus
+            exitCode = $storedExit
+            at       = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        }
+        Add-CycleTestEntry -Cycle $cycle -Entry $entry
+        $cycle.counters.tests = [int]$cycle.counters.tests + 1
+
+        if ($passed) {
+            # stays diff-review
+        } elseif ([int]$cycle.counters.workerRuns -lt $MaxWorkerRuns) {
+            $cycle.phase = 'executing'
+        } else {
+            Set-CycleStop -Cycle $cycle -Reason 'test failed and worker runs exhausted'
+        }
+
+        Write-Cycle -Repository $Repository -Name $Name -Cycle $cycle
+        Out-LightCycleOk @{
+            name     = $Name
+            phase    = [string]$cycle.phase
+            status   = $storedStatus
+            exitCode = $storedExit
+            commit   = $tip
+            passed   = $passed
+            tail     = [string]$res.tail
+        }
+    } finally {
+        Exit-WorkLock -Path $cycleLock
+    }
+}
+
 try {
     $repoRoot = Resolve-Repository -Repo $Repo -Cwd (Get-Location).Path
     Ensure-XagentExclude $repoRoot
@@ -1025,7 +1266,7 @@ try {
             Invoke-ApproveCycle $repoRoot
         }
         'test' {
-            Invoke-NotImplemented 'test'
+            Invoke-TestCycle $repoRoot
         }
         'merge' {
             Invoke-NotImplemented 'merge'
