@@ -105,6 +105,10 @@ function Get-FeatureFunctionScript {
     return [scriptblock]::Create(($parts -join "`n`n"))
 }
 
+function Import-WorkGuard {
+    Import-Module (Join-Path $PSScriptRoot '../scripts/WorkGuard.psm1') -Force -ErrorAction Stop -WarningAction SilentlyContinue
+}
+
 function Get-SampleSchemaName {
     param([string]$FileName)
     $base = [System.IO.Path]::GetFileNameWithoutExtension($FileName)
