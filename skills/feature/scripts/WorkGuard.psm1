@@ -506,4 +506,101 @@ function Exit-WorkLock {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock
+#region cycles and merges
+
+function Get-OpenCycles {
+    param([Parameter(Mandatory)][string]$Repository)
+
+    $base = Join-Path $Repository '.xagent' 'light-cycle'
+    if (-not (Test-Path -LiteralPath $base)) {
+        return
+    }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $base -Directory | Sort-Object Name)) {
+        $folder = $dir.Name
+        $jsonPath = Join-Path $dir.FullName 'cycle.json'
+        if (-not (Test-Path -LiteralPath $jsonPath)) {
+            continue
+        }
+
+        try {
+            $text = [IO.File]::ReadAllText($jsonPath)
+            $obj = $text | ConvertFrom-Json
+            if ($null -eq $obj) {
+                throw 'not an object'
+            }
+
+            $phaseProp = $obj.PSObject.Properties['phase']
+            if ($null -eq $phaseProp -or $phaseProp.Value -isnot [string]) {
+                throw 'missing or invalid phase'
+            }
+            $phase = $phaseProp.Value
+            if ($phase -ceq 'merged' -or $phase -ceq 'stopped') {
+                continue
+            }
+
+            $nameProp = $obj.PSObject.Properties['name']
+            $name = $folder
+            if ($null -ne $nameProp -and $nameProp.Value -is [string] -and $nameProp.Value.Length -gt 0) {
+                $name = $nameProp.Value
+            }
+
+            $branch = $null
+            $branchProp = $obj.PSObject.Properties['branch']
+            if ($null -ne $branchProp) {
+                $branch = $branchProp.Value
+            }
+
+            $items.Add([pscustomobject]@{ name = $name; phase = $phase; branch = $branch }) | Out-Null
+        } catch {
+            $items.Add([pscustomobject]@{ name = $folder; phase = 'unreadable'; branch = $null }) | Out-Null
+        }
+    }
+
+    return $items.ToArray()
+}
+
+function Invoke-MergeNoFfOrAbort {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Branch,
+        [Parameter(Mandatory)][string]$Message,
+        [string]$Trailer
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Trailer)) {
+        $out = & git -C $Repository merge --no-ff -m $Message $Branch 2>&1
+    } else {
+        $out = & git -C $Repository merge --no-ff -m $Message -m $Trailer $Branch 2>&1
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        $conflictFiles = @()
+        try {
+            $conflictFiles = @(& git -C $Repository diff --name-only --diff-filter=U 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $conflictFiles = @()
+            }
+        } catch { }
+
+        & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            & git -C $Repository merge --abort 2>&1 | Out-Null
+        }
+
+        $msg = ($out | Out-String).Trim()
+        return [pscustomobject]@{ ok = $false; conflicts = $conflictFiles; output = $msg }
+    }
+
+    $mergeSha = @(& git -C $Repository rev-parse HEAD)[0]
+    return [pscustomobject]@{ ok = $true; mergeSha = $mergeSha }
+}
+
+function Test-CycleName([string]$Name) {
+    return ($Name -cmatch '^[a-z0-9][a-z0-9-]{0,23}$')
+}
+
+#endregion
+
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
