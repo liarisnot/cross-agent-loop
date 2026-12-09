@@ -3,5 +3,12 @@
   "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/light-cycle.md",
-  "gates": {}
+  "gates": {
+    "design-locked": {
+      "at": "2026-12-09T04:28:09Z",
+      "quote": "lock the design",
+      "sha": "eccf1c7237e02245b7c14c402667bdd01e75a820",
+      "designBlob": "826bd55cc795d6ad5c35e893f661f6a5b3488b05"
+    }
+  }
 }

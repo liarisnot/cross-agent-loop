@@ -14,3 +14,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-08T23:32:37Z [decision] review design-1: model-run cap 12 incl retries; worst cycle within rounds stays 8 (author: 8 is already high)
 - 2026-12-08T23:49:25Z [reaudit] d2: phase 9
 - 2026-12-08T23:58:25Z [dismiss] style d2 nit 4: two 'about' hedges in the 2026-11-12 cost sentence — HANDOFF records them as approximations
+- 2026-12-09T04:28:09Z [gate] design-locked: "lock the design"
