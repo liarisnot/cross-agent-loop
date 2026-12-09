@@ -1,7 +1,7 @@
 # `light-cycle`: one reviewed checklist, one approval, one guarded merge for small changes
 
 *   **Author:** Eugene Chin
-*   **Status:** Draft
+*   **Status:** Approved
 *   **Date:** 2026-12-06
 *   **Amended:** 2026-12-08 and 2026-12-09, after design review 1 and its phase-9 re-check (`docs/features/light-cycle/reviews/design-1.md`, `design-2.md`)
 *   **Brief:** [`docs/briefs/light-cycle.md`](../briefs/light-cycle.md) (approved 2026-12-06, two lens rounds)
