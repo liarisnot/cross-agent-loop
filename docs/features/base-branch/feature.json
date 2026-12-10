@@ -9,6 +9,11 @@
       "quote": "I'm happy with keeping both, lock the design",
       "sha": "fdd46f0a4a095239bfcde180221d1f568e0bad23",
       "designBlob": "c52ad6d73940c2f14832dec32fca9f8d81fb39b8"
+    },
+    "plan-approved": {
+      "at": "2026-12-10T22:32:43Z",
+      "quote": "yes I will aprove the plan and skip a second review round",
+      "sha": "9742905c3a89f6986c025a9e4c11b7f3a7b8c0e1"
     }
   },
   "summary": "Build docs/designs/base-branch.md (locked 2026-12-10) in the design's five phases. Phase 1 adds the schema fields and base-aware readers with no base written, so existing tests stay green. Phase 2 adds the resolver, the off-checkout commit, new -Base, resolve-base and the hook install. Phase 3 retargets finish, abandon, status, reconcile, claims and light-cycle. Phase 4 adds the undelivered check, deliver and check-push. Phase 5 writes the prose, the main-literal test and the README and CHANGELOG. Live-skill risk: the ~/.claude/skills junctions point at this checkout, so a merge into feature/base-branch changes the running feature.ps1; after each merge that touches skills/feature or skills/light-cycle, the lead reruns the task's test and feature.ps1 status on the merged tree, and reverts the merge once if feature.ps1 fails to load. Task tests are the workers' acceptance commands; phase tests are the lead's gates, run through delegate.ps1 -SandboxRun -Feature base-branch -TimeoutSec 3600. Worker launches: code tasks -TimeoutSec 1200, code-hard tasks -TimeoutSec 2400. Lead steps, not tasks: docs/test-plan.md (file 22) and docs/HANDOFF.md (file 25), the live trials of CUJ 1-6 at sign-off, and one host run of the delegate suite at sign-off. No user steps. Deviation from the locked design: the main-literal test moves from phase 3 to phase 5, because it covers the prose files phase 5 changes; recorded in the as-built notes at sign-off. Second deviation: hooks.Tests.ps1 (design phase 2) moves to plan phase 4, because check-push does not exist until then. In task briefs, 'file N' means entry N under the design's Target Files to Create/Modify, and 'site N' means row N of its site table.",
