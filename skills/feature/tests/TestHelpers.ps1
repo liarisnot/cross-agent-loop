@@ -17,6 +17,113 @@ function New-TestRepo {
     return $dir
 }
 
+function New-BaseBranchRepo {
+    param(
+        [switch]$BriefOnly,
+        [switch]$FinishedFeature,
+        [switch]$Delivered,
+        [switch]$HandMerged,
+        [switch]$NoFf,
+        [switch]$KeepFeatureBranch
+    )
+    if ($Delivered -and $HandMerged) { throw 'cannot combine -Delivered and -HandMerged' }
+    if ($BriefOnly -and $FinishedFeature) { throw 'cannot combine -BriefOnly and -FinishedFeature' }
+
+    $repo = New-TestRepo
+    & git -C $repo branch auto-reviewer main 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'git branch auto-reviewer failed' }
+
+    if ($BriefOnly) {
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch auto-reviewer failed' }
+        $briefDir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $briefDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $briefDir 'scoring.md'), "Base: auto-reviewer`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/scoring.md 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add brief failed' }
+        & git -C $repo commit -m 'brief scoring' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit brief failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
+    } elseif ($FinishedFeature) {
+        & git -C $repo switch -c feature/queue auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch feature/queue failed' }
+        # The work commit signed off on: not in main until auto-reviewer is delivered.
+        $designDir = Join-Path $repo 'docs/designs'
+        New-Item -ItemType Directory -Force -Path $designDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $designDir 'queue.md'), "# queue`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/designs/queue.md 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add design failed' }
+        & git -C $repo commit -m 'feature(queue): work' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit design failed' }
+        $signedOffSha = @(& git -C $repo rev-parse 'HEAD')[0]
+        if ($signedOffSha -notmatch '^[0-9a-f]{40}$') { throw "signed-off sha is not 40 hex: $signedOffSha" }
+        $featDir = Join-Path $repo 'docs/features/queue'
+        New-Item -ItemType Directory -Force -Path $featDir | Out-Null
+        $feature = [pscustomobject]@{
+            name      = 'queue'
+            stage     = 'signoff'
+            checkin   = 'on-problems'
+            designDoc = 'docs/designs/queue.md'
+            base      = 'auto-reviewer'
+            gates     = [pscustomobject]@{
+                'signed-off' = [pscustomobject]@{
+                    at    = '2026-01-01T00:00:00Z'
+                    quote = 'queue signed off'
+                    sha   = $signedOffSha
+                }
+            }
+        }
+        $featPath = Join-Path $featDir 'feature.json'
+        Write-FeatureJsonFileLocal -Path $featPath -Feature $feature
+        $json = [IO.File]::ReadAllText($featPath)
+        if (-not (Test-Schema -Json $json -SchemaName 'feature')) {
+            throw "feature.json does not validate: $json"
+        }
+        & git -C $repo add -- docs/features/queue/feature.json 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add feature.json failed' }
+        & git -C $repo commit -m 'feature(queue): signoff' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit feature.json failed' }
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch auto-reviewer failed' }
+        $merged = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'feature/queue' -Message 'feature(queue): finish'
+        if (-not $merged.ok) { throw "finish merge failed: $($merged.output)" }
+        if (-not $KeepFeatureBranch) {
+            & git -C $repo branch -D feature/queue 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git branch -D feature/queue failed' }
+        }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
+    } else {
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch auto-reviewer failed' }
+        $noteDir = Join-Path $repo 'docs/notes'
+        New-Item -ItemType Directory -Force -Path $noteDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $noteDir 'base.md'), "base note`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/notes/base.md 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add note failed' }
+        & git -C $repo commit -m 'note base' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit note failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch main failed' }
+    }
+
+    if ($Delivered) {
+        $tip = @(& git -C $repo rev-parse 'auto-reviewer')[0]
+        $deliverMerge = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'auto-reviewer' -Message 'deliver(auto-reviewer)' -Trailer "Xagent-Delivery: base=auto-reviewer sha=$tip"
+        if (-not $deliverMerge.ok) { throw "deliver merge failed: $($deliverMerge.output)" }
+    } elseif ($HandMerged) {
+        if ($NoFf) {
+            & git -C $repo merge --no-ff -m 'merge auto-reviewer' auto-reviewer 2>&1 | Out-Null
+        } else {
+            & git -C $repo merge --ff-only auto-reviewer 2>&1 | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'hand merge failed' }
+    }
+
+    return $repo
+}
+
 function Invoke-Feature {
     param(
         [string[]]$Arguments,
