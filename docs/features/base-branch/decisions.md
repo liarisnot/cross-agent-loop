@@ -23,3 +23,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T21:16:14Z [decision] design review 1 phase 9 ran on cursor/grok-4.7-high (ir), agy/gemini-4-neon-medium (cd), cursor/composer-2.5 (style) by user choice; Cursor's other-models pool is exhausted
 - 2026-12-10T22:14:34Z [decision] user keeps the pre-push hook and review-file moves at adoption (zoom_out p5/p8 dismissals confirmed)
 - 2026-12-10T22:14:35Z [gate] design-locked: "I'm happy with keeping both, lock the design"
+- 2026-12-10T22:14:37Z [stage] design-review -> plan
