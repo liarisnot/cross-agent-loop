@@ -1,0 +1,7 @@
+{
+  "name": "base-branch",
+  "stage": "design",
+  "checkin": "on-problems",
+  "designDoc": "docs/designs/base-branch.md",
+  "gates": {}
+}
