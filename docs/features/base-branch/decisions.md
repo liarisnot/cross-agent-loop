@@ -10,3 +10,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T19:49:11Z [dismiss] comprehension p6 #12 and design_critic p7 nit (brief collision check): covered — global name uniqueness already checks briefs on every recorded base branch before approval
 - 2026-12-10T19:49:17Z [decision] correction to the previous dismiss line: comprehension p6 #12 (plain language vs CLI) was fixed in the NFR, not dismissed; only the design_critic p7 brief-collision nit was dismissed
 - 2026-12-10T19:55:28Z [dismiss] structural p7 #6 (part): Why lines for test and doc files 16-25 — their purpose is the entry itself; Why added for the prose files 10-13 and 15
+- 2026-12-10T19:55:29Z [dismiss] style p7 N2: 'goes stale' in Alternative E — clear and short; N3/N4 were informational, no change
