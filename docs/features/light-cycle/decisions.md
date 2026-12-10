@@ -51,3 +51,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T04:44:47Z [decision] host run: delegate test suite at sign-off, approved: Yes, run it here - started
 - 2026-12-10T04:53:09Z [decision] host run: delegate test suite passed: 341 passed, 0 failed
 - 2026-12-10T04:55:05Z [fix-up] signoff: 4 files, 6 lines - drift check fixes: worker template allows CHANGELOG.md when changelog is true, approved sandbox build applied and a failed build stops the cycle, checklist-review wording, test-plan R7
+- 2026-12-10T05:16:13Z [decision] full suite rerun after the drift fix-up passed in the sandbox at b0c0e17: 538 passed, 0 failed, 1 skipped
