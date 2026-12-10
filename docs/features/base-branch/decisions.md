@@ -15,3 +15,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T20:56:32Z [dismiss] zoom_out p8 #1 (part): keep broad candidate-branch discovery — phase 5 broadened it so a brief-only base branch is found when not checked out; batch reader dropped as accepted
 - 2026-12-10T20:56:33Z [dismiss] zoom_out p8 #2: drop the pre-push hook — user decision in brainstorm round 2 (keep the hook with its limits); raised again at resolve
 - 2026-12-10T20:56:34Z [dismiss] zoom_out p8 #3 (part): drop review-file moves at adoption — in the approved brief (Adopting docs); route hint dropped as accepted; raised again at resolve
+- 2026-12-10T20:56:35Z [dismiss] zoom_out p8 #5: trim the skipped-delivery git recipe — a phase 7 Blocker came from the vaguer rule; the exact steps stay for the implementer
