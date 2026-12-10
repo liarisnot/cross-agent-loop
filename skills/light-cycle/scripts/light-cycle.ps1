@@ -1084,8 +1084,391 @@ function Invoke-ApproveCycle {
     Out-LightCycleOk $result
 }
 
-function Invoke-NotImplemented([string]$Sub) {
-    throw "not implemented: $Sub"
+function ConvertTo-CycleRepoPath([string]$Path) {
+    if ([string]::IsNullOrEmpty($Path)) { return '' }
+    $p = $Path.Replace('\', '/')
+    while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+    return $p
+}
+
+function Get-CycleRepoFolder([string]$Path) {
+    $norm = ConvertTo-CycleRepoPath $Path
+    $i = $norm.LastIndexOf('/')
+    if ($i -lt 0) { return '' }
+    return $norm.Substring(0, $i)
+}
+
+function Test-CycleTestFileName([string]$Path) {
+    $norm = ConvertTo-CycleRepoPath $Path
+    $name = $norm
+    $i = $norm.LastIndexOf('/')
+    if ($i -ge 0) { $name = $norm.Substring($i + 1) }
+    if ([string]::IsNullOrEmpty($name)) { return $false }
+    if ($name.StartsWith('test_', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($name.StartsWith('test-', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($name -match '(?i)_test\.[^./]+$') { return $true }
+    if ($name -match '(?i)\.test\.[^./]+$') { return $true }
+    if ($name -match '(?i)\.spec\.[^./]+$') { return $true }
+    if ($name -match '(?i)\.Tests\.ps1$') { return $true }
+    # Camel-case suffix is case-sensitive; a bare test.<ext> or tests.<ext> name is case-insensitive.
+    # UserTest.java, FooTests.cs and Test.ps1 are test files; greatest.ps1 and contests.py are not.
+    if ($name -match '(?-i)Tests?\.[^./]+$') { return $true }
+    if ($name -match '(?i)^tests?\.[^./]+$') { return $true }
+    return $false
+}
+
+function Test-CyclePrimaryListed {
+    param(
+        [string]$Path,
+        [string[]]$Primary
+    )
+    $norm = ConvertTo-CycleRepoPath $Path
+    foreach ($item in @($Primary)) {
+        if ((ConvertTo-CycleRepoPath ([string]$item)) -ieq $norm) { return $true }
+    }
+    return $false
+}
+
+function Test-CycleEnvelopePath {
+    param(
+        [string]$Path,
+        [string[]]$Primary,
+        [bool]$Changelog
+    )
+    $norm = ConvertTo-CycleRepoPath $Path
+    if ($Changelog -and ($norm -ieq 'CHANGELOG.md')) { return $true }
+    if (-not (Test-CycleTestFileName $norm)) { return $false }
+    $folder = Get-CycleRepoFolder $norm
+    foreach ($item in @($Primary)) {
+        $primaryFolder = Get-CycleRepoFolder (ConvertTo-CycleRepoPath ([string]$item))
+        if ($folder -ieq $primaryFolder) { return $true }
+        foreach ($sub in @('test', 'tests', 'fixtures')) {
+            $want = if ([string]::IsNullOrEmpty($primaryFolder)) { $sub } else { "$primaryFolder/$sub" }
+            if ($folder -ieq $want) { return $true }
+        }
+    }
+    return $false
+}
+
+function Add-CycleNumstatEntries {
+    param(
+        [AllowEmptyString()][string]$Text,
+        [System.Collections.Generic.List[object]]$Entries
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    $parts = $Text.Split([char]0)
+    $limit = $parts.Length
+    if ($limit -gt 0 -and $parts[$limit - 1] -eq '') { $limit-- }
+    $i = 0
+    while ($i -lt $limit) {
+        $field = $parts[$i]
+        $tab1 = $field.IndexOf("`t")
+        if ($tab1 -lt 0) { throw "bad numstat field" }
+        $tab2 = $field.IndexOf("`t", $tab1 + 1)
+        if ($tab2 -lt 0) { throw "bad numstat field" }
+        $added = $field.Substring(0, $tab1)
+        $deleted = $field.Substring($tab1 + 1, $tab2 - $tab1 - 1)
+        $path = $field.Substring($tab2 + 1)
+        $binary = ($added -eq '-' -or $deleted -eq '-')
+        $lines = 0
+        if (-not $binary) {
+            $nAdded = 0
+            $nDeleted = 0
+            if (-not [int]::TryParse($added, [ref]$nAdded) -or -not [int]::TryParse($deleted, [ref]$nDeleted)) {
+                throw "bad numstat counts"
+            }
+            $lines = $nAdded + $nDeleted
+        }
+        if ($path -eq '') {
+            if (($i + 2) -ge $limit) { throw "truncated rename" }
+            $oldPath = $parts[$i + 1]
+            $newPath = $parts[$i + 2]
+            $pathList = [System.Collections.Generic.List[string]]::new()
+            $pathList.Add($oldPath)
+            $pathList.Add($newPath)
+            $Entries.Add([pscustomobject]@{
+                Lines  = $lines
+                Binary = [bool]$binary
+                Paths  = $pathList
+            })
+            $i += 3
+        } else {
+            $pathList = [System.Collections.Generic.List[string]]::new()
+            $pathList.Add($path)
+            $Entries.Add([pscustomobject]@{
+                Lines  = $lines
+                Binary = [bool]$binary
+                Paths  = $pathList
+            })
+            $i += 1
+        }
+    }
+}
+
+function Read-CycleDiffNumstat {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Range
+    )
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    $psi.WorkingDirectory = $Repository
+    foreach ($arg in @('-c', 'core.quotepath=off', '-C', $Repository, 'diff', '--numstat', '-z', '-M', $Range)) {
+        [void]$psi.ArgumentList.Add($arg)
+    }
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
+        $code = $proc.ExitCode
+    } finally {
+        $proc.Dispose()
+    }
+    if ($code -ne 0) {
+        Write-Output -NoEnumerate ([pscustomobject]@{ Ok = $false; Error = ([string]$stderr).Trim(); Entries = @() })
+        return
+    }
+    $entries = [System.Collections.Generic.List[object]]::new()
+    try {
+        Add-CycleNumstatEntries -Text ([string]$stdout) -Entries $entries
+    } catch {
+        Write-Output -NoEnumerate ([pscustomobject]@{ Ok = $false; Error = $_.Exception.Message; Entries = $entries })
+        return
+    }
+    Write-Output -NoEnumerate ([pscustomobject]@{ Ok = $true; Error = ''; Entries = $entries })
+}
+
+function Stop-MergeCheck {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][object]$Cycle,
+        [Parameter(Mandatory)][string]$Message
+    )
+    Set-CycleStop -Cycle $Cycle -Reason $Message
+    Write-Cycle -Repository $Repository -Name $Name -Cycle $Cycle
+    throw $Message
+}
+
+function Invoke-MergeCycle {
+    param([string]$Repository)
+
+    Assert-CycleFilePresent -Repository $Repository
+
+    $workLock = Join-Path $Repository '.xagent' 'work.lock'
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    $result = $null
+    try {
+        $work = Get-CycleWorkDir $Repository $Name
+        $cycleLock = Join-Path $work '.lock'
+        Enter-WorkLock -Path $cycleLock -Busy 'another session is working on this cycle'
+        try {
+            $cycle = Read-Cycle -Repository $Repository -Name $Name
+            $phase = [string]$cycle.phase
+            if ($phase -cne 'diff-review') {
+                throw "merge check 1: phase is $phase"
+            }
+
+            $head = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
+            if ([string]$head -cne 'main') {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 1: not on main'
+            }
+            & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 1: a merge is in progress'
+            }
+            if (-not (Test-TreeClean $Repository)) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 1: working tree is not clean'
+            }
+
+            $checklistPath = Join-Path $work 'checklist.md'
+            $filesPath = Join-Path $work 'files.json'
+            $checklistHash = Get-LightCycleFileHash -Path $checklistPath -MissingMessage 'checklist.md is missing'
+            $filesHash = Get-LightCycleFileHash -Path $filesPath -MissingMessage 'files.json is missing'
+            $approved = $cycle.approved
+            $hashesMatch = $false
+            if ($null -ne $approved) {
+                $storedChecklist = ([string]$approved.checklistHash).Trim()
+                $storedFiles = ([string]$approved.filesHash).Trim()
+                if ($checklistHash -eq $storedChecklist -and $filesHash -eq $storedFiles) { $hashesMatch = $true }
+            }
+            if (-not $hashesMatch) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 2: checklist or files changed since approve'
+            }
+
+            $tipRaw = Get-FixBranchSha -Repository $Repository -CycleName $Name
+            $tip = ''
+            if (-not [string]::IsNullOrWhiteSpace([string]$tipRaw)) {
+                $tip = ([string]$tipRaw).Trim().ToLowerInvariant()
+            }
+            $lastDiff = $null
+            foreach ($run in @($cycle.runs)) {
+                if ($null -eq $run) { continue }
+                if ([string]$run.step -ceq 'diff-review' -and $run.ok -eq $true) { $lastDiff = $run }
+            }
+            $diffCommit = ''
+            $diffVerdict = ''
+            $diffFamily = ''
+            if ($null -ne $lastDiff) {
+                $diffCommit = ([string]$lastDiff.commit).Trim().ToLowerInvariant()
+                $diffVerdict = [string]$lastDiff.verdict
+                $diffFamily = [string]$lastDiff.family
+            }
+            if ($null -eq $lastDiff -or $diffVerdict -cne 'clean' -or $diffCommit -cne $tip) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 3: no clean diff review on the fix tip'
+            }
+            foreach ($run in @($cycle.runs)) {
+                if ($null -eq $run) { continue }
+                if ([string]$run.step -ceq 'worker' -and $run.ok -eq $true -and [string]$run.family -ceq $diffFamily) {
+                    Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 3: diff review family matches a worker'
+                }
+            }
+
+            $lastTest = $null
+            foreach ($te in @($cycle.tests)) {
+                if ($null -ne $te) { $lastTest = $te }
+            }
+            $testOk = $false
+            if ($null -ne $lastTest) {
+                $testCommit = ([string]$lastTest.commit).Trim().ToLowerInvariant()
+                $testStatus = [string]$lastTest.status
+                $testExit = $lastTest.exitCode
+                if ($testCommit -ceq $tip -and $testStatus -ceq 'ran' -and $null -ne $testExit -and [int]$testExit -eq 0) {
+                    $testOk = $true
+                }
+            }
+            if (-not $testOk) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 4: no passing test on the fix tip'
+            }
+
+            $files = [IO.File]::ReadAllText($filesPath) | ConvertFrom-Json
+            $primary = [System.Collections.Generic.List[string]]::new()
+            $primaryProp = $files.PSObject.Properties['primary']
+            if ($null -ne $primaryProp -and $null -ne $primaryProp.Value) {
+                foreach ($item in @($primaryProp.Value)) {
+                    if ($null -ne $item) { $primary.Add([string]$item) }
+                }
+            }
+            $primaryPaths = $primary.ToArray()
+            $changelogOn = $false
+            $changelogProp = $files.PSObject.Properties['changelog']
+            if ($null -ne $changelogProp -and $changelogProp.Value -eq $true) { $changelogOn = $true }
+
+            $baseSha = ([string]$cycle.baseSha).Trim()
+            $range = "${baseSha}...fix/$Name"
+            $parsed = Read-CycleDiffNumstat -Repository $Repository -Range $range
+            if (-not $parsed.Ok) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 5: git diff failed: $($parsed.Error)"
+            }
+
+            $envelopeLines = 0
+            $totalLines = 0
+            $sawChangelog = $false
+            $diffEntries = $parsed.Entries
+            foreach ($entry in $diffEntries) {
+                if ($null -eq $entry) { continue }
+                $totalLines += [int]$entry.Lines
+                $countsEnvelope = $false
+                foreach ($path in @($entry.Paths)) {
+                    $norm = ConvertTo-CycleRepoPath ([string]$path)
+                    if ($norm -ieq 'CHANGELOG.md') { $sawChangelog = $true }
+                    $isPrimary = Test-CyclePrimaryListed -Path $norm -Primary $primaryPaths
+                    if ($entry.Binary -and -not $isPrimary) {
+                        Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 5: binary file not in primary: $norm"
+                    }
+                    if (-not $isPrimary -and -not (Test-CycleEnvelopePath -Path $norm -Primary $primaryPaths -Changelog $changelogOn)) {
+                        Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 5: path outside the envelope: $norm"
+                    }
+                    if (-not $isPrimary) { $countsEnvelope = $true }
+                }
+                if ($countsEnvelope) { $envelopeLines += [int]$entry.Lines }
+            }
+            if ($envelopeLines -gt $MaxEnvelopeLines) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 6: envelope has $envelopeLines changed lines (max $MaxEnvelopeLines)"
+            }
+            if ($changelogOn -and -not $sawChangelog) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 7: CHANGELOG.md did not change'
+            }
+            foreach ($entry in $diffEntries) {
+                if ($null -eq $entry) { continue }
+                foreach ($path in @($entry.Paths)) {
+                    $norm = ConvertTo-CycleRepoPath ([string]$path)
+                    if (Test-GuardPath -Repository $Repository -Path $norm) {
+                        Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 8: guard path: $norm"
+                    }
+                }
+            }
+            if ($totalLines -gt $MaxDiffLines) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 9: diff has $totalLines changed lines (max $MaxDiffLines)"
+            }
+
+            foreach ($run in @($cycle.runs)) {
+                if ($null -eq $run) { continue }
+                if ([string]$run.verdict -ceq 'feature') {
+                    Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 10: a feature verdict was recorded'
+                }
+            }
+            if ([int]$cycle.counters.checklistReviews -gt $MaxChecklistReviews) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 10: checklistReviews over its cap'
+            }
+            if ([int]$cycle.counters.workerRuns -gt $MaxWorkerRuns) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 10: workerRuns over its cap'
+            }
+            if ([int]$cycle.counters.diffReviews -gt $MaxDiffReviews) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 10: diffReviews over its cap'
+            }
+            $promptCount = Get-RunPromptCount -Repository $Repository -CycleName $Name
+            if ($promptCount -gt $MaxModelRuns) {
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 10: prompt count over its cap'
+            }
+
+            $title = [string]$cycle.title
+            $merged = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch "fix/$Name" -Message "fix(${Name}): $title" -Trailer "Xagent-Cycle: $Name"
+            if (-not $merged.ok) {
+                $conflictNames = [System.Collections.Generic.List[string]]::new()
+                foreach ($item in @($merged.conflicts)) {
+                    if ($null -eq $item) { continue }
+                    $text = ([string]$item).Trim()
+                    if ($text) { $conflictNames.Add($text) }
+                }
+                if ($conflictNames.Count -gt 0) {
+                    $reason = 'merge conflict in ' + ($conflictNames -join ', ')
+                } else {
+                    $reason = "git merge failed: $([string]$merged.output)".Trim()
+                }
+                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message $reason
+            }
+
+            $cycle.phase = 'merged'
+            Write-Cycle -Repository $Repository -Name $Name -Cycle $cycle
+            $branchLines = & git -C $Repository branch -d "fix/$Name" 2>&1
+            $branchCode = $LASTEXITCODE
+            $result = @{
+                name     = $Name
+                phase    = 'merged'
+                mergeSha = ([string]$merged.mergeSha).Trim()
+            }
+            if ($branchCode -ne 0) {
+                $result['warning'] = "git branch -d failed: $((($branchLines | Out-String).Trim()))"
+            }
+        } finally {
+            Exit-WorkLock -Path $cycleLock
+        }
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+    Out-LightCycleOk $result
 }
 
 function Invoke-TestCycle {
@@ -1269,7 +1652,7 @@ try {
             Invoke-TestCycle $repoRoot
         }
         'merge' {
-            Invoke-NotImplemented 'merge'
+            Invoke-MergeCycle $repoRoot
         }
         default {
             throw "unknown subcommand: $Subcommand"
