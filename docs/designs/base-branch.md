@@ -367,3 +367,91 @@ Rejected in round 2: it needs a content matcher the repo does not have, and "ask
 ### Alternative W: Adopting every existing doc through `feature new -DesignDoc` only
 
 Rejected: rough notes would skip the brainstorm lenses, and the gap check would draft most of the design from scratch. `brainstorm` gets a small "Starting from an existing doc" step instead.
+
+## Open Questions
+
+None. Every question from the two brainstorm rounds was decided by the author or by the lead from the lenses (brief, Key Decisions).
+
+## Non-Functional Requirements
+
+*   **Compatibility.** A repo with no base branch behaves exactly as today: no `base` field is written for a `main` feature, every existing test passes unchanged, and status output gains only fields that are absent or empty. Old `feature.json` files load without a rewrite.
+*   **Speed of status.** Status on a base branch with 30 records stays under 2 s on Windows: object reads go through one `git cat-file --batch` process, and ancestry checks run once per feature.
+*   **Hook cost.** A push that does not update `main` starts no PowerShell process. A push of `main` checks only the pushed range.
+*   **No silent repair.** Every contradiction (`undelivered-base`, `delivery-reverted`, `start-sha-lost`, `base-missing`) is reported and changes nothing.
+*   **Plain language.** "Deliver `auto-reviewer`", "status on `auto-reviewer`" and "adopt `<file>`" are spoken requests; the user never types a script flag.
+
+## Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| A wrong automatic base choice sends a feature's merges to the wrong branch. | `new -DryRun` lets the lead announce the base before anything is written; `-Base` overrides; a brief/checkout disagreement refuses. |
+| The user merges `main` the wrong way (into a feature, or the base branch into a feature's `main`). | Phase-boundary prose names the base branch; status's next step says "merge `main` into `<base>`" whenever it is behind. |
+| A temporary commit worktree is left behind after a crash. | `commit-file` and `deliver` remove `.xagent/tmp/commit-*` and their own host-run worktrees at start. |
+| The hook blocks pushes after the skill is rolled back. | It fails open when the script or its records are missing, and it carries a versioned marker that `deliver` replaces. |
+| A base branch is deleted after an unchecked merge into `main`. | Not detected (non-goal). Status reports `base-missing` for its features, which prompts the question. |
+| The 18-site change misses a literal. | Site table (Technical Plan) plus a test that greps the scripts and stage files for `main` outside an allow-list. |
+
+## Detailed Implementation Plan
+
+### Target Files to Create/Modify
+
+**Scripts and schemas**
+
+1.  `skills/feature/scripts/WorkGuard.psm1` (modify). New functions:
+    *   `Get-FeatureBase` (record → base, `main` when absent) and `Resolve-MergeTarget` (feature name or checkout → target). The only readers of `base`.
+    *   `Get-RecordedBaseBranches`: the set of branch names named by `base` fields and `Base:` lines on `main`, `feature/*` tips and recorded base branches (fixed point, at most one extra pass).
+    *   `Get-EffectiveStage`: the pseudocode in [Done, shipped and base missing](#done-shipped-and-base-missing); returns `base-missing`. `Get-InProgressFeatures` excludes `done`, `abandoned` and `base-missing`.
+    *   `Get-FeatureList`: also reads `docs/features/` on every recorded base branch; rows gain `base` and `shippedToMain`.
+    *   `Add-FilesToBranch`: [The off-checkout commit](#the-off-checkout-commit); never takes the lock.
+    *   `Get-DocClaims`: [Claims and adoption](#claims-and-adoption).
+    *   `Get-UndeliveredBaseCommits`: [Detecting a delivery that skipped deliver](#detecting-a-delivery-that-skipped-deliver).
+    *   A `cat-file --batch` reader used by the three functions above.
+    *   Why: these rules are shared by `feature.ps1`, `light-cycle.ps1` and the hook check; one copy each.
+2.  `skills/feature/scripts/feature.ps1` (modify).
+    *   `new`: `-Base`, `-DryRun`, the resolution order and refusal in [Choosing the base branch](#choosing-the-base-branch); writes `base` (non-`main` only) and `startSha`; design-doc existence check reads `<base>:<path>`; global name check against `main`, recorded bases and `feature/*`.
+    *   Sites 1, 2, 5–11 of the site table.
+    *   `status`: `-Base`, the `base` block and the `bases` summary in [Base-scoped status](#base-scoped-status); next-step strings in the new vocabulary.
+    *   `reconcile`: kinds `undelivered-base`, `delivery-reverted`, `start-sha-lost`; merge-in-progress on the feature's base.
+    *   New subcommands `commit-file`, `deliver`, `check-push` (the hook's entry point: exit 0 clean, exit 3 undelivered with a one-line message, other exits are errors the hook ignores).
+    *   `deliver` installs `skills/feature/hooks/pre-push` per [The `pre-push` hook](#the-pre-push-hook).
+    *   Why: `feature.ps1` is the only writer of feature records and today's only path into `main`.
+3.  `skills/feature/hooks/pre-push` (create). The `sh` hook; `<skill dir>` placeholder filled in at install. Why: Git for Windows runs hooks with `sh`; a short wrapper keeps non-`main` pushes free.
+4.  `skills/feature/schemas/feature.schema.json` (modify). Optional `base` (string, `^(?!main$)(?!feature/)(?!fix/)[A-Za-z0-9._/-]{1,100}$`, no `..`, no trailing `/` or `.lock`) and `startSha` (`^[0-9a-f]{40}$`). Why: `Write-FeatureJsonFile` validates every write; the schema must land before any writer emits the fields.
+5.  `skills/feature/schemas/status.schema.json` (modify). Optional `base` block, `bases` list, `base-missing` stage, `shippedToMain`, hook state. Why: status output is schema-checked in tests.
+6.  `skills/light-cycle/scripts/light-cycle.ps1` (modify). Sites 14–16: `start` accepts a checkout on `main` or on a recorded base branch, cuts `fix/<name>` from it, records `target` in `cycle.json`; `merge` checks the checkout against `target`. Why: small fixes on a base branch land on it and are covered by its next delivery.
+7.  `skills/light-cycle/schemas/` cycle schema, if `cycle.json` is schema-checked (modify). Optional `target`, absent meaning `main`. Why: old open cycles keep loading.
+
+**Skill and stage prose**
+
+8.  `skills/feature/SKILL.md` (modify). Vocabulary; "never merge into `main` without signed-off" becomes "into its base branch"; entry-table rows "deliver `<branch>`", "status on `<branch>`", "adopt `<file>`"; the description gains "deliver"; the router's done definition; active-feature selection wording. Why: the router states the rules every stage relies on.
+9.  `skills/feature/stages/deliver.md` (create). When it applies, the `deliver` call, host-run approval on a sandbox-limit failure, what to report (merge, tested SHA, features still mid-build, hook state), never push. Why: one stage file per request, as for sign-off.
+10. `skills/feature/stages/design.md` (modify). `new` announces the base (`-DryRun`) before creating; brief discovery reads `<base>:docs/briefs/<name>.md` and copies only pre-change briefs; adoption lists candidate review files and moves the named ones to `reviews/adopted/`; an unadopted row's route suggestion.
+11. `skills/feature/stages/build.md` (modify). Phase-boundary merge of the base branch, never `main`.
+12. `skills/feature/stages/signoff.md` (modify). Drift range `<base>...feature/<name>`; `finish` merges into the base branch; as-built fold and post-merge fixes on the base branch; the report says "done on `<base>`, not yet delivered" for base features.
+13. `skills/feature/stages/status.md` (modify). How to report the `base` block and the `bases` summary, `base-missing`, hook state, and the next step for each row kind.
+14. `skills/brainstorm/SKILL.md` (modify). Step 4: resolve the brief's base branch (the selected feature's base, else the checkout when it is a recorded base branch or a non-`main` branch the user confirms, else `main`), write `Base:` (and `Source:`), commit with `feature.ps1 commit-file` on any branch, and report where it went; drop "commit nothing on other branches". New section "Starting from an existing doc": seed `r1/concept.md` from the doc (summarised when long), ask only its gaps. Why: G4 and G6.
+15. `skills/light-cycle/SKILL.md` (modify). Start on `main` or a base branch; merge target is the cycle's `target`.
+
+**Tests**
+
+16. `skills/feature/tests/WorkGuard.Tests.ps1` (modify). Unit tests for each new function: base resolution, `base-missing`, done on base vs shipped, recorded-base discovery, claims (each claim rule, folder limits), undelivered detection (fast-forward, `--no-ff` hand merge, delivered, partially delivered, `finish` and cycle merges not flagged), `Add-FilesToBranch` (current checkout, other worktree refusal, temporary worktree path, moved ref, leftover cleanup; the caller's index and working tree byte-identical before and after).
+17. `skills/feature/tests/feature.Tests.ps1` (modify). `new` (each resolution source, `-DryRun`, `-Base`, mismatch refusal, name collision on a base branch, doc found on base branch), `finish` into a base branch (and the other-worktree refusal keeping `signed-off`), abandon target, reconcile kinds, status `base` and `bases`, `deliver` (each refusal, red suite, moved SHA, trailer read back with `%(trailers:key=Xagent-Delivery)`, hook install/replace/skip), `check-push` exit codes, `commit-file`. A parallel fixture set builds a repo with a base branch. The `main`-literal test from Risks.
+18. `skills/feature/tests/TestHelpers.ps1` (modify). A helper that builds a repo with a base branch, a delivered base and a hand-merged base.
+19. `skills/light-cycle/tests/light-cycle.Tests.ps1` (modify). Start and merge on a base branch; an old `cycle.json` without `target`.
+20. `skills/light-cycle/tests/Routing.Tests.ps1` (modify). Phrase rows for "deliver `<branch>`" (feature) and "small fix" on a base branch (light-cycle).
+21. `skills/feature/tests/hooks.Tests.ps1` (create). Runs the hook under Git for Windows' `sh` with sample stdin: non-`main` push exits 0 without `pwsh`, a clean `main` push passes, an undelivered one fails, a missing script fails open.
+
+**Docs**
+
+22. `docs/test-plan.md` (modify). A `base-branch` section: automated suites, live trials of CUJ 1–6, and the delivery of a real base branch.
+23. `CHANGELOG.md` (modify). Under `[Unreleased]`: base branches, `deliver`, `commit-file`, the hook, `brainstorm` adoption, light-cycle on a base branch.
+24. `README.md` (modify). A short "Large work on a base branch" section with the branch diagram and the five-word vocabulary.
+25. `docs/HANDOFF.md` (modify). State after the build.
+
+### Verification Plan
+
+*   **Automated.** `pwsh -NoProfile -File scripts/test.ps1` passes on the host, with every existing test unchanged and the new tests in files 16–21. The sandbox run follows the existing host-run rules for tests that need `D:\`.
+*   **Live trials** (recorded in `docs/test-plan.md`): CUJ 1 in a scratch repo; CUJ 2 with a real build in progress; CUJ 3 on a real base branch; CUJ 4 with a fast-forward hand merge and `git push` to a local bare remote; CUJ 5 by deleting a scratch base branch; CUJ 6 with a real light cycle.
+*   **Compatibility check.** Status, reconcile and `new` on this repo before and after the change produce the same output for the six existing features (apart from new empty fields).
+
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
