@@ -7,3 +7,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T19:42:27Z [dismiss] zoom_out p5 #8: move retry count, temp path, hook layout and branch regex out of the architecture — kept: the builders need them and the plan cites them
 - 2026-12-10T19:42:28Z [dismiss] inventive_catalyst p5 #1 (part): .xagent hook-failopen marker surfaced as a contradiction — new local state for a speed bump; the absolute pwsh path baked in at install (taken) removes the common fail-open cause
 - 2026-12-10T19:42:28Z [dismiss] inventive_catalyst p5 #2: install into core.hooksPath, refuse on a foreign hook — conflicts with the author's round 2 decision not to install over other tools' hooks; status reports the state on every call
+- 2026-12-10T19:49:11Z [dismiss] comprehension p6 #12 and design_critic p7 nit (brief collision check): covered — global name uniqueness already checks briefs on every recorded base branch before approval
