@@ -33,3 +33,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T22:28:55Z [dismiss] comprehension p1 #7, #8: define check-in mode and delegate.ps1 in the plan — lead-only context defined in the feature skill
 - 2026-12-10T22:28:56Z [dismiss] comprehension p1 #9: drop 'stage and gate' from finish-abandon's filter — abandon is tested in that Describe
 - 2026-12-10T22:28:57Z [dismiss] implementation_readiness p1 main-literal (part): exact allow-list regexes in the brief — the code they match is written in phases 1-4; the brief fixes the categories and the one-line-per-entry rule
+- 2026-12-10T22:32:42Z [decision] review plan-2: declined by the user
