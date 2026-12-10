@@ -738,11 +738,39 @@ BeforeAll {
     }
 
     function script:Add-WorktreeCommit {
-        param([string]$Worktree, [string]$Message = 'work')
-        Set-Content -LiteralPath (Join-Path $Worktree 'change.txt') -Value $Message -NoNewline
-        & git -C $Worktree add change.txt 2>&1 | Out-Null
-        & git -C $Worktree commit -m $Message 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'worktree commit failed' }
+        param(
+            [string]$Worktree,
+            [string]$Message = 'work',
+            [string]$RelativePath = 'change.txt',
+            [string]$Content,
+            [hashtable]$ExtraFiles
+        )
+        if (-not $PSBoundParameters.ContainsKey('Content')) {
+            $Content = $Message
+        }
+        $written = @{ $RelativePath = $Content }
+        if ($ExtraFiles) {
+            foreach ($key in @($ExtraFiles.Keys)) {
+                $written[$key] = $ExtraFiles[$key]
+            }
+        }
+        foreach ($rel in @($written.Keys)) {
+            $target = Join-Path $Worktree ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $parentDir = Split-Path -Parent $target
+            if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
+                New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+            }
+            $value = $written[$rel]
+            if ($value -is [byte[]]) {
+                [IO.File]::WriteAllBytes($target, $value)
+            } else {
+                [IO.File]::WriteAllText($target, [string]$value, [Text.UTF8Encoding]::new($false))
+            }
+            & git -C $Worktree add -- $rel 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "git add failed: $rel" }
+        }
+        $commitOut = & git -C $Worktree commit -m $Message 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "worktree commit failed: $($commitOut.Trim())" }
         return @(& git -C $Worktree rev-parse HEAD)[0]
     }
 
@@ -1112,14 +1140,6 @@ Describe 'light-cycle stop' {
         $r.Json.error | Should -BeExactly 'reason required'
     }
 
-    Context 'not implemented' {
-        It 'merge is not implemented' {
-            $repo = New-TestRepo
-            $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', 'x') -WorkingDirectory $repo
-            $r.ExitCode | Should -Be 1
-            $r.Json.error | Should -BeExactly 'not implemented: merge'
-        }
-    }
 }
 
 Describe 'light-cycle verdict' {
@@ -2222,5 +2242,644 @@ Describe 'light-cycle test' {
         } finally {
             Exit-WorkLock -Path $lock
         }
+    }
+}
+
+Describe 'light-cycle merge' {
+    function script:New-MergeFilesJson {
+        param([string[]]$Primary, [bool]$Changelog = $false)
+        $items = ($Primary | ForEach-Object { '"' + $_ + '"' }) -join ','
+        $flag = if ($Changelog) { 'true' } else { 'false' }
+        return "{`"primary`":[$items],`"test`":`"pwsh -NoProfile -Command exit 0`",`"changelog`":$flag}"
+    }
+
+    function script:New-MergeRun {
+        param(
+            [string]$Step,
+            [string]$RunId,
+            [string]$Family,
+            [string]$Commit,
+            [object]$Verdict
+        )
+        return @{
+            step          = $Step
+            runId         = $RunId
+            ok            = $true
+            error         = $null
+            agent         = 'cursor'
+            model         = 'm'
+            family        = $Family
+            commit        = $Commit
+            verdict       = $Verdict
+            checklistHash = $null
+            filesHash     = $null
+            at            = '2026-12-09T22:00:00Z'
+        }
+    }
+
+    function script:New-NumberedText([int]$Count) {
+        $sb = [System.Text.StringBuilder]::new()
+        for ($i = 1; $i -le $Count; $i++) {
+            [void]$sb.Append("line $i`n")
+        }
+        return $sb.ToString()
+    }
+
+    function script:Add-TrackedFile {
+        param($Repo, $RelativePath, $Content, $Message = 'main')
+        $target = Join-Path $Repo ($RelativePath.Replace('/', [IO.Path]::DirectorySeparatorChar))
+        $parent = Split-Path -Parent $target
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+        }
+        if ($Content -is [byte[]]) {
+            [IO.File]::WriteAllBytes($target, $Content)
+        } else {
+            [IO.File]::WriteAllText($target, [string]$Content, [Text.UTF8Encoding]::new($false))
+        }
+        & git -C $Repo add -- $RelativePath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git add failed: $RelativePath" }
+        $out = & git -C $Repo commit -m $Message 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "commit failed: $($out.Trim())" }
+    }
+
+    function script:Initialize-MergeReady {
+        param(
+            [Parameter(Mandatory)][string]$Repo,
+            [Parameter(Mandatory)][string]$Name,
+            [Parameter(Mandatory)][string]$FilesJson,
+            [scriptblock]$Change,
+            [scriptblock]$EditCycle
+        )
+        $on = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        if ($on -cne 'main') { throw "expected main, on $on" }
+        $base = (@(& git -C $Repo rev-parse main)[0]).Trim().ToLowerInvariant()
+        & git -C $Repo branch "fix/$Name" main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "branch fix/$Name failed" }
+        $work = Join-Path $Repo ".xagent/light-cycle/$Name"
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        $checklist = "# Fix the status line`n"
+        [IO.File]::WriteAllText((Join-Path $work 'checklist.md'), $checklist, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $work 'files.json'), $FilesJson, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo checkout "fix/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "checkout fix/$Name failed" }
+        try {
+            if ($Change) {
+                & $Change $Repo
+            } else {
+                Add-WorktreeCommit -Worktree $Repo | Out-Null
+            }
+        } finally {
+            & git -C $Repo checkout main 2>&1 | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'checkout main failed' }
+        $tip = (@(& git -C $Repo rev-parse "fix/$Name")[0]).Trim().ToLowerInvariant()
+        & git -C $Repo branch "xagent/lc-$Name-w" "fix/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worker branch failed' }
+        $cycle = New-CycleBase
+        $cycle.name = $Name
+        $cycle.branch = "fix/$Name"
+        $cycle.baseSha = $base
+        $cycle.phase = 'diff-review'
+        $cycle.title = 'Fix the status line'
+        $cycle.approved = @{
+            checklistHash = (Get-FileHash -LiteralPath (Join-Path $work 'checklist.md') -Algorithm SHA256).Hash.ToLowerInvariant()
+            filesHash     = (Get-FileHash -LiteralPath (Join-Path $work 'files.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            quote         = 'yes'
+            at            = '2026-12-09T22:00:00Z'
+        }
+        $cycle.counters = @{ checklistReviews = 1; workerRuns = 1; diffReviews = 1; tests = 1 }
+        $cycle.runs = @(
+            (New-MergeRun -Step 'worker' -RunId "lc-$Name-w" -Family 'composer' -Commit $tip -Verdict $null)
+            (New-MergeRun -Step 'diff-review' -RunId "lc-$Name-d1" -Family 'deepseek' -Commit $tip -Verdict 'clean')
+        )
+        $cycle.tests = @(@{
+            commit   = $tip
+            status   = 'ran'
+            exitCode = 0
+            at       = '2026-12-09T22:00:00Z'
+        })
+        if ($EditCycle) { & $EditCycle $cycle }
+        Write-CycleFixture -Repo $Repo -CycleName $Name -Cycle $cycle
+        return [pscustomobject]@{ Tip = $tip; Base = $base; Work = $work }
+    }
+
+    function script:Invoke-MergeCommand {
+        param($Repo, $Name)
+        return Invoke-LightCycle @('merge', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo
+    }
+
+    function script:Assert-MergeStopped {
+        param($Result, $Repo, $Name, [string]$ErrorText)
+        $Result.ExitCode | Should -Be 1
+        $Result.Json.ok | Should -BeFalse
+        $Result.Json.error | Should -BeExactly $ErrorText
+        $cycle = Read-TestCycle $Repo $Name
+        $cycle.phase | Should -Be 'stopped'
+        $cycle.stop.reason | Should -BeExactly $ErrorText
+    }
+
+    function script:Assert-MergeSucceeded {
+        param($Result, $Repo, $Name)
+        $Result.ExitCode | Should -Be 0
+        $Result.Json.ok | Should -BeTrue
+        $Result.Json.phase | Should -Be 'merged'
+        $Result.Json.name | Should -Be $Name
+        $head = @(& git -C $Repo rev-parse HEAD)[0]
+        $Result.Json.mergeSha | Should -Be $head
+        & git -C $Repo show-ref --verify --quiet "refs/heads/fix/$Name" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        & git -C $Repo show-ref --verify --quiet "refs/heads/xagent/lc-$Name-w" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $cycle = Read-TestCycle $Repo $Name
+        $cycle.phase | Should -Be 'merged'
+        $cycle.stop | Should -BeNullOrEmpty
+    }
+
+    function script:Write-MergeShell {
+        param($Repo, $Name, $Phase = 'diff-review')
+        $obj = New-CycleBase
+        $obj.name = $Name
+        $obj.branch = "fix/$Name"
+        $obj.phase = $Phase
+        $main = @(& git -C $Repo rev-parse main)[0]
+        $obj.baseSha = $main.Trim().ToLowerInvariant()
+        Write-CycleFixture -Repo $Repo -CycleName $Name -Cycle $obj
+    }
+
+    It 'refuses when the phase is not diff-review without rewriting cycle.json' {
+        $repo = New-TestRepo
+        $name = 'm-phase'
+        Write-MergeShell $repo $name 'executing'
+        $path = Join-Path $repo ".xagent/light-cycle/$name/cycle.json"
+        $before = [IO.File]::ReadAllBytes($path)
+        $r = Invoke-MergeCommand $repo $name
+        $after = [IO.File]::ReadAllBytes($path)
+        [Convert]::ToBase64String($before) | Should -Be ([Convert]::ToBase64String($after))
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'merge check 1: phase is executing'
+        (Read-TestCycle $repo $name).phase | Should -Be 'executing'
+    }
+
+    It 'refuses when not on main' {
+        $repo = New-TestRepo
+        $name = 'm-main'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) | Out-Null
+        & git -C $repo checkout -b side 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'checkout side failed' }
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 1: not on main'
+    }
+
+    It 'refuses when a merge is in progress' {
+        $repo = New-TestRepo
+        $name = 'm-mrg'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'README.md' -Content "fix-side`n" -Message 'fix readme' | Out-Null
+        } | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'README.md'), "main-side`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main readme' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'main commit failed' }
+        & git -C $repo merge --no-commit "fix/$name" 2>&1 | Out-Null
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'expected MERGE_HEAD' }
+        $conflicts = @(& git -C $repo diff --name-only --diff-filter=U)
+        if (@($conflicts | Where-Object { $_ }).Count -eq 0) { throw 'expected a conflicting merge' }
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 1: a merge is in progress'
+    }
+
+    It 'refuses when the working tree is not clean' {
+        $repo = New-TestRepo
+        $name = 'm-dirty'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'README.md'), "dirty`n", [Text.UTF8Encoding]::new($false))
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 1: working tree is not clean'
+    }
+
+    It 'refuses when the checklist changed since approve' {
+        $repo = New-TestRepo
+        $name = 'm-hash'
+        $ctx = Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt'))
+        Add-Content -LiteralPath (Join-Path $ctx.Work 'checklist.md') -Value 'edited' -Encoding utf8
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 2: checklist or files changed since approve'
+    }
+
+    It 'refuses when the last diff review is not clean' {
+        $repo = New-TestRepo
+        $name = 'm-find'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.runs[1].verdict = 'findings'
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 3: no clean diff review on the fix tip'
+    }
+
+    It 'refuses when the diff review commit is not the fix tip' {
+        $repo = New-TestRepo
+        $name = 'm-old'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.runs[1].commit = $Cycle.baseSha
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 3: no clean diff review on the fix tip'
+    }
+
+    It 'refuses a same-family diff review edited into cycle.json' {
+        $repo = New-TestRepo
+        $name = 'm-fam'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.runs[1].family = 'composer'
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 3: diff review family matches a worker'
+    }
+
+    It 'refuses a test result on an older commit' {
+        $repo = New-TestRepo
+        $name = 'm-told'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.tests[0].commit = $Cycle.baseSha
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 4: no passing test on the fix tip'
+    }
+
+    It 'refuses a failed test on the fix tip' {
+        $repo = New-TestRepo
+        $name = 'm-fail'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.tests[0].exitCode = 1
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 4: no passing test on the fix tip'
+    }
+
+    It 'refuses a path outside the envelope' {
+        $repo = New-TestRepo
+        $name = 'm-out'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'other/notes.txt' -Content "nope`n" -Message 'notes' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: path outside the envelope: other/notes.txt'
+    }
+
+    It 'refuses a binary file that is not primary' {
+        $repo = New-TestRepo
+        $name = 'm-binno'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md')) -Change {
+            param($Tree)
+            [IO.File]::WriteAllBytes((Join-Path $Tree 'bin.dat'), [byte[]](97, 0, 98))
+            & git -C $Tree add -- bin.dat 2>&1 | Out-Null
+            & git -C $Tree commit -m 'binary' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'binary commit failed' }
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: binary file not in primary: bin.dat'
+    }
+
+    It 'accepts a binary file in primary' {
+        $repo = New-TestRepo
+        $name = 'm-binok'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('bin.dat')) -Change {
+            param($Tree)
+            [IO.File]::WriteAllBytes((Join-Path $Tree 'bin.dat'), [byte[]](97, 0, 98))
+            & git -C $Tree add -- bin.dat 2>&1 | Out-Null
+            & git -C $Tree commit -m 'binary' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'binary commit failed' }
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeSucceeded $r $repo $name
+    }
+
+    It 'accepts a test file beside a primary file at the root and under tests' {
+        $repo = New-TestRepo
+        $name = 'm-envok'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('app.txt')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'app.txt' -Content "app`n" -Message 'app' -ExtraFiles @{
+                'test_app.ps1'       = "check`n"
+                'tests/test_app.ps1' = "check`n"
+            } | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeSucceeded $r $repo $name
+    }
+
+    It 'refuses a test file in an unrelated folder' {
+        $repo = New-TestRepo
+        $name = 'm-unrel'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('src/app.txt')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'src/app.txt' -Content "app`n" -Message 'app' -ExtraFiles @{
+                'lib/test_app.ps1' = "check`n"
+            } | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: path outside the envelope: lib/test_app.ps1'
+    }
+
+    It 'classifies test file names' {
+        . (Get-LightCycleFunctionScript -Name @('ConvertTo-CycleRepoPath', 'Test-CycleTestFileName'))
+        foreach ($path in @(
+            'src/UserTest.java', 'src/FooTests.cs', 'Test.ps1', 'tests.py',
+            'test_a.py', 'a_test.go', 'a.spec.ts', 'a.Tests.ps1'
+        )) {
+            Test-CycleTestFileName $path | Should -BeTrue
+        }
+        foreach ($path in @('src/greatest.ps1', 'contests.py', 'latest.txt', 'README.md')) {
+            Test-CycleTestFileName $path | Should -BeFalse
+        }
+    }
+
+    It 'refuses greatest.ps1 beside a primary file' {
+        $repo = New-TestRepo
+        $name = 'm-great'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('src/app.ps1')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'src/greatest.ps1' -Content "nope`n" -Message 'great' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: path outside the envelope: src/greatest.ps1'
+    }
+
+    It 'refuses an envelope over 200 lines' {
+        $repo = New-TestRepo
+        $name = 'm-lines'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('app.txt')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'test_app.ps1' -Content (New-NumberedText 201) -Message 'lines' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 6: envelope has 201 changed lines (max 200)'
+    }
+
+    It 'refuses when changelog is true and CHANGELOG.md did not change' {
+        $repo = New-TestRepo
+        $name = 'm-nochg'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('app.txt') -Changelog $true) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'app.txt' -Content "app`n" -Message 'app' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 7: CHANGELOG.md did not change'
+    }
+
+    It 'refuses CHANGELOG.md when changelog is false and it is not primary' {
+        $repo = New-TestRepo
+        $name = 'm-clno'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'CHANGELOG.md' -Content "log`n" -Message 'log' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: path outside the envelope: CHANGELOG.md'
+    }
+
+    It 'accepts CHANGELOG.md when changelog is true' {
+        $repo = New-TestRepo
+        $name = 'm-clok'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md') -Changelog $true) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'CHANGELOG.md' -Content "log`n" -Message 'log' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeSucceeded $r $repo $name
+    }
+
+    It 'refuses a guard path' {
+        $repo = New-TestRepo
+        $name = 'm-guard'
+        Add-TrackedFile $repo 'skills/light-cycle/SKILL.md' "guard`n" 'guard'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('skills/light-cycle/SKILL.md')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'skills/light-cycle/SKILL.md' -Content "changed`n" -Message 'edit guard' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 8: guard path: skills/light-cycle/SKILL.md'
+    }
+
+    It 'refuses a diff over 600 lines' {
+        $repo = New-TestRepo
+        $name = 'm-diff'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('app.txt')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'app.txt' -Content (New-NumberedText 601) -Message 'big' | Out-Null
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 9: diff has 601 changed lines (max 600)'
+    }
+
+    It 'refuses when a feature verdict was recorded' {
+        $repo = New-TestRepo
+        $name = 'm-feat'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $feature = New-MergeRun -Step 'checklist-review' -RunId "lc-$($Cycle.name)-c1" -Family 'deepseek' -Commit $Cycle.baseSha -Verdict 'feature'
+            $Cycle.runs = @($feature) + @($Cycle.runs)
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 10: a feature verdict was recorded'
+    }
+
+    It 'refuses when workerRuns is over its cap' {
+        $repo = New-TestRepo
+        $name = 'm-wcap'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) -EditCycle {
+            param($Cycle)
+            $Cycle.counters.workerRuns = 4
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 10: workerRuns over its cap'
+    }
+
+    It 'accepts a rename when both paths are primary' {
+        $repo = New-TestRepo
+        $name = 'm-renok'
+        Add-TrackedFile $repo 'old.txt' "alpha`n" 'old'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('old.txt', 'new.txt')) -Change {
+            param($Tree)
+            & git -C $Tree mv -- old.txt new.txt 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git mv failed' }
+            & git -C $Tree commit -m 'rename' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'rename commit failed' }
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeSucceeded $r $repo $name
+    }
+
+    It 'refuses a rename whose old path is not primary' {
+        $repo = New-TestRepo
+        $name = 'm-renno'
+        Add-TrackedFile $repo 'old.txt' "alpha`n" 'old'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('new.txt')) -Change {
+            param($Tree)
+            & git -C $Tree mv -- old.txt new.txt 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git mv failed' }
+            & git -C $Tree commit -m 'rename' 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'rename commit failed' }
+        } | Out-Null
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 5: path outside the envelope: old.txt'
+    }
+
+    It 'stops on a merge conflict and leaves main unchanged' {
+        $repo = New-TestRepo
+        $name = 'm-conf'
+        Initialize-MergeReady -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('README.md')) -Change {
+            param($Tree)
+            Add-WorktreeCommit -Worktree $Tree -RelativePath 'README.md' -Content "fix-side`n" -Message 'fix readme' | Out-Null
+        } | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'README.md'), "main-side`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main readme' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'main commit failed' }
+        $before = @(& git -C $repo rev-parse HEAD)[0]
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge conflict in README.md'
+        @(& git -C $repo rev-parse HEAD)[0] | Should -Be $before
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'refuses when the repo lock is held' {
+        $repo = New-TestRepo
+        $name = 'm-rlock'
+        Write-MergeShell $repo $name
+        $lock = Join-Path $repo '.xagent/work.lock'
+        Enter-WorkLock -Path $lock -Busy 'x'
+        try {
+            $r = Invoke-MergeCommand $repo $name
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'another session is working in this repo'
+            (Read-TestCycle $repo $name).phase | Should -Be 'diff-review'
+        } finally {
+            Exit-WorkLock -Path $lock
+        }
+    }
+
+    It 'refuses when the cycle lock is held' {
+        $repo = New-TestRepo
+        $name = 'm-clock'
+        Write-MergeShell $repo $name
+        $lock = Join-Path $repo ".xagent/light-cycle/$name/.lock"
+        Enter-WorkLock -Path $lock -Busy 'x'
+        try {
+            $r = Invoke-MergeCommand $repo $name
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -BeExactly 'another session is working on this cycle'
+            (Read-TestCycle $repo $name).phase | Should -Be 'diff-review'
+        } finally {
+            Exit-WorkLock -Path $lock
+        }
+    }
+}
+
+Describe 'light-cycle end to end' {
+    BeforeAll {
+        $script:SavedDelegateScript = $env:XAGENT_DELEGATE_SCRIPT
+        $script:SavedFakeSandbox = $env:XAGENT_FAKE_SANDBOX
+        $script:FakeDelegate = (Resolve-Path (Join-Path $PSScriptRoot '../../feature/tests/fixtures/fake-delegate.ps1')).Path
+        $env:XAGENT_DELEGATE_SCRIPT = $script:FakeDelegate
+        Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+    }
+    AfterAll {
+        if ($null -eq $script:SavedDelegateScript) {
+            Remove-Item Env:XAGENT_DELEGATE_SCRIPT -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_DELEGATE_SCRIPT = $script:SavedDelegateScript
+        }
+        if ($null -eq $script:SavedFakeSandbox) {
+            Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_SANDBOX = $script:SavedFakeSandbox
+        }
+    }
+
+    function script:Invoke-CycleThroughTest {
+        param([string]$Repo, [string]$Name, [switch]$FixUp)
+        $files = '{"primary":["change.txt"],"test":"pwsh -NoProfile -Command exit 0","changelog":false}'
+        Start-LightCycle $Repo $Name | Out-Null
+        Write-ChecklistFiles -Repo $Repo -Name $Name -FilesJson $files
+        $c1 = New-FakeRun -Repo $Repo -TaskId "lc-$Name-c1" -Model $script:ReviewModel -ReviewText "VERDICT: clean" -Role 'readiness'
+        $r = Invoke-Record $Repo $Name 'checklist-review' $c1
+        if ($r.ExitCode -ne 0) { throw "c1: $($r.Raw)" }
+        $r = Invoke-LightCycle @('approve', '-Repo', $Repo, '-Name', $Name, '-Quote', 'yes') -WorkingDirectory $Repo
+        if ($r.ExitCode -ne 0) { throw "approve: $($r.Raw)" }
+        $wt = New-WorkerTree $Repo $Name
+        $tip = (@(Add-WorktreeCommit $wt 'worker change')[0]).Trim()
+        $w = New-FakeRun -Repo $Repo -TaskId "lc-$Name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+        $r = Invoke-Record $Repo $Name 'worker' $w
+        if ($r.ExitCode -ne 0) { throw "worker: $($r.Raw)" }
+        if ($FixUp) {
+            $d1 = New-FakeRun -Repo $Repo -TaskId "lc-$Name-d1" -Model $script:ReviewModel -BaseSha $tip -ReviewText "VERDICT: findings" -Role 'judge-c'
+            $r = Invoke-Record $Repo $Name 'diff-review' $d1
+            if ($r.ExitCode -ne 0) { throw "d1: $($r.Raw)" }
+            $tip = (@(Add-WorktreeCommit $wt 'fix-up')[0]).Trim()
+            $w2 = New-FakeRun -Repo $Repo -TaskId "lc-$Name-w" -Model $script:WorkerModel -Worktree $wt -Profile 'code' -Role 'worker'
+            $r = Invoke-Record $Repo $Name 'worker' $w2
+            if ($r.ExitCode -ne 0) { throw "worker2: $($r.Raw)" }
+            $d2 = New-FakeRun -Repo $Repo -TaskId "lc-$Name-d2" -Model $script:ReviewModel -BaseSha $tip -ReviewText "VERDICT: clean" -Role 'judge-c'
+            $r = Invoke-Record $Repo $Name 'diff-review' $d2
+            if ($r.ExitCode -ne 0) { throw "d2: $($r.Raw)" }
+        } else {
+            $d1 = New-FakeRun -Repo $Repo -TaskId "lc-$Name-d1" -Model $script:ReviewModel -BaseSha $tip -ReviewText "VERDICT: clean" -Role 'judge-c'
+            $r = Invoke-Record $Repo $Name 'diff-review' $d1
+            if ($r.ExitCode -ne 0) { throw "d1: $($r.Raw)" }
+        }
+        $r = Invoke-LightCycle @('test', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo
+        if ($r.ExitCode -ne 0) { throw "test: $($r.Raw)" }
+        if ($r.Json.passed -ne $true) { throw "test did not pass: $($r.Raw)" }
+    }
+
+    function script:Assert-EndToEndMerge {
+        param($Result, $Repo, $Name)
+        $Result.ExitCode | Should -Be 0
+        $Result.Json.ok | Should -BeTrue
+        $Result.Json.phase | Should -Be 'merged'
+        $Result.Json.name | Should -Be $Name
+        $head = @(& git -C $Repo rev-parse HEAD)[0]
+        $Result.Json.mergeSha | Should -Be $head
+        $parentLine = @(& git -C $Repo log -1 --format='%P')[0]
+        @($parentLine.Trim().Split(' ', [StringSplitOptions]::RemoveEmptyEntries)).Count | Should -Be 2
+        $body = (& git -C $Repo log -1 --format='%B' | Out-String).Trim()
+        $paras = @([regex]::Split($body, '\r?\n\s*\r?\n') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $paras[0].Trim() | Should -BeExactly "fix(${Name}): Fix the status line"
+        $paras[-1].Trim() | Should -BeExactly "Xagent-Cycle: $Name"
+        & git -C $Repo show-ref --verify --quiet "refs/heads/fix/$Name" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        & git -C $Repo show-ref --verify --quiet "refs/heads/xagent/lc-$Name-w" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        (Read-TestCycle $Repo $Name).phase | Should -Be 'merged'
+    }
+
+    It 'merges a clean cycle and deletes the fix branch' {
+        $repo = New-TestRepo
+        $name = 'e2e-clean'
+        Invoke-CycleThroughTest $repo $name
+        $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', $name) -WorkingDirectory $repo
+        Assert-EndToEndMerge $r $repo $name
+    }
+
+    It 'merges after a fix-up round' {
+        $repo = New-TestRepo
+        $name = 'e2e-fixup'
+        Invoke-CycleThroughTest $repo $name -FixUp
+        $r = Invoke-LightCycle @('merge', '-Repo', $repo, '-Name', $name) -WorkingDirectory $repo
+        Assert-EndToEndMerge $r $repo $name
+        $cycle = Read-TestCycle $repo $name
+        $cycle.counters.workerRuns | Should -Be 2
+        $cycle.counters.diffReviews | Should -Be 2
     }
 }
