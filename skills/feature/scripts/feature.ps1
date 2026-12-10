@@ -678,10 +678,11 @@ function Get-StatusTokens {
 function Invoke-StatusFeature {
     param([string]$Repository)
     $selected = Select-FeatureName $Repository
+    $openCycles = @(Get-OpenCycles -Repository $Repository | ForEach-Object { @{ name = [string]$_.name; phase = [string]$_.phase; branch = $_.branch } })
     if ($null -eq $selected) {
         $list = @(Get-FeatureList $Repository)
         $features = @($list | ForEach-Object { @{ name = $_.name; stage = [string]$_.stage } })
-        Out-FeatureOk @{ selected = $null; features = $features }
+        Out-FeatureOk @{ selected = $null; features = $features; openCycles = $openCycles }
         return
     }
 
@@ -734,6 +735,7 @@ function Invoke-StatusFeature {
         nextAction            = $nextAction
         warnings              = [string[]]@($warnings)
         features              = @()
+        openCycles            = $openCycles
     }
     Out-FeatureOk $out
 }

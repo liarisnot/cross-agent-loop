@@ -57,12 +57,13 @@ Run:
 feature.ps1 status -Repo <repo> -Cwd <current folder>
 ```
 
-If the user named a feature, pass that name too: `-Name <that name>`. Read `ok`, `selected`, `features`, `warnings`, and, when a feature is selected, `stage`, `phase`, `checkin`, `branch`, `treeClean`, `tasks`, `waitingOn`, `reviewRuns`, `diffTouchesRuleFiles`, `tokens`, `lastDecisions` and `nextAction`. This call applies [Active feature selection](#active-feature-selection). If it fails, show `error` and stop.
+If the user named a feature, pass that name too: `-Name <that name>`. Read `ok`, `selected`, `features`, `openCycles` (open light cycles: `name`, `phase`, `branch`), `warnings`, and, when a feature is selected, `stage`, `phase`, `checkin`, `branch`, `treeClean`, `tasks`, `waitingOn`, `reviewRuns`, `diffTouchesRuleFiles`, `tokens`, `lastDecisions` and `nextAction`. This call applies [Active feature selection](#active-feature-selection). If it fails, show `error` and stop.
 
 ### 3. Reconcile, or no feature
 
 If `selected` is `null`, skip `feature.ps1 reconcile`, then take the first match:
 
+0. If the request is to design a feature and `openCycles` is not empty, a light cycle blocks `new`: report each open cycle as the "a light cycle is open" rule in [Rules for every stage](#rules-for-every-stage) says, and stop. Ask nothing about the new feature first.
 1. If the request is to design a feature, read `stages/design.md` and follow it. It starts with `new`.
 2. If the request is only a status question, read `stages/status.md` and follow it.
 3. If `features` lists any feature whose stage is not `done` or `abandoned`, ask which one (by name, in plain words). Then run `feature.ps1 status -Repo <repo> -Name <that name>` and continue from this step.

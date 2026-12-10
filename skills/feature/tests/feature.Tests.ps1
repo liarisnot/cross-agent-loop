@@ -3114,6 +3114,30 @@ Describe 'feature.ps1 status' {
         $jn = Invoke-StatusOk $repo
         ($jn.features | Where-Object { $_.name -eq 'donef' }).stage | Should -Be 'done'
     }
+    It 'status lists open light cycles with no feature selected' {
+        $repo = New-TestRepo
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force $cycleDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $cycleDir 'cycle.json') -Value '{"name":"x","phase":"executing","branch":"fix/x"}' -NoNewline
+        $done = Join-Path $repo '.xagent/light-cycle/y'
+        New-Item -ItemType Directory -Force $done | Out-Null
+        Set-Content -LiteralPath (Join-Path $done 'cycle.json') -Value '{"name":"y","phase":"merged","branch":"fix/y"}' -NoNewline
+        $r = Invoke-Feature @('status', '-Repo', $repo) -WorkingDirectory $repo
+        Assert-FeatureOk $r
+        $r.Json.selected | Should -BeNullOrEmpty
+        @($r.Json.openCycles).Count | Should -Be 1
+        $r.Json.openCycles[0].name | Should -BeExactly 'x'
+        $r.Json.openCycles[0].phase | Should -BeExactly 'executing'
+        $r.Json.openCycles[0].branch | Should -BeExactly 'fix/x'
+    }
+
+    It 'status returns an empty openCycles list when no cycle is open' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('status', '-Repo', $repo) -WorkingDirectory $repo
+        Assert-FeatureOk $r
+        @($r.Json.openCycles).Count | Should -Be 0
+    }
+
     It 'status returns designDoc from feature.json' {
         $repo = New-TestRepo
         Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'alpha', '-DesignDoc', 'docs/design/x.md', '-Repo', $repo) -WorkingDirectory $repo)
