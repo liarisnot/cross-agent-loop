@@ -19,3 +19,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T20:56:42Z [resume] user: continue phase 9 on Cursor Composer/Grok and Gemini only (Cursor other-models pool exhausted); ir on cursor/grok-4.7-high, cd pinned to agy, style on cursor/composer-2.5
 - 2026-12-10T21:16:12Z [dismiss] style p9 #10: trim The Problem against the Overview — structural p7 set this section order; the Problem states the gaps the Goals answer
 - 2026-12-10T21:16:13Z [dismiss] style p9 #11: collapse non-goal Alternatives into a short list — house format keeps Pros/Cons/Reason for every entry (structural p7)
+- 2026-12-10T21:16:13Z [dismiss] style p9 #12: Type/Scope says Script or schema on every item — not so: prose, test and doc items carry their own labels
