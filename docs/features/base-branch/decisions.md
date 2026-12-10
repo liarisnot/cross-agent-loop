@@ -29,3 +29,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T22:14:46Z [stage] design-review -> plan
 - 2026-12-10T22:16:54Z [decision] plan review 1: implementation_readiness pinned to cursor/grok-4.7-high (Cursor other-models pool exhausted until 2026-12-14), as in design review phase 9
 - 2026-12-10T22:28:53Z [dismiss] comprehension p1 #1: name the .xagent brief path in the resolver brief — the design's step 2 names it exactly and the task file quotes that section
+- 2026-12-10T22:28:54Z [dismiss] comprehension p1 #2 (part): prose tasks' tests do not prove prose — feature-prose now runs the routing tests that read the description; the rest is checked by the lead's diff review
