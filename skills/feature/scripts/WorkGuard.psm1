@@ -170,6 +170,70 @@ function Get-RecordedBaseBranches {
     Write-Output $arr -NoEnumerate
 }
 
+# refs/heads only: a tag of the same name is not the branch.
+function Test-HeadRefExists {
+    param([string]$Repository, [string]$BranchName)
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$BranchName" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-FeatureSignedOff {
+    param([object]$Feature)
+    if ($null -eq $Feature) { return $false }
+    $gatesProp = $Feature.PSObject.Properties['gates']
+    if ($null -eq $gatesProp -or $null -eq $gatesProp.Value) { return $false }
+    return $null -ne $gatesProp.Value.PSObject.Properties['signed-off']
+}
+
+function Get-SignedOffSha {
+    param([object]$Feature)
+    if (-not (Test-FeatureSignedOff $Feature)) { return $null }
+    $gate = $Feature.gates.PSObject.Properties['signed-off'].Value
+    if ($null -eq $gate) { return $null }
+    $shaProp = $gate.PSObject.Properties['sha']
+    if ($null -eq $shaProp -or $null -eq $shaProp.Value) { return $null }
+    $sha = $shaProp.Value
+    if ($sha -isnot [string]) { return $null }
+    $sha = $sha.Trim()
+    if ([string]::IsNullOrWhiteSpace($sha)) { return $null }
+    return $sha
+}
+
+function Get-FeatureJsonNames {
+    param([string]$Repository, [string]$Ref)
+    $names = [System.Collections.Generic.List[string]]::new()
+    $paths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $Ref '--' 'docs/features')
+    foreach ($path in $paths) {
+        if ($path -isnot [string] -or [string]::IsNullOrWhiteSpace($path)) { continue }
+        if ($path -cmatch '^docs/features/([^/]+)/feature\.json$') {
+            [void]$names.Add($Matches[1])
+        }
+    }
+    return $names.ToArray()
+}
+
+function New-FeatureListRow {
+    param(
+        [string]$Repository,
+        [string]$Name,
+        [object]$Feature,
+        [string]$Stage
+    )
+    $base = Get-FeatureBase -Feature $Feature
+    $shippedToMain = $false
+    $sha = Get-SignedOffSha $Feature
+    if ($null -ne $sha) {
+        $shippedToMain = Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main'
+    }
+    return [pscustomobject]@{
+        name          = $Name
+        stage         = $Stage
+        base          = $base
+        shippedToMain = [bool]$shippedToMain
+        baseExists    = [bool](Test-HeadRefExists $Repository $base)
+    }
+}
+
 function Get-EffectiveStage {
     param(
         [string]$Repository,
@@ -179,59 +243,98 @@ function Get-EffectiveStage {
     if (-not $Feature) { return $null }
     $stored = [string]$Feature.stage
     if ($stored -eq 'abandoned') { return 'abandoned' }
-    $branch = "feature/$BranchName"
-    $isAncestor = Test-MergeBaseIsAncestor $Repository $branch 'main'
-    if ($null -eq $isAncestor) { return $stored }   # no main branch: nothing can be done yet
-    if ($isAncestor -and $Feature.gates.PSObject.Properties['signed-off']) {
+    $base = Get-FeatureBase -Feature $Feature
+    # A feature based on main cannot be done until refs/heads/main exists.
+    if ($base -ceq 'main' -and -not (Test-HeadRefExists $Repository 'main')) { return $stored }
+    $signed = Test-FeatureSignedOff $Feature
+    if (-not (Test-HeadRefExists $Repository "feature/$BranchName")) {
+        if ($signed) { return 'done' }
+        return $null
+    }
+    if (-not (Test-HeadRefExists $Repository $base)) {
+        if ($signed) {
+            $sha = Get-SignedOffSha $Feature
+            if ($null -ne $sha -and (Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main')) {
+                return 'done'
+            }
+            return 'base-missing'
+        }
+        return $stored
+    }
+    if ($signed -and (Test-CommitIsAncestor -Repository $Repository -Ancestor "feature/$BranchName" -Descendant $base)) {
         return 'done'
     }
     return $stored
 }
 
 function Get-FeatureList([string]$Repository) {
-    $result = @()
-    $fromBranch = @{}
-    foreach ($n in Get-FeatureBranchNames $Repository) {
+    $result = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+
+    foreach ($n in @(Get-FeatureBranchNames $Repository)) {
+        if ($n -isnot [string] -or [string]::IsNullOrWhiteSpace($n)) { continue }
         $feat = Get-FeatureJsonFromRef $Repository "feature/$n" $n
-        if ($feat) {
+        if (-not $feat) { continue }
+        $eff = Get-EffectiveStage $Repository $n $feat
+        if ($null -eq $eff) { continue }
+        [void]$result.Add((New-FeatureListRow $Repository $n $feat $eff))
+        [void]$seen.Add($n)
+    }
+
+    # -NoEnumerate returns the name array as one object; assign before unwrapping.
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseName in @($recordedBases)) {
+        if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
+        $fromBase = [System.Collections.Generic.List[object]]::new()
+        foreach ($n in @(Get-FeatureJsonNames $Repository $baseName)) {
+            if ($n -isnot [string] -or -not (Test-FeatureName $n)) { continue }
+            if ($seen.Contains($n)) { continue }
+            $feat = Get-FeatureJsonFromRef $Repository $baseName $n
+            if (-not $feat) { continue }
+            $recordBase = Get-FeatureBase -Feature $feat
+            if ($recordBase -cne $baseName) { continue }
+            if ([string]$feat.stage -ceq 'abandoned') { continue }
+            if (-not (Test-FeatureSignedOff $feat)) { continue }
             $eff = Get-EffectiveStage $Repository $n $feat
-            $stage = if ($null -ne $eff) { $eff } else { [string]$feat.stage }
-            $result += [pscustomobject]@{
-                name  = $n
-                stage = $stage
-            }
-            $fromBranch[$n] = $true
+            if ($null -eq $eff) { continue }
+            [void]$fromBase.Add((New-FeatureListRow $Repository $n $feat $eff))
+            [void]$seen.Add($n)
+        }
+        foreach ($row in @($fromBase | Sort-Object { $_.name })) {
+            if ($null -eq $row) { continue }
+            [void]$result.Add($row)
         }
     }
-    & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        $treeLines = @(& git -C $Repository 'ls-tree' '--name-only' 'main' 'docs/features/' 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $treeLines.Count -gt 0) {
-            $fromMain = @()
-            foreach ($line in $treeLines) {
-                if ([string]::IsNullOrWhiteSpace($line)) { continue }
-                $leaf = $line.TrimEnd('/')
-                if ($leaf -match '^docs/features/(.+)$') { $leaf = $Matches[1] }
-                $n = ($leaf -split '/')[ -1]
-                if (-not (Test-FeatureName $n)) { continue }
-                if ($fromBranch.ContainsKey($n)) { continue }
-                $feat = Get-FeatureJsonFromRef $Repository 'main' $n
-                if (-not $feat) { continue }
-                if (-not $feat.PSObject.Properties['gates']) { continue }
-                if ([string]$feat.stage -eq 'abandoned') { continue }
-                if (-not $feat.gates.PSObject.Properties['signed-off']) { continue }
-                $fromMain += [pscustomobject]@{ name = $n; stage = 'done' }
-            }
-            if ($fromMain.Count -gt 0) {
-                $result += @($fromMain | Sort-Object { $_.name })
-            }
+
+    if (Test-HeadRefExists $Repository 'main') {
+        $fromMain = [System.Collections.Generic.List[object]]::new()
+        foreach ($n in @(Get-FeatureJsonNames $Repository 'main')) {
+            if ($n -isnot [string] -or -not (Test-FeatureName $n)) { continue }
+            if ($seen.Contains($n)) { continue }
+            $feat = Get-FeatureJsonFromRef $Repository 'main' $n
+            if (-not $feat) { continue }
+            $null = Get-FeatureBase -Feature $feat
+            if (-not $feat.PSObject.Properties['gates']) { continue }
+            if ([string]$feat.stage -eq 'abandoned') { continue }
+            if (-not $feat.gates.PSObject.Properties['signed-off']) { continue }
+            $eff = Get-EffectiveStage $Repository $n $feat
+            if ($null -eq $eff) { continue }
+            [void]$fromMain.Add((New-FeatureListRow $Repository $n $feat $eff))
+            [void]$seen.Add($n)
+        }
+        foreach ($row in @($fromMain | Sort-Object { $_.name })) {
+            if ($null -eq $row) { continue }
+            [void]$result.Add($row)
         }
     }
-    return $result
+
+    return $result.ToArray()
 }
 
 function Get-InProgressFeatures([string]$Repository) {
-    return @(Get-FeatureList $Repository | Where-Object { $_.stage -ne 'done' -and $_.stage -ne 'abandoned' })
+    return @(Get-FeatureList $Repository | Where-Object {
+            $_.stage -ne 'done' -and $_.stage -ne 'abandoned' -and $_.stage -ne 'base-missing'
+        })
 }
 
 function Test-FeatureName([string]$n) {
