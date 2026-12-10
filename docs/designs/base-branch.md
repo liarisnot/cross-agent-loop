@@ -1,7 +1,7 @@
 # `base-branch`: features and briefs on a long-lived branch, delivered to `main` in tested increments
 
 *   **Author:** Eugene Chin
-*   **Status:** Draft
+*   **Status:** Approved
 *   **Date:** 2026-12-10
 *   **Brief:** [`docs/briefs/base-branch.md`](../briefs/base-branch.md) (approved 2026-12-10, two lens rounds)
 
