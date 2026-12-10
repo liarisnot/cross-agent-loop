@@ -17,6 +17,7 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 - `feature.ps1 new` and `finish` refuse while a light cycle is open or another session holds the repo's work lock.
 - `feature`'s and `brainstorm`'s skill text route `small fix: X` to `light-cycle`; an approved brainstorm brief records a route line when the idea fits a light cycle.
 - `bench.py usage` groups light-cycle runs.
+- `feature.ps1 status` lists open light cycles (`openCycles`), and `feature` reports them before asking anything about a new design.
 
 ## [0.3.0] - 2026-12-06
 
