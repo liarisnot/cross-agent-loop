@@ -40,8 +40,8 @@
           "delegateTaskId": "base-branch-schemas"
         },
         {
-          "id": "base-readers",
-          "title": "Base-aware readers: base, ancestry, recorded bases, stage, list",
+          "id": "base-prims",
+          "title": "Base helpers, recorded-base discovery and the base-branch fixture",
           "dependsOn": [
             "schemas"
           ],
@@ -50,10 +50,25 @@
             "skills/feature/tests/WorkGuard.Tests.ps1",
             "skills/feature/tests/TestHelpers.ps1"
           ],
-          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard base*\", \"WorkGuard repository*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard base helpers*\", \"WorkGuard base recorded*\", \"WorkGuard base fixture*\", \"WorkGuard repository*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
           "profile": "code-hard",
-          "brief": "Per docs/designs/base-branch.md sections Records, Done shipped and base missing, the site table definition of a recorded base branch, and file 1: add Get-FeatureBase, Test-CommitIsAncestor and Get-RecordedBaseBranches to WorkGuard.psm1; rewrite Get-EffectiveStage to the pseudocode (base-missing, missing feature ref, signed-off.sha for shippedToMain); Get-InProgressFeatures excludes base-missing; Get-FeatureList reads docs/features/ on every recorded base branch (only records whose Get-FeatureBase is that branch, today's signed-off and not-abandoned filter), dedups feature/* tip > base branch > main, and adds base, shippedToMain and baseExists to rows; an invalid base value throws 'invalid base <value>'. Reads use git ls-tree and git show through Invoke-GitRepo, as Get-FeatureJsonFromRef does. Add to TestHelpers.ps1 a helper New-BaseBranchRepo that builds a repo with main, a base branch auto-reviewer with main merged in, and options for a finished feature on it (branch kept or deleted), a brief-only base branch, and a delivered base. Tests in new Describes 'WorkGuard base ...' in WorkGuard.Tests.ps1: each pseudocode row, recorded-base discovery (brief-only branch, deleted feature branch, delivered base still recorded while it exists), Test-CommitIsAncestor with a missing sha, and that a repo with no base gives today's results. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'. Pin the helper exactly: New-BaseBranchRepo [-FinishedFeature] [-KeepFeatureBranch] [-BriefOnly] [-Delivered] [-HandMerged] [-NoFf] returns the repo path; it always creates main and auto-reviewer with main merged in; -FinishedFeature adds a signed-off feature 'queue' with base auto-reviewer finished into it (feature/queue deleted unless -KeepFeatureBranch); -BriefOnly commits docs/briefs/scoring.md with the line 'Base: auto-reviewer' and no feature.json; -Delivered merges auto-reviewer into main --no-ff with the trailer 'Xagent-Delivery: base=auto-reviewer sha=<tip>'; -HandMerged merges it with no trailer (fast-forward, or --no-ff with -NoFf). Callers add worktrees and dirty trees in their own tests. Later tasks cannot edit TestHelpers.ps1, so get this right here.",
-          "delegateTaskId": "base-branch-base-readers"
+          "brief": "Part 1 of base-readers (split along the seam between read primitives and the stage/list rewrite). Per docs/designs/base-branch.md sections Records, the site table definition of a recorded base branch, and file 1: add Get-FeatureBase, Test-CommitIsAncestor and Get-RecordedBaseBranches to WorkGuard.psm1, and New-BaseBranchRepo to TestHelpers.ps1 exactly as pinned in the task file. Do not change Get-EffectiveStage, Get-FeatureList or Get-InProgressFeatures. Tests in Describes 'WorkGuard base helpers', 'WorkGuard base recorded' and 'WorkGuard base fixture'. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-base-prims"
+        },
+        {
+          "id": "base-stage",
+          "title": "Base-aware Get-EffectiveStage, Get-FeatureList and in-progress list",
+          "dependsOn": [
+            "base-prims"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard base stage*\", \"WorkGuard base list*\", \"WorkGuard repository*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Part 2 of base-readers. Per docs/designs/base-branch.md section Done, shipped and base missing and file 1: rewrite Get-EffectiveStage to the pseudocode, make Get-FeatureList read recorded base branches with the dedup order and the row fields, and exclude base-missing from Get-InProgressFeatures, using part 1's helpers and fixture (TestHelpers.ps1 is out of scope). Tests in Describes 'WorkGuard base stage' and 'WorkGuard base list'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-base-stage"
         }
       ]
     },
@@ -66,7 +81,7 @@
           "id": "resolver",
           "title": "Resolve-BaseBranch and Resolve-MergeTarget",
           "dependsOn": [
-            "base-readers"
+            "base-stage"
           ],
           "files": [
             "skills/feature/scripts/WorkGuard.psm1",
