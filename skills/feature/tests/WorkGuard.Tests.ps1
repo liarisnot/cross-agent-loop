@@ -61,10 +61,13 @@ Describe 'WorkGuard repository' {
             'Test-TreeClean'
             'Get-FeatureBranchNames'
             'Get-FeatureJsonFromRef'
+            'Get-FeatureBase'
             'Test-MergeBaseIsAncestor'
+            'Test-CommitIsAncestor'
             'Get-EffectiveStage'
             'Get-FeatureList'
             'Get-InProgressFeatures'
+            'Get-RecordedBaseBranches'
             'Test-FeatureName'
             'Normalize-ScopePath'
             'Convert-ScopeGlobToRegex'
@@ -360,5 +363,301 @@ Describe 'WorkGuard cycle name' {
         Test-CycleName 'Abc' | Should -BeFalse
         Test-CycleName '' | Should -BeFalse
         Test-CycleName $null | Should -BeFalse
+    }
+}
+
+Describe 'WorkGuard base helpers' {
+    It 'returns main when base is absent' {
+        Get-FeatureBase -Feature ([pscustomobject]@{ name = 'queue' }) | Should -Be 'main'
+    }
+
+    It 'returns the base string when it matches the pattern' {
+        Get-FeatureBase -Feature ([pscustomobject]@{ base = 'auto-reviewer' }) | Should -Be 'auto-reviewer'
+    }
+
+    It 'throws invalid base <Value>' -ForEach @(
+        @{ Value = 'Auto/../x' }
+        @{ Value = 'main' }
+        @{ Value = 'feature/x' }
+        @{ Value = 'AUTO.lock' }
+        @{ Value = 42 }
+    ) {
+        $feature = [pscustomobject]@{ base = $Value }
+        $thrown = $null
+        try {
+            Get-FeatureBase -Feature $feature
+        } catch {
+            $thrown = $_.Exception.Message
+        }
+        $thrown | Should -Be "invalid base $Value"
+    }
+
+    It 'keeps the schema base pattern' {
+        $schemaPath = Join-Path $PSScriptRoot '../schemas/feature.schema.json'
+        $schema = Get-Content -Raw -LiteralPath $schemaPath | ConvertFrom-Json
+        $pattern = & (Get-Module WorkGuard) { $script:FeatureBasePattern }
+        $pattern | Should -BeExactly $schema.properties.base.pattern
+    }
+
+    It 'is true when the ancestor commit is an ancestor of the descendant' {
+        $repo = New-TestRepo
+        & git -C $repo switch -c side 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'side.txt'), "side`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add side.txt 2>&1 | Out-Null
+        & git -C $repo commit -m 'side' 2>&1 | Out-Null
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'side' | Should -BeTrue
+    }
+
+    It 'is false when the ancestor commit is not an ancestor of the descendant' {
+        $repo = New-TestRepo
+        & git -C $repo switch -c side 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'side.txt'), "side`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add side.txt 2>&1 | Out-Null
+        & git -C $repo commit -m 'side' 2>&1 | Out-Null
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'side' -Descendant 'main' | Should -BeFalse
+    }
+
+    It 'is true when both sides are the same commit' {
+        $repo = New-TestRepo
+        $sha = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Test-CommitIsAncestor -Repository $repo -Ancestor $sha -Descendant $sha | Should -BeTrue
+    }
+
+    It 'is false when the ancestor does not resolve' {
+        $repo = New-TestRepo
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'no-such-ancestor' -Descendant 'main' | Should -BeFalse
+    }
+
+    It 'is false when the descendant does not resolve' {
+        $repo = New-TestRepo
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'no-such-descendant' | Should -BeFalse
+    }
+
+    It 'is false when neither side resolves' {
+        $repo = New-TestRepo
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'no-such-ancestor' -Descendant 'no-such-descendant' | Should -BeFalse
+    }
+}
+
+Describe 'WorkGuard base recorded' {
+    It 'returns auto-reviewer from the brief on that branch' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('auto-reviewer')
+    }
+
+    It 'returns auto-reviewer from a Base line only on main while the branch exists' {
+        $repo = New-TestRepo
+        & git -C $repo branch auto-reviewer main 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'scoring.md'), "Base: auto-reviewer`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add docs/briefs/scoring.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'brief on main' 2>&1 | Out-Null
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('auto-reviewer')
+    }
+
+    It 'returns auto-reviewer from a finished feature whose branch was deleted' {
+        $repo = New-BaseBranchRepo -FinishedFeature
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('auto-reviewer')
+    }
+
+    It 'returns auto-reviewer after the base is delivered' {
+        $repo = New-BaseBranchRepo -FinishedFeature -Delivered
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('auto-reviewer')
+    }
+
+    It 'does not return a delivered base after the branch is deleted' {
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('auto-reviewer')
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @()
+    }
+
+    It 'a Base: main brief adds nothing' {
+        $repo = New-TestRepo
+        & git -C $repo branch other 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $body = "- Base: other`nBase:  other`nBase: main`nBase: other `n"
+        [IO.File]::WriteAllText((Join-Path $dir 'scoring.md'), $body, [Text.UTF8Encoding]::new($false))
+        & git -C $repo add docs/briefs/scoring.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'brief main' 2>&1 | Out-Null
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @()
+    }
+
+    It 'a repo with no records returns an empty array' {
+        $repo = New-TestRepo
+        $got = Get-RecordedBaseBranches -Repository $repo
+        $got -is [System.Array] | Should -BeTrue
+        @($got).Count | Should -Be 0
+    }
+
+    It 'returns two bases in ordinal order' {
+        $repo = New-TestRepo
+        & git -C $repo branch alpha 2>&1 | Out-Null
+        & git -C $repo branch zeta 2>&1 | Out-Null
+        & git -C $repo switch -c feature/queue 2>&1 | Out-Null
+        $featDir = Join-Path $repo 'docs/features/queue'
+        New-Item -ItemType Directory -Force -Path $featDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $featDir 'feature.json'), "{`"base`":`"zeta`"}`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add docs/features/queue/feature.json 2>&1 | Out-Null
+        & git -C $repo commit -m 'tip base' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        $briefDir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $briefDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $briefDir 'alpha.md'), "Base: alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add docs/briefs/alpha.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'brief alpha' 2>&1 | Out-Null
+        $got = Get-RecordedBaseBranches -Repository $repo
+        @($got) | Should -Be @('alpha', 'zeta')
+    }
+
+    It 'propagates invalid base from a feature tip' {
+        $repo = New-TestRepo
+        & git -C $repo switch -c feature/bad 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/features/bad'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'feature.json'), "{`"base`":`"main`"}`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add docs/features/bad/feature.json 2>&1 | Out-Null
+        & git -C $repo commit -m 'bad base' 2>&1 | Out-Null
+        $thrown = $null
+        try { Get-RecordedBaseBranches -Repository $repo } catch { $thrown = $_.Exception.Message }
+        $thrown | Should -Be 'invalid base main'
+    }
+}
+
+Describe 'WorkGuard base fixture' {
+    It 'leaves HEAD on main with a clean tree in every mode' {
+        $modes = @(
+            @{}
+            @{ BriefOnly = $true }
+            @{ FinishedFeature = $true }
+            @{ FinishedFeature = $true; KeepFeatureBranch = $true }
+            @{ Delivered = $true }
+            @{ BriefOnly = $true; Delivered = $true }
+            @{ FinishedFeature = $true; Delivered = $true }
+            @{ HandMerged = $true }
+            @{ HandMerged = $true; NoFf = $true }
+            @{ NoFf = $true }
+            @{ KeepFeatureBranch = $true }
+        )
+        foreach ($mode in $modes) {
+            $repo = New-BaseBranchRepo @mode
+            $head = @(& git -C $repo rev-parse --abbrev-ref HEAD)[0]
+            $head | Should -Be 'main'
+            $dirty = @(& git -C $repo status --porcelain)
+            @($dirty | Where-Object { $_ }).Count | Should -Be 0
+        }
+    }
+
+    It 'leaves auto-reviewer ahead of main by default' {
+        $repo = New-BaseBranchRepo
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Not -Be $base
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'auto-reviewer' | Should -BeTrue
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'auto-reviewer' -Descendant 'main' | Should -BeFalse
+        @(Invoke-GitRepo $repo 'ls-tree' '--name-only' 'auto-reviewer' '--' 'docs/notes/base.md') | Should -Be @('docs/notes/base.md')
+    }
+
+    It 'commits the brief line on auto-reviewer and leaves it ahead of main' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $text = (Invoke-GitRepo $repo 'show' 'auto-reviewer:docs/briefs/scoring.md') -join "`n"
+        $text.TrimEnd() | Should -Be 'Base: auto-reviewer'
+        { Invoke-GitRepo $repo 'rev-parse' '--verify' '--quiet' 'auto-reviewer:docs/features/queue/feature.json' } | Should -Throw
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Not -Be $base
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'auto-reviewer' | Should -BeTrue
+    }
+
+    It 'commits a schema-valid queue record whose signed-off sha is an ancestor' {
+        $repo = New-BaseBranchRepo -FinishedFeature
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $json = (Invoke-GitRepo $repo 'show' 'auto-reviewer:docs/features/queue/feature.json') -join "`n"
+        Test-Schema -Json $json -SchemaName 'feature' | Should -BeTrue
+        $feat = $json | ConvertFrom-Json
+        $feat.name | Should -Be 'queue'
+        $feat.stage | Should -Be 'signoff'
+        $feat.checkin | Should -Be 'on-problems'
+        $feat.designDoc | Should -Be 'docs/designs/queue.md'
+        $feat.base | Should -Be 'auto-reviewer'
+        $sha = [string]$feat.gates.'signed-off'.sha
+        $sha | Should -Match '^[0-9a-f]{40}$'
+        Test-CommitIsAncestor -Repository $repo -Ancestor $sha -Descendant 'auto-reviewer' | Should -BeTrue
+        @(Invoke-GitRepo $repo 'log' '-1' '--format=%s' 'auto-reviewer')[0] | Should -Be 'feature(queue): finish'
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Not -Be $base
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'auto-reviewer' | Should -BeTrue
+    }
+
+    It 'keeps feature/queue only when -KeepFeatureBranch is set' {
+        $kept = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $kept show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $dropped = New-BaseBranchRepo -FinishedFeature
+        & git -C $dropped show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $ignored = New-BaseBranchRepo -KeepFeatureBranch
+        & git -C $ignored show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'records the delivery trailer on the merge commit' {
+        $repo = New-BaseBranchRepo -Delivered
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $lines = @(Invoke-GitRepo $repo 'log' '-1' '--format=%(trailers:key=Xagent-Delivery,valueonly)')
+        $trailer = (@($lines | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace($_) }) -join "`n").Trim()
+        $trailer | Should -Be "base=auto-reviewer sha=$tip"
+        $parents = @(Invoke-GitRepo $repo 'rev-list' '--parents' '-n' '1' 'HEAD')[0]
+        ($parents -split '\s+').Count | Should -Be 3
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'auto-reviewer' -Descendant 'main' | Should -BeTrue
+    }
+
+    It 'fast-forwards main onto auto-reviewer' {
+        $repo = New-BaseBranchRepo -HandMerged
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Be $base
+        & git -C $repo rev-parse --verify --quiet 'HEAD^2' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'merges auto-reviewer with --no-ff when -HandMerged is set' {
+        $repo = New-BaseBranchRepo -HandMerged -NoFf
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Not -Be $base
+        Test-CommitIsAncestor -Repository $repo -Ancestor $base -Descendant 'main' | Should -BeTrue
+        $parents = @(Invoke-GitRepo $repo 'rev-list' '--parents' '-n' '1' 'HEAD')[0]
+        ($parents -split '\s+').Count | Should -Be 3
+        $lines = @(Invoke-GitRepo $repo 'log' '-1' '--format=%(trailers:key=Xagent-Delivery,valueonly)')
+        @($lines | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace($_) }).Count | Should -Be 0
+    }
+
+    It 'ignores -NoFf unless -HandMerged is set' {
+        $repo = New-BaseBranchRepo -NoFf
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $base = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main | Should -Not -Be $base
+        Test-CommitIsAncestor -Repository $repo -Ancestor 'main' -Descendant 'auto-reviewer' | Should -BeTrue
+        & git -C $repo rev-parse --verify --quiet 'main^2' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'throws when -Delivered and -HandMerged are both set' {
+        { New-BaseBranchRepo -Delivered -HandMerged } | Should -Throw
     }
 }

@@ -62,9 +62,28 @@ function Test-MergeBaseIsAncestor {
     throw "git merge-base --is-ancestor $Ancestor $Descendant"
 }
 
+function Test-CommitIsAncestor {
+    param(
+        [string]$Repository,
+        [string]$Ancestor,
+        [string]$Descendant
+    )
+    & git -C $Repository rev-parse --verify --quiet "$Ancestor^{commit}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    & git -C $Repository rev-parse --verify --quiet "$Descendant^{commit}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    & git -C $Repository merge-base --is-ancestor $Ancestor $Descendant 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return $true }
+    if ($LASTEXITCODE -eq 1) { return $false }
+    throw "git merge-base --is-ancestor $Ancestor $Descendant"
+}
+
 #endregion
 
 #region feature records
+
+# One copy of feature.schema.json properties.base.pattern. Get-FeatureBase is the only reader of base.
+$script:FeatureBasePattern = '^(?!main$)(?!feature/)(?!fix/)(?![./])(?!.*\.\.)(?!.*//)(?!.*/\.)(?!.*/$)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}$'
 
 function Get-FeatureBranchNames([string]$Repository) {
     $lines = @(Invoke-GitRepo $Repository 'for-each-ref' '--format=%(refname:short)' 'refs/heads/feature/')
@@ -80,6 +99,75 @@ function Get-FeatureJsonFromRef {
     } catch {
         return $null
     }
+}
+
+function Get-FeatureBase {
+    param(
+        [Parameter(Mandatory)]
+        [object]$Feature
+    )
+    $prop = $Feature.PSObject.Properties['base']
+    if ($null -eq $prop) { return 'main' }
+    $value = $prop.Value
+    if ($value -isnot [string] -or -not [regex]::IsMatch($value, $script:FeatureBasePattern)) {
+        throw "invalid base $value"
+    }
+    return $value
+}
+
+function Get-RecordedBaseBranches {
+    param([string]$Repository)
+
+    $headNames = @(Invoke-GitRepo $Repository 'for-each-ref' '--format=%(refname:short)' 'refs/heads/')
+    $candidateSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $hasMain = $false
+    foreach ($name in $headNames) {
+        if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) { continue }
+        if ($name -ceq 'main') { $hasMain = $true; continue }
+        if ($name.StartsWith('feature/', [StringComparison]::Ordinal)) { continue }
+        if ($name.StartsWith('fix/', [StringComparison]::Ordinal)) { continue }
+        [void]$candidateSet.Add($name)
+    }
+
+    $recorded = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($featureName in @(Get-FeatureBranchNames $Repository)) {
+        if ($featureName -isnot [string] -or [string]::IsNullOrWhiteSpace($featureName)) { continue }
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
+        if ($null -eq $feat) { continue }
+        $baseName = Get-FeatureBase -Feature $feat
+        if ($candidateSet.Contains($baseName)) { [void]$recorded.Add($baseName) }
+    }
+
+    $treeRefs = [System.Collections.Generic.List[string]]::new()
+    foreach ($candidate in $candidateSet) { $treeRefs.Add($candidate) }
+    if ($hasMain) { $treeRefs.Add('main') }
+
+    foreach ($ref in $treeRefs) {
+        $paths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $ref '--' 'docs/features' 'docs/briefs')
+        foreach ($path in $paths) {
+            if ($path -isnot [string] -or [string]::IsNullOrWhiteSpace($path)) { continue }
+            if ($path -cmatch '^docs/features/([^/]+)/feature\.json$') {
+                $feat = Get-FeatureJsonFromRef $Repository $ref $Matches[1]
+                if ($null -eq $feat) { continue }
+                $baseName = Get-FeatureBase -Feature $feat
+                if ($candidateSet.Contains($baseName)) { [void]$recorded.Add($baseName) }
+            } elseif ($path -cmatch '^docs/briefs/[^/]+\.md$') {
+                $briefLines = @(Invoke-GitRepo $Repository 'show' "${ref}:${path}")
+                foreach ($briefLine in $briefLines) {
+                    if ($briefLine -isnot [string]) { continue }
+                    $line = $briefLine.TrimEnd("`r")
+                    if ($line -cmatch '^Base: ([^ ]+)$') {
+                        $baseName = $Matches[1]
+                        if ($candidateSet.Contains($baseName)) { [void]$recorded.Add($baseName) }
+                    }
+                }
+            }
+        }
+    }
+
+    $arr = [string[]] @($recorded)
+    [Array]::Sort($arr, [StringComparer]::Ordinal)
+    Write-Output $arr -NoEnumerate
 }
 
 function Get-EffectiveStage {
@@ -603,4 +691,4 @@ function Test-CycleName([string]$Name) {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
