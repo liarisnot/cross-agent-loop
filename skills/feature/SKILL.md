@@ -1,6 +1,6 @@
 ---
 name: feature
-description: "Use when the user asks to design, review, plan, build, continue, test, sign off, abandon or check the status of a feature in this repo. Examples: 'design a feature for X', 'let's design X', 'review the design', 'lock the design', 'plan it', 'plan the feature', 'approve the plan', 'build it', 'continue', 'check in every phase', 'test and sign off', 'sign off', 'where are we?', 'status', 'get a second opinion', 'convene a council', 'go back to the design', 'abandon this feature'. A sentence only mentioning a feature is not a request. 'plan it' for a feature never means Claude Code's plan mode. Do not fire on 'this feature is slow', 'what features does X have?', or 'add a feature flag'. Do not fire on 'let's brainstorm X' or 'brainstorm an idea for X' (that is the brainstorm skill)."
+description: "Use when the user asks to design, review, plan, build, continue, test, sign off, abandon or check the status of a feature in this repo. Examples: 'design a feature for X', 'let's design X', 'review the design', 'lock the design', 'plan it', 'plan the feature', 'approve the plan', 'build it', 'continue', 'check in every phase', 'test and sign off', 'sign off', 'where are we?', 'status', 'get a second opinion', 'convene a council', 'go back to the design', 'abandon this feature'. A sentence only mentioning a feature is not a request. 'plan it' for a feature never means Claude Code's plan mode. Do not fire on 'this feature is slow', 'what features does X have?', or 'add a feature flag'. Do not fire on 'let's brainstorm X' or 'brainstorm an idea for X' (that is the brainstorm skill), or on 'small fix: X' (that is the light-cycle skill)."
 ---
 
 # feature
@@ -148,7 +148,7 @@ The phrases are examples. Also accept close paraphrases.
 | "get a second opinion on …", "convene a council" | council | — |
 | "go back to the design / plan" | moves back a stage | — |
 | "abandon this feature" | `abandoned`, switch back to `main` if clean | — |
-| **Must not fire:** "this feature is slow", "what features does X have?", "add a feature flag", "let's brainstorm X", "brainstorm an idea for X" (that is the brainstorm skill) | nothing | — |
+| **Must not fire:** "this feature is slow", "what features does X have?", "add a feature flag", "let's brainstorm X", "brainstorm an idea for X" (that is the brainstorm skill), "small fix: X" (that is the light-cycle skill) | nothing | — |
 
 ### Rows this router handles
 
@@ -227,6 +227,7 @@ A failed seat (`ok: false` or `timedOut: true`): read `stderrTail` and the logs 
 - Every `delegate.ps1 -Cleanup` call passes `-Repo <repo>`.
 - If a command fails because the setup is incomplete, run `feature.ps1 doctor` and show what it prints, including the permission rules to add.
 - If a writing command fails with "another session is working on this feature", show that and stop.
+- If `new` or `finish` fails with "a light cycle is open", run `pwsh -NoProfile -File <skill dir>/../light-cycle/scripts/light-cycle.ps1 status -Repo <repo>` and report the open cycle's name, phase and branch, and whether its worker worktree (`workerWorktree`) still exists. The user either finishes the cycle with the light-cycle skill or says "drop the cycle". If `new` or `finish` fails with "another session is working in this repo", show that and stop.
 - `feature.ps1 schedule` returns no tasks while a `[stop]` is open or before a plan exists. It still returns `liveRuns` and `cap`.
 
 ### The cap rule

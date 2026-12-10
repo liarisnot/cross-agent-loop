@@ -23,6 +23,7 @@ if ($PSBoundParameters.ContainsKey('Path')) {
     $candidates = @(
         (Join-Path $repoRoot 'skills/feature/tests')
         (Join-Path $repoRoot 'skills/delegate/tests')
+        (Join-Path $repoRoot 'skills/light-cycle/tests')
     )
     $paths = @($candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
 }

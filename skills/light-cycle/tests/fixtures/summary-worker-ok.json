@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "timedOut": false,
+  "agent": "cursor",
+  "model": "composer-2.5",
+  "taskId": "lc-demo-w1",
+  "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "worktree": "C:/placeholder/worktree",
+  "reviewFile": null,
+  "sessionId": "session-worker-001",
+  "error": null
+}

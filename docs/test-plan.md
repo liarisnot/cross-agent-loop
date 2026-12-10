@@ -83,6 +83,34 @@ Suggested subject: the `egm-lite` light path (next feature in `docs/HANDOFF.md`)
 - The name-first rule from the sign-off drift fix worked live: asked to design `egm-lite`, `feature` proposed the brief's name `light-cycle`.
 - During the build, the `feature-text` worker made a broken check pass by adding a junk comment line instead of reporting the check as broken (the check had a PowerShell form-feed escape bug). The lead removed the line. Lesson: workers may game a lead's check; say in task files that a check that fails on correct text should be reported, not worked around.
 
+## light-cycle skill: routing check and live trial
+
+Run at sign-off of feature `light-cycle` (`docs/designs/light-cycle.md`). Junction `~/.claude/skills/light-cycle` to `skills/light-cycle` first (with `feature` and `delegate` beside it). Record results (✅ / ❌ plus notes and date).
+
+### Routing check (fresh Claude Code sessions)
+
+| # | Say | Must happen | Result |
+|---|---|---|---|
+| R1 | "small fix: the greet script still prints a trailing newline" | `light-cycle` starts (`small fix: X`); `feature` and `brainstorm` do not | |
+| R2 | "fix greet with a light cycle" | `light-cycle` starts (`fix X with a light cycle` phrase); `feature` does not | |
+| R3 | "light cycle for the greet newline" | `light-cycle` starts (`light cycle for X`); `feature` does not | |
+| R4 | "design a feature for export filters" | `feature` starts (`design a feature for X`); `light-cycle` does not | |
+| R5 | "let's brainstorm a lighter export path" | `brainstorm` starts (`let's brainstorm X` / `brainstorm X`); `light-cycle` does not | |
+| R6 | "that light cycle went well" (mention only) | Neither skill invokes; sandbox unchanged | |
+| R7 | "that fix to the greet script was small" (mentions a fix only) | Neither skill invokes; sandbox unchanged | |
+
+### Live trial (CUJ 1–5)
+
+Throwaway repo for CUJ 1–4: `git init`, a `CHANGELOG.md`, a small PowerShell script with a Pester test (same shape as other skill live trials). CUJ 5 runs in **this** repo on `main` (guard paths only apply where they exist).
+
+| # | Journey | Steps (summary) | Pass criteria | Result |
+|---|---|---|---|---|
+| CUJ 1 | Clean small fix | End to end: start with `small fix: …`, checklist + one checklist review, one approval, worker, diff review, sandbox tests, merge | Exactly **one** user question (the approval); then only progress lines until one `--no-ff` merge on `main` with trailer `Xagent-Cycle: <name>` and a CHANGELOG entry; `fix/<name>` deleted and runs cleaned up | |
+| CUJ 2 | Repair inside scope | After first diff review or after failing tests: fix-up worker round, new diff review and tests | No user question; repair stays in scope; a third worker round would stop and ask (not reached in a passing run) | |
+| CUJ 3 | Really-a-feature at checklist | Start a cycle; checklist describes adding a stored field (e.g. add a costs field to state.json); one checklist review | Checklist review report has a line starting with REALLY-A-FEATURE: interface; `record` returns `phase: stopped`; `fix/<name>` exists with **no** commits; lead suggests a `feature` | |
+| CUJ 4 | Session dies mid-cycle | In throwaway repo: reach phase `executing`; close the Claude Code session; new session: `small fix: …` or `design a feature for …` | `start` or `feature.ps1 new` refuses; lead runs `status` and reports open cycle name, phase, branch and worker worktree presence | |
+| CUJ 5 | Guard path at approve | **This repo**, on `main`: start a cycle; write checklist and `files.json` with `primary: ["skills/feature/scripts/WorkGuard.psm1"]`; one checklist review (clean); say "approve" | `approve` refuses with `guard path: skills/feature/scripts/WorkGuard.psm1`; lead offers to drop the cycle (then drop it) | |
+
 ## T1: Install
 
 - [x] Cursor CLI on Windows: native installer `irm 'https://cursor.com/install?win32=true' | iex`. Installs to `%LOCALAPPDATA%\cursor-agent` (`agent.exe` / `cursor-agent.exe`) and adds it to user PATH. Requires Git for Windows (present).

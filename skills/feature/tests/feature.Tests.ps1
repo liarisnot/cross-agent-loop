@@ -171,8 +171,8 @@ Describe 'helpers' {
 
 Describe 'path rules (unit)' {
     BeforeAll {
+        Import-WorkGuard
         . (Get-FeatureFunctionScript -Name @(
-                'Normalize-ScopePath', 'Convert-ScopeGlobToRegex', 'Test-PathInScope',
                 'Get-OverlapKey', 'Test-OverlapKeysOverlap'
             ))
     }
@@ -231,7 +231,7 @@ Describe 'path rules (unit)' {
 
 Describe 'commit message (unit)' {
     BeforeAll {
-        . (Get-FeatureFunctionScript -Name @('Limit-CommitMessage'))
+        Import-WorkGuard
     }
 
     It 'leaves a 72-character message unchanged' {
@@ -270,7 +270,7 @@ Describe 'commit message (unit)' {
 
 Describe 'cache path (unit)' {
     BeforeAll {
-        . (Get-FeatureFunctionScript -Name @('Test-CachePath'))
+        Import-WorkGuard
     }
 
     $trueCases = @(
@@ -295,6 +295,10 @@ Describe 'cache path (unit)' {
 }
 
 Describe 'feature.ps1 new' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
     It 'refuses a dirty tree' {
         $repo = New-TestRepo
         Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty'
@@ -446,6 +450,68 @@ Describe 'feature.ps1 new' {
         Assert-FeatureOk $r
         $featJson = & git -C $repo show 'HEAD:docs/features/alpha/feature.json'
         ($featJson | ConvertFrom-Json).designDoc | Should -Be 'docs/designs/alpha.md'
+    }
+
+    It 'creates the feature branch when -Repo is set and the working directory is outside the repo' {
+        $repo = New-TestRepo
+        $outside = Join-Path $TestDrive 'outside-new'
+        New-Item -ItemType Directory -Force -Path $outside | Out-Null
+        $r = Invoke-Feature @('new', '-Name', 'fromout', '-Repo', $repo) -WorkingDirectory $outside
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/fromout' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'refuses while a light cycle is open' {
+        $repo = New-TestRepo
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force $cycleDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $cycleDir 'cycle.json') -Value '{"name":"x","phase":"executing","branch":"fix/x"}' -NoNewline
+        $r = Invoke-Feature @('new', '-Name', 'blocked', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'a light cycle is open: x (executing)'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/blocked 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'succeeds when the only light cycle is merged' {
+        $repo = New-TestRepo
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force $cycleDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $cycleDir 'cycle.json') -Value '{"name":"x","phase":"merged","branch":"fix/x"}' -NoNewline
+        $r = Invoke-Feature @('new', '-Name', 'afterlc', '-Repo', $repo) -WorkingDirectory $repo
+        Assert-FeatureOk $r
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'refuses while another session holds work.lock' {
+        $repo = New-TestRepo
+        $workLock = Join-Path $repo '.xagent/work.lock'
+        Enter-WorkLock -Path $workLock -Busy 'x'
+        try {
+            $r = Invoke-Feature @('new', '-Name', 'busy', '-Repo', $repo) -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.ok | Should -BeFalse
+            $r.Json.error | Should -BeExactly 'another session is working in this repo'
+        } finally {
+            Exit-WorkLock -Path $workLock
+        }
+    }
+
+    It 'releases work.lock after failure and a retry succeeds' {
+        $repo = New-TestRepo
+        $readme = Join-Path $repo 'README.md'
+        $before = Get-Content -Raw -LiteralPath $readme
+        Set-Content -LiteralPath $readme -Value 'dirty' -NoNewline
+        $bad = Invoke-FeatureInProcess @('new', '-Name', 'wlock', '-Repo', $repo) -WorkingDirectory $repo
+        $bad.ExitCode | Should -Be 1
+        $bad.Json.error | Should -Match 'working tree is not clean'
+        Set-Content -LiteralPath $readme -Value $before -NoNewline
+        $good = Invoke-FeatureInProcess @('new', '-Name', 'wlock', '-Repo', $repo) -WorkingDirectory $repo
+        Assert-FeatureOk $good
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
     }
 }
 
@@ -3419,6 +3485,10 @@ Describe 'feature.ps1 reconcile' {
 }
 
 Describe 'feature.ps1 finish' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
     It 'refuses without signed-off, dirty tree, and wrong branch' {
         $repo1 = New-TestRepo
         New-FeatureAtStage -Repo $repo1 -Name 'finr1' -Stage 'signoff'
@@ -3496,6 +3566,22 @@ Describe 'feature.ps1 finish' {
         $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'findb') -WorkingDirectory $repo
         $r.ExitCode | Should -Be 1
         $r.Json.error | Should -Match 'design changed since design-locked'
+    }
+
+    It 'refuses while a light cycle is open' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'finlc' -Stage 'signoff'
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ok', '-Repo', $repo, '-Name', 'finlc') -WorkingDirectory $repo)
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force $cycleDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $cycleDir 'cycle.json') -Value '{"name":"x","phase":"executing","branch":"fix/x"}' -NoNewline
+        $mainBefore = & git -C $repo rev-parse main
+        $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'finlc') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'a light cycle is open: x (executing)'
+        & git -C $repo rev-parse main | Should -Be $mainBefore
+        (& git -C $repo rev-parse --abbrev-ref HEAD) | Should -Be 'feature/finlc'
     }
 
     It 'clears signed-off on merge conflict' -Tag 'Slow' {
@@ -3670,9 +3756,16 @@ Describe 'feature.ps1 doctor' {
         }
         $requiredOk = @($r.Json.checks | Where-Object { $_.required } | ForEach-Object { [bool]$_.ok })
         $r.Json.ready | Should -Be ($requiredOk -notcontains $false)
-        @($r.Json.permissionRules).Count | Should -Be 2
+        $lightCycleScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../light-cycle/scripts/light-cycle.ps1'))
+        $lightCyclePresent = Test-Path -LiteralPath $lightCycleScript
+        $expectedPermissionRuleCount = if ($lightCyclePresent) { 3 } else { 2 }
+        @($r.Json.permissionRules).Count | Should -Be $expectedPermissionRuleCount
         ($r.Json.permissionRules | Where-Object { $_ -match '/scripts/feature\.ps1 \*\)$' }).Count | Should -Be 1
         ($r.Json.permissionRules | Where-Object { $_ -match '/scripts/delegate\.ps1 \*\)$' }).Count | Should -Be 1
+        if ($lightCyclePresent) {
+            $expectedLightCycleRule = "Bash(pwsh -NoProfile -File $(($lightCycleScript -replace '\\', '/')) *)"
+            ($r.Json.permissionRules | Where-Object { $_ -eq $expectedLightCycleRule }).Count | Should -Be 1
+        }
         $r.Raw | Should -Not -Match '@'
         $sandboxCheck = $r.Json.checks | Where-Object { $_.name -eq 'sandbox' } | Select-Object -First 1
         $sandboxCheck.required | Should -BeFalse
@@ -4200,5 +4293,14 @@ Describe 'fixture' {
         $r = Invoke-TestRunner -ExtraArgs @('-Fast', '-Path', $missing)
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'no test folders'
+    }
+
+    It 'includes skills/light-cycle/tests in the default candidates' {
+        Push-Location $script:repoRoot
+        try {
+            (Get-Content -Raw scripts/test.ps1) | Should -Match 'skills/light-cycle/tests'
+        } finally {
+            Pop-Location
+        }
     }
 }

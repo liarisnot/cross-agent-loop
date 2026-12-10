@@ -6,6 +6,18 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 
 ## [Unreleased]
 
+### Added
+
+- **`light-cycle` skill.** One guarded small fix on `main`: checklist, one goldfish checklist review, one plain-language approval, a sandboxed worker, a cross-family diff review, sandboxed tests, then a guarded `--no-ff` merge with trailer `Xagent-Cycle: <name>`. Design: `docs/designs/light-cycle.md`.
+- `skills/feature/scripts/WorkGuard.psm1`: shared repo lock, open-cycle check and merge helper used by `feature.ps1` and `light-cycle.ps1`.
+- Review standards `skills/delegate/personas/light-checklist-standard.md` and `skills/delegate/personas/light-diff-standard.md` for light-cycle checklist and diff reviews.
+
+### Changed
+
+- `feature.ps1 new` and `finish` refuse while a light cycle is open or another session holds the repo's work lock.
+- `feature`'s and `brainstorm`'s skill text route `small fix: X` to `light-cycle`; an approved brainstorm brief records a route line when the idea fits a light cycle.
+- `bench.py usage` groups light-cycle runs.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

@@ -101,7 +101,7 @@ On success (`ok: true`), the feature counts as `done` once the merge commit exis
 1. **Fold in the as-built note.** If `docs/features/<name>/as-built.md` exists, write each item into the design on `main`, marked "(as built)", and add an `Amended:` line at the top of the design. Show the user the changes and commit only on their approval.
 2. **Live check, when the feature changed the skills that run it.** When a feature changes files under `skills/` in this repo, the build usually runs a frozen copy of the skills, and its tests start one run at a time. So bugs that show only with the live skills, with runs at the same time, or with a killed run surface after the merge (on `worker-sandbox`: grants lost between concurrent starts, a slot left mapped after a kill). Once the skill links point at the merged code, do a short check: two live runs at once, and one run killed mid-way and then cleaned up. Fix what it finds on `main` as ordinary commits, and note them in `docs/test-plan.md`.
 
-`finish` also refuses when the tree is not clean, when `HEAD` is not `feature/<name>`, when `git diff` from the signed-off SHA to `HEAD` lists any file outside `docs/features/<name>/`, or when the design file's blob differs from the one recorded at **design-locked**. Show `error` and stop.
+`finish` also refuses when another session holds the repo's work lock ("another session is working in this repo"), when a light cycle is open (follow the router note in SKILL.md), when the tree is not clean, when `HEAD` is not `feature/<name>`, when `git diff` from the signed-off SHA to `HEAD` lists any file outside `docs/features/<name>/`, or when the design file's blob differs from the one recorded at **design-locked**. Show `error` and stop.
 
 ### Conflict
 

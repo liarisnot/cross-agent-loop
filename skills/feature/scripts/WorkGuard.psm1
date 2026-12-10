@@ -1,0 +1,606 @@
+﻿#Requires -Version 7.0
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+#region repository and git
+
+function Invoke-GitRepo {
+    param(
+        [string]$Repository,
+        [Parameter(ValueFromRemainingArguments)]
+        [string[]]$GitArgs
+    )
+    $out = & git -C $Repository @GitArgs 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "git $($GitArgs -join ' '): $out" }
+    return $out
+}
+
+function Resolve-Repository {
+    param(
+        [string]$Repo,
+        [string]$Cwd
+    )
+    if ($Repo) {
+        $full = ([IO.Path]::GetFullPath($Repo)).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        $top = & git -C $full 'rev-parse' '--show-toplevel' 2>$null
+        if ($LASTEXITCODE -eq 0 -and $top) {
+            return $top.TrimEnd('/').Replace('/', [IO.Path]::DirectorySeparatorChar)
+        }
+        return $full
+    }
+    $cwdPath = if ($Cwd) { $Cwd } else { (Get-Location).Path }
+    $top = @(Invoke-GitRepo $cwdPath 'rev-parse' '--show-toplevel')[0]
+    return $top.TrimEnd('/').Replace('/', [IO.Path]::DirectorySeparatorChar)
+}
+
+function Ensure-XagentExclude([string]$Repository) {
+    $commonDir = @(Invoke-GitRepo $Repository 'rev-parse' '--git-common-dir')[0]
+    if (-not [IO.Path]::IsPathRooted($commonDir)) { $commonDir = Join-Path $Repository $commonDir }
+    $exclude = Join-Path $commonDir 'info/exclude'
+    New-Item -ItemType Directory -Force (Split-Path $exclude) | Out-Null
+    if (-not (Test-Path -LiteralPath $exclude) -or -not (Select-String -LiteralPath $exclude -SimpleMatch '.xagent/' -Quiet)) {
+        [IO.File]::AppendAllText($exclude, ".xagent/`n", [Text.UTF8Encoding]::new($false))
+    }
+}
+
+function Test-TreeClean([string]$Repository) {
+    $porcelain = @(Invoke-GitRepo $Repository 'status' '--porcelain' '--untracked-files=no')
+    return (@($porcelain).Count -eq 0)
+}
+
+function Test-MergeBaseIsAncestor {
+    param(
+        [string]$Repository,
+        [string]$Ancestor,
+        [string]$Descendant = 'main'
+    )
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$Descendant" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    & git -C $Repository merge-base --is-ancestor $Ancestor $Descendant 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return $true }
+    if ($LASTEXITCODE -eq 1) { return $false }
+    throw "git merge-base --is-ancestor $Ancestor $Descendant"
+}
+
+#endregion
+
+#region feature records
+
+function Get-FeatureBranchNames([string]$Repository) {
+    $lines = @(Invoke-GitRepo $Repository 'for-each-ref' '--format=%(refname:short)' 'refs/heads/feature/')
+    return @($lines | ForEach-Object { if ($_ -match '^feature/(.+)$') { $Matches[1] } })
+}
+
+function Get-FeatureJsonFromRef {
+    param([string]$Repository, [string]$Ref, [string]$FeatureName)
+    $path = "docs/features/$FeatureName/feature.json"
+    try {
+        $text = (Invoke-GitRepo $Repository 'show' "${Ref}:$path") -join "`n"
+        return $text | ConvertFrom-Json
+    } catch {
+        return $null
+    }
+}
+
+function Get-EffectiveStage {
+    param(
+        [string]$Repository,
+        [string]$BranchName,
+        [object]$Feature
+    )
+    if (-not $Feature) { return $null }
+    $stored = [string]$Feature.stage
+    if ($stored -eq 'abandoned') { return 'abandoned' }
+    $branch = "feature/$BranchName"
+    $isAncestor = Test-MergeBaseIsAncestor $Repository $branch 'main'
+    if ($null -eq $isAncestor) { return $stored }   # no main branch: nothing can be done yet
+    if ($isAncestor -and $Feature.gates.PSObject.Properties['signed-off']) {
+        return 'done'
+    }
+    return $stored
+}
+
+function Get-FeatureList([string]$Repository) {
+    $result = @()
+    $fromBranch = @{}
+    foreach ($n in Get-FeatureBranchNames $Repository) {
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$n" $n
+        if ($feat) {
+            $eff = Get-EffectiveStage $Repository $n $feat
+            $stage = if ($null -ne $eff) { $eff } else { [string]$feat.stage }
+            $result += [pscustomobject]@{
+                name  = $n
+                stage = $stage
+            }
+            $fromBranch[$n] = $true
+        }
+    }
+    & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $treeLines = @(& git -C $Repository 'ls-tree' '--name-only' 'main' 'docs/features/' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $treeLines.Count -gt 0) {
+            $fromMain = @()
+            foreach ($line in $treeLines) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $leaf = $line.TrimEnd('/')
+                if ($leaf -match '^docs/features/(.+)$') { $leaf = $Matches[1] }
+                $n = ($leaf -split '/')[ -1]
+                if (-not (Test-FeatureName $n)) { continue }
+                if ($fromBranch.ContainsKey($n)) { continue }
+                $feat = Get-FeatureJsonFromRef $Repository 'main' $n
+                if (-not $feat) { continue }
+                if (-not $feat.PSObject.Properties['gates']) { continue }
+                if ([string]$feat.stage -eq 'abandoned') { continue }
+                if (-not $feat.gates.PSObject.Properties['signed-off']) { continue }
+                $fromMain += [pscustomobject]@{ name = $n; stage = 'done' }
+            }
+            if ($fromMain.Count -gt 0) {
+                $result += @($fromMain | Sort-Object { $_.name })
+            }
+        }
+    }
+    return $result
+}
+
+function Get-InProgressFeatures([string]$Repository) {
+    return @(Get-FeatureList $Repository | Where-Object { $_.stage -ne 'done' -and $_.stage -ne 'abandoned' })
+}
+
+function Test-FeatureName([string]$n) {
+    return ($n -cmatch '^[a-z0-9][a-z0-9-]{0,30}$')
+}
+
+#endregion
+
+#region paths and messages
+
+function Normalize-ScopePath([string]$Path) {
+    $p = ([string]$Path) -replace '\\', '/'
+    $p = $p.ToLowerInvariant()
+    if ($p.StartsWith('./', [StringComparison]::Ordinal)) { $p = $p.Substring(2) }
+    return $p
+}
+
+function Convert-ScopeGlobToRegex([string]$Glob) {
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append('^')
+    $i = 0
+    while ($i -lt $Glob.Length) {
+        $c = $Glob[$i]
+        if ($c -eq '*' -and ($i + 1) -lt $Glob.Length -and $Glob[$i + 1] -eq '*') {
+            if (($i + 2) -lt $Glob.Length -and $Glob[$i + 2] -eq '/') {
+                [void]$sb.Append('(?:[^/]+/)*')
+                $i += 3
+            } else {
+                [void]$sb.Append('(?s:.*)')
+                $i += 2
+            }
+        } elseif ($c -eq '*') {
+            [void]$sb.Append('[^/]*')
+            $i++
+        } elseif ($c -eq '?') {
+            [void]$sb.Append('[^/]')
+            $i++
+        } else {
+            if ($c -match '[\.\+\^\$\{\}\(\)\|\[\]\\]') { [void]$sb.Append('\') }
+            [void]$sb.Append($c)
+            $i++
+        }
+    }
+    [void]$sb.Append('$')
+    return $sb.ToString()
+}
+
+function Test-PathInScope {
+    param([string]$Path, [string[]]$ScopeFiles)
+    $normPath = Normalize-ScopePath $Path
+    foreach ($entry in @($ScopeFiles)) {
+        $normEntry = Normalize-ScopePath $entry
+        if ($normEntry.EndsWith('/')) {
+            if ($normPath.StartsWith($normEntry, [StringComparison]::Ordinal)) { return $true }
+            continue
+        }
+        if ($normEntry -notmatch '[\*\?]') {
+            if ($normPath -ceq $normEntry) { return $true }
+            continue
+        }
+        $rx = Convert-ScopeGlobToRegex $normEntry
+        if ([regex]::IsMatch($normPath, $rx)) { return $true }
+    }
+    return $false
+}
+
+function Test-CachePath([string]$Path) {
+    $norm = ([string]$Path) -replace '\\', '/'
+    $segments = $norm -split '/'
+    $cacheSegs = @('__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache')
+    foreach ($seg in $segments) {
+        if ($cacheSegs -ccontains $seg) { return $true }
+    }
+    $leaf = $segments[$segments.Count - 1]
+    if ($leaf.EndsWith('.pyc', [StringComparison]::Ordinal)) { return $true }
+    return $false
+}
+
+function Test-MergeBlockingPorcelainLine([string]$Line) {
+    $line = ([string]$Line).TrimEnd("`r")
+    if (-not $line) { return $false }
+    if ($line.StartsWith('?? ')) {
+        $path = $line.Substring(3).Trim()
+        if ($path.StartsWith('"') -and $path.EndsWith('"')) {
+            $path = $path.Substring(1, $path.Length - 2)
+        }
+        $path = $path -replace '\\', '/'
+        if (Test-CachePath $path) { return $false }
+    }
+    return $true
+}
+
+function Limit-CommitMessage([string]$msg) {
+    if ($msg.Length -le 72) { return $msg }
+    $head72 = $msg.Substring(0, 72)
+    $lastSpace = -1
+    for ($i = 40; $i -lt 72; $i++) {
+        if ($head72[$i] -eq ' ') { $lastSpace = $i }
+    }
+    if ($lastSpace -ge 40) {
+        $result = $head72.Substring(0, $lastSpace)
+    } else {
+        $result = $msg.Substring(0, 71)
+    }
+    $result = $result -replace '[ ,;:\-\u2013]+$', ''
+    return $result + [char]0x2026
+}
+
+#endregion
+
+#region sandbox plumbing
+
+function New-TaskTestWrapper {
+    param([string]$TestCommand)
+    $wrapper = @"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false)
+`$ErrorActionPreference = 'Stop'
+`$global:LASTEXITCODE = 0
+try { & { $TestCommand } 2>&1 | ForEach-Object { "`$_" } } catch { "`$_"; exit 1 }
+exit `$LASTEXITCODE
+"@
+    $bytes = [Text.Encoding]::Unicode.GetBytes($wrapper)
+    return [Convert]::ToBase64String($bytes)
+}
+
+function Get-VerifySandboxProcessStartInfo {
+    param(
+        [string]$DelegateScript,
+        [string]$Repository,
+        [string]$WorktreePath,
+        [string]$FeatureName,
+        [string]$TestCommand,
+        [int]$TimeoutSec
+    )
+    $encoded = New-TaskTestWrapper -TestCommand $TestCommand
+    $commandArg = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); pwsh -NoProfile -NonInteractive -EncodedCommand ' + $encoded + '; exit $LASTEXITCODE'
+    $pwshPath = (Get-Command pwsh).Source
+    $repoFull = [IO.Path]::GetFullPath($Repository)
+    $wtFull = [IO.Path]::GetFullPath($WorktreePath)
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $pwshPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $sandboxArgs = @(
+            '-NoProfile', '-File', $DelegateScript, '-SandboxRun', '-Repo', $repoFull,
+            '-Worktree', $wtFull
+        )
+    if (-not [string]::IsNullOrEmpty($FeatureName)) {
+        $sandboxArgs += @('-Feature', $FeatureName)
+    }
+    $sandboxArgs += @('-Command', $commandArg, '-TimeoutSec', "$TimeoutSec")
+    foreach ($a in $sandboxArgs) {
+        $psi.ArgumentList.Add($a) | Out-Null
+    }
+    return $psi
+}
+
+function Get-DelegateSandboxJsonFromStdout {
+    param([string]$Stdout)
+    if ([string]::IsNullOrEmpty($Stdout)) { return $null }
+    $last = $null
+    foreach ($ln in ($Stdout -split "`n")) {
+        $t = $ln.TrimEnd("`r")
+        if (-not [string]::IsNullOrWhiteSpace($t)) { $last = $t }
+    }
+    if ($null -eq $last) { return $null }
+    try {
+        $obj = $last | ConvertFrom-Json
+    } catch {
+        return $null
+    }
+    if ($null -eq $obj -or $obj -isnot [pscustomobject]) { return $null }
+    if ($null -eq $obj.PSObject.Properties['ok']) { return $null }
+    return $obj
+}
+
+function ConvertFrom-DelegateSandboxResult {
+    param(
+        [pscustomobject]$Obj,
+        [string]$TestCommand,
+        [int]$TimeoutSec
+    )
+    $base = @{
+        command = $TestCommand
+        where   = 'sandbox'
+    }
+    $okProp = $Obj.PSObject.Properties['ok']
+    $okVal = $okProp.Value
+    if ($okVal -eq $false) {
+        $err = ''
+        if ($null -ne $Obj.PSObject.Properties['error']) {
+            $err = [string]$Obj.error
+        }
+        $status = 'sandbox-error'
+        if ($err.StartsWith('sandbox: no free slot')) {
+            $status = 'slot-busy'
+        }
+        return ($base + @{
+            passed   = $false
+            exitCode = -1
+            tail     = ''
+            setup    = @{ status = $status; message = $err; proposal = $null }
+        })
+    }
+    $stProp = $Obj.PSObject.Properties['status']
+    if ($null -eq $stProp) {
+        return ($base + @{
+            passed   = $false
+            exitCode = -1
+            tail     = ''
+            setup    = @{ status = 'sandbox-error'; message = 'delegate.ps1 returned status '; proposal = $null }
+        })
+    }
+    $status = [string]$stProp.Value
+    switch ($status) {
+        'environment-missing' {
+            $msg = ''
+            if ($null -ne $Obj.PSObject.Properties['message']) { $msg = [string]$Obj.message }
+            $proposal = $null
+            if ($null -ne $Obj.PSObject.Properties['proposal']) { $proposal = $Obj.proposal }
+            return ($base + @{
+                passed   = $false
+                exitCode = -1
+                tail     = ''
+                setup    = @{ status = 'environment-missing'; message = $msg; proposal = $proposal }
+            })
+        }
+        'ran' {
+            $code = 0
+            if ($null -ne $Obj.PSObject.Properties['exitCode']) {
+                $code = [int]$Obj.exitCode
+            }
+            $tailArr = @()
+            if ($null -ne $Obj.PSObject.Properties['tail'] -and $null -ne $Obj.tail) {
+                $tailArr = @($Obj.tail | ForEach-Object { [string]$_ })
+            }
+            return ($base + @{
+                passed   = ($code -eq 0)
+                exitCode = $code
+                tail     = ($tailArr -join "`n")
+                setup    = $null
+            })
+        }
+        'timeout' {
+            $tailArr = @()
+            if ($null -ne $Obj.PSObject.Properties['tail'] -and $null -ne $Obj.tail) {
+                $tailArr = @($Obj.tail | ForEach-Object { [string]$_ })
+            }
+            $tailArr += "timed out after $TimeoutSec s"
+            return ($base + @{
+                passed   = $false
+                exitCode = -1
+                tail     = ($tailArr -join "`n")
+                setup    = $null
+            })
+        }
+        default {
+            return ($base + @{
+                passed   = $false
+                exitCode = -1
+                tail     = ''
+                setup    = @{ status = 'sandbox-error'; message = "delegate.ps1 returned status $status"; proposal = $null }
+            })
+        }
+    }
+}
+
+#endregion
+
+#region locks
+
+$script:WorkLockStack = [System.Collections.Generic.List[string]]::new()
+
+function Test-WorkLockIsLive {
+    param([string]$LockPath)
+    try {
+        $raw = [IO.File]::ReadAllText($LockPath)
+        $obj = $raw | ConvertFrom-Json
+        if ($null -eq $obj.pid -or $null -eq $obj.startTime) { return $false }
+        $theirIso = ([datetime]$obj.startTime).ToUniversalTime().ToString('o')
+        try {
+            $proc = Get-Process -Id ([int]$obj.pid) -ErrorAction Stop
+            $procIso = $proc.StartTime.ToUniversalTime().ToString('o')
+            return ($procIso -eq $theirIso)
+        } catch {
+            return $false
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Enter-WorkLock {
+    param(
+        [string]$Path,
+        [string]$Busy
+    )
+    $full = [IO.Path]::GetFullPath($Path)
+    $parent = [IO.Path]::GetDirectoryName($full)
+    if (-not [string]::IsNullOrEmpty($parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $myStart = (Get-Process -Id $PID).StartTime.ToUniversalTime()
+    $body = (@{ pid = $PID; startTime = $myStart.ToString('o') } | ConvertTo-Json -Compress)
+    $utf8 = [Text.UTF8Encoding]::new($false)
+
+    $stream = $null
+    try {
+        try {
+            $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        } catch [IO.IOException] {
+            if (Test-WorkLockIsLive $full) {
+                throw $Busy
+            }
+            Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+            try {
+                $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            } catch [IO.IOException] {
+                throw $Busy
+            }
+        }
+        try {
+            $writer = [IO.StreamWriter]::new($stream, $utf8)
+            try {
+                $writer.Write($body)
+            } finally {
+                $writer.Dispose()
+                $stream = $null
+            }
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        [void]$script:WorkLockStack.Add($full)
+    } catch {
+        if ($null -ne $stream) { $stream.Dispose() }
+        throw
+    }
+}
+
+function Exit-WorkLock {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    $idx = -1
+    for ($i = 0; $i -lt $script:WorkLockStack.Count; $i++) {
+        if ($script:WorkLockStack[$i] -ieq $full) {
+            $idx = $i
+            break
+        }
+    }
+    if ($idx -lt 0) {
+        return
+    }
+    Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+    $script:WorkLockStack.RemoveAt($idx) | Out-Null
+}
+
+#endregion
+
+#region cycles and merges
+
+function Get-OpenCycles {
+    param([Parameter(Mandatory)][string]$Repository)
+
+    $base = Join-Path $Repository '.xagent' 'light-cycle'
+    if (-not (Test-Path -LiteralPath $base)) {
+        return
+    }
+
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($dir in @(Get-ChildItem -LiteralPath $base -Directory | Sort-Object Name)) {
+        $folder = $dir.Name
+        $jsonPath = Join-Path $dir.FullName 'cycle.json'
+        if (-not (Test-Path -LiteralPath $jsonPath)) {
+            continue
+        }
+
+        try {
+            $text = [IO.File]::ReadAllText($jsonPath)
+            $obj = $text | ConvertFrom-Json
+            if ($null -eq $obj) {
+                throw 'not an object'
+            }
+
+            $phaseProp = $obj.PSObject.Properties['phase']
+            if ($null -eq $phaseProp -or $phaseProp.Value -isnot [string]) {
+                throw 'missing or invalid phase'
+            }
+            $phase = $phaseProp.Value
+            if ($phase -ceq 'merged' -or $phase -ceq 'stopped') {
+                continue
+            }
+
+            $nameProp = $obj.PSObject.Properties['name']
+            $name = $folder
+            if ($null -ne $nameProp -and $nameProp.Value -is [string] -and $nameProp.Value.Length -gt 0) {
+                $name = $nameProp.Value
+            }
+
+            $branch = $null
+            $branchProp = $obj.PSObject.Properties['branch']
+            if ($null -ne $branchProp) {
+                $branch = $branchProp.Value
+            }
+
+            $items.Add([pscustomobject]@{ name = $name; phase = $phase; branch = $branch }) | Out-Null
+        } catch {
+            $items.Add([pscustomobject]@{ name = $folder; phase = 'unreadable'; branch = $null }) | Out-Null
+        }
+    }
+
+    return $items.ToArray()
+}
+
+function Invoke-MergeNoFfOrAbort {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Branch,
+        [Parameter(Mandatory)][string]$Message,
+        [string]$Trailer
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Trailer)) {
+        $out = & git -C $Repository merge --no-ff -m $Message $Branch 2>&1
+    } else {
+        $out = & git -C $Repository merge --no-ff -m $Message -m $Trailer $Branch 2>&1
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        $conflictFiles = @()
+        try {
+            $conflictFiles = @(& git -C $Repository diff --name-only --diff-filter=U 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $conflictFiles = @()
+            }
+        } catch { }
+
+        & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            & git -C $Repository merge --abort 2>&1 | Out-Null
+        }
+
+        $msg = ($out | Out-String).Trim()
+        return [pscustomobject]@{ ok = $false; conflicts = $conflictFiles; output = $msg }
+    }
+
+    $mergeSha = @(& git -C $Repository rev-parse HEAD)[0]
+    return [pscustomobject]@{ ok = $true; mergeSha = $mergeSha }
+}
+
+function Test-CycleName([string]$Name) {
+    return ($Name -cmatch '^[a-z0-9][a-z0-9-]{0,23}$')
+}
+
+#endregion
+
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Test-MergeBaseIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName

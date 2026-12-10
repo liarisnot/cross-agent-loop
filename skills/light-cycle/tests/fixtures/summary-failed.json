@@ -1,0 +1,12 @@
+{
+  "ok": false,
+  "timedOut": false,
+  "agent": "cursor",
+  "model": null,
+  "taskId": "lc-demo-w1",
+  "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "worktree": "C:/placeholder/worktree",
+  "reviewFile": null,
+  "sessionId": null,
+  "error": "worker failed"
+}
