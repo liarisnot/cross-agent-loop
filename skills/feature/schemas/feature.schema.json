@@ -26,6 +26,10 @@
         "required": ["at", "quote", "sha"]
       }
     },
+    "base": {
+      "type": "string",
+      "pattern": "^(?!main$)(?!feature/)(?!fix/)(?![./])(?!.*\\.\\.)(?!.*//)(?!.*/\\.)(?!.*/$)(?!.*\\.lock$)[A-Za-z0-9._/-]{1,100}$"
+    },
     "summary": { "type": "string" },
     "phases": {
       "type": "array",

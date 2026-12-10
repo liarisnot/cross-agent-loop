@@ -1,0 +1,60 @@
+{
+  "ok": true,
+  "selected": null,
+  "features": [
+    {
+      "name": "delivered-feat",
+      "stage": "base-missing",
+      "base": "auto-reviewer",
+      "shippedToMain": true,
+      "baseExists": false
+    }
+  ],
+  "base": {
+    "name": "auto-reviewer",
+    "behind": 1,
+    "ahead": 3,
+    "allFinished": false,
+    "hook": "installed",
+    "rows": [
+      {
+        "name": "in-progress",
+        "kind": "feature",
+        "stage": "build",
+        "shippedToMain": false,
+        "next": "Run finish to merge into `auto-reviewer`."
+      },
+      {
+        "name": "docs/briefs/new-idea.md",
+        "kind": "brief",
+        "stage": null,
+        "shippedToMain": false,
+        "next": "design it as a feature"
+      },
+      {
+        "name": "docs/designs/orphan.md",
+        "kind": "unadopted",
+        "stage": null,
+        "shippedToMain": false,
+        "next": "adopt it: design it as a feature, or brainstorm it"
+      }
+    ]
+  },
+  "bases": [
+    {
+      "name": "auto-reviewer",
+      "briefs": 1,
+      "inProgress": 1,
+      "doneNotDelivered": 0,
+      "unadopted": 1,
+      "exists": true,
+      "next": "finish the features in progress"
+    }
+  ],
+  "contradictions": [
+    {
+      "kind": "undelivered-base",
+      "message": "Base branch auto-reviewer has commits not delivered to main."
+    }
+  ]
+}

@@ -14,9 +14,43 @@ BeforeAll {
         if (-not $text) { return 0 }
         return @($text -split "`n" | Where-Object { $_.Trim() -ne '' }).Count
     }
+
+    function script:Get-MinimalFeatureObject {
+        $path = Join-Path $script:SamplesDir 'feature.json'
+        return Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+    }
+
+    function script:New-MinimalCycleObject {
+        return @{
+            name           = 'status-last-task'
+            branch         = 'fix/status-last-task'
+            baseSha        = $null
+            phase          = 'checklist'
+            title          = $null
+            workerWorktree = $null
+            stop           = $null
+            approved       = $null
+            counters       = @{
+                checklistReviews = 0
+                workerRuns       = 0
+                diffReviews      = 0
+                tests            = 0
+            }
+            runs           = @()
+            tests          = @()
+        }
+    }
+
+    $script:CycleSchemaFile = (Resolve-Path -LiteralPath (
+            Join-Path $PSScriptRoot '../../light-cycle/schemas/cycle.schema.json'
+        )).Path
 }
 
 Describe 'schemas' {
+    BeforeAll {
+        $script:FeatureSchemaFile = Join-Path $script:SchemaDir 'feature.schema.json'
+    }
+
     $schemaFiles = @(
         'feature.schema.json',
         'plan.schema.json',
@@ -41,6 +75,7 @@ Describe 'schemas' {
         'state.json',
         'status-selected.json',
         'status-none.json',
+        'status-base.json',
         'schedule.json',
         'verify.json',
         'verify-setup.json',
@@ -68,6 +103,76 @@ Describe 'schemas' {
         $json = Get-Content -Raw -LiteralPath $path
         $name = Get-SampleSchemaName $_
         Test-Schema -Json $json -SchemaName $name | Should -BeFalse
+    }
+
+    It 'feature.schema.json accepts a record without base' {
+        $json = (Get-MinimalFeatureObject | ConvertTo-Json -Depth 12 -Compress)
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    It 'feature.schema.json accepts base auto-reviewer' {
+        $obj = Get-MinimalFeatureObject
+        $obj | Add-Member -NotePropertyName 'base' -NotePropertyValue 'auto-reviewer' -Force
+        $json = $obj | ConvertTo-Json -Depth 12 -Compress
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    $invalidFeatureBases = @(
+        'main',
+        'feature/x',
+        'fix/x',
+        '.hidden',
+        '/leading',
+        'a..b',
+        'a//b',
+        'a/.',
+        'branch/',
+        'name.lock'
+    )
+
+    It 'feature.schema.json rejects base <_>' -ForEach $invalidFeatureBases {
+        $obj = Get-MinimalFeatureObject
+        $obj | Add-Member -NotePropertyName 'base' -NotePropertyValue $_ -Force
+        $json = $obj | ConvertTo-Json -Depth 12 -Compress
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'cycle.schema.json accepts a cycle without target' {
+        $json = New-MinimalCycleObject | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    It 'cycle.schema.json accepts target auto-reviewer' {
+        $obj = New-MinimalCycleObject
+        $obj['target'] = 'auto-reviewer'
+        $json = $obj | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    $invalidCycleTargets = @(
+        'main',
+        'feature/x',
+        'fix/x',
+        '.hidden',
+        '/leading',
+        'a..b',
+        'a//b',
+        'a/.',
+        'branch/',
+        'name.lock'
+    )
+
+    It 'cycle.schema.json rejects target <_>' -ForEach $invalidCycleTargets {
+        $obj = New-MinimalCycleObject
+        $obj['target'] = $_
+        $json = $obj | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'status.schema.json selected-feature stage enum omits base-missing' {
+        $path = Join-Path $script:SchemaDir 'status.schema.json'
+        $schema = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+        $schema.properties.stage.enum | Should -Not -Contain 'base-missing'
     }
 }
 
