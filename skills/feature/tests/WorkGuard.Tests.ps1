@@ -3,6 +3,51 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
     Import-WorkGuard
+
+    function script:Add-WorkGuardFeatureCommit {
+        param(
+            [Parameter(Mandatory)][string]$Repo,
+            [Parameter(Mandatory)][string]$Name,
+            [Parameter(Mandatory)][string]$Stage,
+            [string]$Base,
+            [string]$SignedOffSha
+        )
+        $dir = Join-Path $Repo "docs/features/$Name"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $gates = [pscustomobject]@{}
+        if (-not [string]::IsNullOrWhiteSpace($SignedOffSha)) {
+            $gates = [pscustomobject]@{
+                'signed-off' = [pscustomobject]@{
+                    at    = '2026-01-01T00:00:00Z'
+                    quote = "$Name signed off"
+                    sha   = $SignedOffSha
+                }
+            }
+        }
+        $feature = [ordered]@{
+            name      = $Name
+            stage     = $Stage
+            checkin   = 'on-problems'
+            designDoc = "docs/designs/$Name.md"
+            gates     = $gates
+        }
+        if ($PSBoundParameters.ContainsKey('Base')) {
+            $feature.base = $Base
+        }
+        Write-FeatureJsonFileLocal -Path (Join-Path $dir 'feature.json') -Feature ([pscustomobject]$feature)
+        Invoke-GitRepo $Repo 'add' '--' "docs/features/$Name/feature.json" | Out-Null
+        Invoke-GitRepo $Repo 'commit' '-m' "feature(${Name}): $Stage" | Out-Null
+    }
+
+    function script:Get-WorkGuardListedFeature {
+        param(
+            [Parameter(Mandatory)][string]$Repository,
+            [Parameter(Mandatory)][string]$Name
+        )
+        $rows = @(Get-FeatureList -Repository $Repository | Where-Object { $_.name -ceq $Name })
+        if ($rows.Count -ne 1) { throw "expected one $Name row, found $($rows.Count)" }
+        return $rows[0]
+    }
 }
 
 Describe 'WorkGuard paths' {
@@ -659,5 +704,205 @@ Describe 'WorkGuard base fixture' {
 
     It 'throws when -Delivered and -HandMerged are both set' {
         { New-BaseBranchRepo -Delivered -HandMerged } | Should -Throw
+    }
+}
+
+Describe 'WorkGuard base stage' {
+    It 'stays abandoned when the base ref is gone' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Invoke-GitRepo $repo 'switch' 'feature/queue' | Out-Null
+        $featPath = Join-Path $repo 'docs/features/queue/feature.json'
+        $feat = Get-Content -Raw -LiteralPath $featPath | ConvertFrom-Json
+        $feat.stage = 'abandoned'
+        Write-FeatureJsonFileLocal -Path $featPath -Feature $feat
+        Invoke-GitRepo $repo 'add' '--' 'docs/features/queue/feature.json' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'feature(queue): abandon' | Out-Null
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Invoke-GitRepo $repo 'branch' '-D' 'auto-reviewer' | Out-Null
+        $loaded = Get-FeatureJsonFromRef $repo 'feature/queue' 'queue'
+        Get-EffectiveStage -Repository $repo -BranchName 'queue' -Feature $loaded | Should -Be 'abandoned'
+        (Get-WorkGuardListedFeature -Repository $repo -Name 'queue').stage | Should -Be 'abandoned'
+    }
+
+    It 'returns done and lists the name when the feature ref is missing and it is signed off' {
+        $onBase = New-BaseBranchRepo -FinishedFeature
+        & git -C $onBase show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        & git -C $onBase show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $fromBase = Get-FeatureJsonFromRef $onBase 'auto-reviewer' 'queue'
+        Get-EffectiveStage -Repository $onBase -BranchName 'queue' -Feature $fromBase | Should -Be 'done'
+        $baseRow = Get-WorkGuardListedFeature -Repository $onBase -Name 'queue'
+        $baseRow.stage | Should -Be 'done'
+        $baseRow.base | Should -Be 'auto-reviewer'
+        $baseRow.baseExists | Should -BeTrue
+        $baseRow.shippedToMain | Should -BeFalse
+        { Invoke-GitRepo $onBase 'rev-parse' '--verify' '--quiet' 'main:docs/features/queue/feature.json' } | Should -Throw
+
+        $onMain = New-BaseBranchRepo -FinishedFeature -Delivered
+        Invoke-GitRepo $onMain 'branch' '-D' 'auto-reviewer' | Out-Null
+        & git -C $onMain show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        & git -C $onMain show-ref --verify --quiet 'refs/heads/auto-reviewer' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $fromMain = Get-FeatureJsonFromRef $onMain 'main' 'queue'
+        Get-EffectiveStage -Repository $onMain -BranchName 'queue' -Feature $fromMain | Should -Be 'done'
+        $mainRow = Get-WorkGuardListedFeature -Repository $onMain -Name 'queue'
+        $mainRow.stage | Should -Be 'done'
+        $mainRow.base | Should -Be 'auto-reviewer'
+        $mainRow.baseExists | Should -BeFalse
+        $mainRow.shippedToMain | Should -BeTrue
+    }
+
+    It 'returns null and omits the name when the feature ref is missing and it is not signed off' {
+        $repo = New-BaseBranchRepo
+        Invoke-GitRepo $repo 'switch' 'auto-reviewer' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'queue' -Stage 'build' -Base 'auto-reviewer'
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $loaded = Get-FeatureJsonFromRef $repo 'auto-reviewer' 'queue'
+        $stage = Get-EffectiveStage -Repository $repo -BranchName 'queue' -Feature $loaded
+        $null -eq $stage | Should -BeTrue
+        @(Get-FeatureList -Repository $repo | Where-Object { $_.name -ceq 'queue' }).Count | Should -Be 0
+    }
+
+    It 'returns the stored stage when a signed feature is not an ancestor of its base' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Invoke-GitRepo $repo 'switch' 'feature/queue' | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'extra.txt'), "extra`n", [Text.UTF8Encoding]::new($false))
+        Invoke-GitRepo $repo 'add' '--' 'extra.txt' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'feature(queue): extra' | Out-Null
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        $loaded = Get-FeatureJsonFromRef $repo 'feature/queue' 'queue'
+        Get-EffectiveStage -Repository $repo -BranchName 'queue' -Feature $loaded | Should -Be 'signoff'
+        (Get-WorkGuardListedFeature -Repository $repo -Name 'queue').stage | Should -Be 'signoff'
+    }
+
+    It 'returns the stored stage when the base is main and main is missing' {
+        $repo = New-TestRepo
+        $sha = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/queue' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'queue' -Stage 'build' -SignedOffSha $sha
+        Invoke-GitRepo $repo 'branch' '-D' 'main' | Out-Null
+        & git -C $repo show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $loaded = Get-FeatureJsonFromRef $repo 'feature/queue' 'queue'
+        Get-EffectiveStage -Repository $repo -BranchName 'queue' -Feature $loaded | Should -Be 'build'
+        $row = Get-WorkGuardListedFeature -Repository $repo -Name 'queue'
+        $row.stage | Should -Be 'build'
+        $row.base | Should -Be 'main'
+        $row.baseExists | Should -BeFalse
+    }
+}
+
+Describe 'WorkGuard base list' {
+    It 'reports done with shippedToMain when the feature ref remains and the delivered base ref is gone' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch -Delivered
+        Invoke-GitRepo $repo 'branch' '-D' 'auto-reviewer' | Out-Null
+        & git -C $repo show-ref --verify --quiet 'refs/heads/feature/queue' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $row = Get-WorkGuardListedFeature -Repository $repo -Name 'queue'
+        $row.stage | Should -Be 'done'
+        $row.baseExists | Should -BeFalse
+        $row.shippedToMain | Should -BeTrue
+    }
+
+    It 'reports base-missing and leaves it out of in-progress when the signed feature is not on main' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Invoke-GitRepo $repo 'branch' '-D' 'auto-reviewer' | Out-Null
+        $row = Get-WorkGuardListedFeature -Repository $repo -Name 'queue'
+        $row.stage | Should -Be 'base-missing'
+        $row.shippedToMain | Should -BeFalse
+        $row.baseExists | Should -BeFalse
+        @(Get-InProgressFeatures -Repository $repo | Where-Object { $_.name -ceq 'queue' }).Count | Should -Be 0
+    }
+
+    It 'keeps the stored stage in progress when the feature ref remains and the base ref is gone' {
+        $repo = New-BaseBranchRepo
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/queue' 'auto-reviewer' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'queue' -Stage 'build' -Base 'auto-reviewer'
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Invoke-GitRepo $repo 'branch' '-D' 'auto-reviewer' | Out-Null
+        $loaded = Get-FeatureJsonFromRef $repo 'feature/queue' 'queue'
+        Get-EffectiveStage -Repository $repo -BranchName 'queue' -Feature $loaded | Should -Be 'build'
+        $row = Get-WorkGuardListedFeature -Repository $repo -Name 'queue'
+        $row.stage | Should -Be 'build'
+        $row.baseExists | Should -BeFalse
+        $row.shippedToMain | Should -BeFalse
+        @(Get-InProgressFeatures -Repository $repo | ForEach-Object { $_.name }) | Should -Be @('queue')
+    }
+
+    It 'reports done on the base branch and shippedToMain only after delivery' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        $row = Get-WorkGuardListedFeature -Repository $repo -Name 'queue'
+        $row.stage | Should -Be 'done'
+        $row.baseExists | Should -BeTrue
+        $row.shippedToMain | Should -BeFalse
+
+        $delivered = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch -Delivered
+        $deliveredRow = Get-WorkGuardListedFeature -Repository $delivered -Name 'queue'
+        $deliveredRow.stage | Should -Be 'done'
+        $deliveredRow.baseExists | Should -BeTrue
+        $deliveredRow.shippedToMain | Should -BeTrue
+    }
+
+    It 'lists records with no base under main with the same names and stages' {
+        $repo = New-TestRepo
+        $sha = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/open' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'open' -Stage 'design'
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/kept' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'kept' -Stage 'signoff' -SignedOffSha $sha
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        $keptMerge = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'feature/kept' -Message 'feature(kept): finish'
+        if (-not $keptMerge.ok) { throw $keptMerge.output }
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/gone' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'gone' -Stage 'signoff' -SignedOffSha $sha
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        $goneMerge = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'feature/gone' -Message 'feature(gone): finish'
+        if (-not $goneMerge.ok) { throw $goneMerge.output }
+        Invoke-GitRepo $repo 'branch' '-D' 'feature/gone' | Out-Null
+
+        $rows = @(Get-FeatureList -Repository $repo)
+        @($rows | ForEach-Object { $_.name }) | Should -Be @('kept', 'open', 'gone')
+        @($rows | ForEach-Object { $_.stage }) | Should -Be @('done', 'design', 'done')
+        @($rows | ForEach-Object { $_.base }) | Should -Be @('main', 'main', 'main')
+        @($rows | ForEach-Object { $_.baseExists }) | Should -Be @($true, $true, $true)
+        @($rows | ForEach-Object { $_.shippedToMain }) | Should -Be @($true, $false, $true)
+        @(Get-InProgressFeatures -Repository $repo | ForEach-Object { $_.name }) | Should -Be @('open')
+    }
+
+    It 'throws invalid base when a record base fails the pattern' {
+        $repo = New-TestRepo
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/bad' | Out-Null
+        $dir = Join-Path $repo 'docs/features/bad'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'feature.json'), "{`"stage`":`"design`",`"base`":`"main`"}`n", [Text.UTF8Encoding]::new($false))
+        Invoke-GitRepo $repo 'add' '--' 'docs/features/bad/feature.json' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'bad base' | Out-Null
+        $thrown = $null
+        try { Get-FeatureList -Repository $repo } catch { $thrown = $_.Exception.Message }
+        $thrown | Should -Be 'invalid base main'
+    }
+
+    It 'lists the tip once, then base-tree rows, then main rows without inherited records' {
+        $repo = New-TestRepo
+        $sha = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'plain' -Stage 'signoff' -SignedOffSha $sha
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'same' -Stage 'signoff' -Base 'auto-reviewer' -SignedOffSha $sha
+        Invoke-GitRepo $repo 'branch' 'auto-reviewer' | Out-Null
+        Invoke-GitRepo $repo 'switch' 'auto-reviewer' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'mid' -Stage 'signoff' -Base 'auto-reviewer' -SignedOffSha $sha
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/same' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'same' -Stage 'build' -Base 'auto-reviewer'
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'aaa' -Stage 'signoff' -SignedOffSha $sha
+
+        $rows = @(Get-FeatureList -Repository $repo)
+        @($rows | ForEach-Object { $_.name }) | Should -Be @('same', 'mid', 'aaa', 'plain')
+        @($rows | ForEach-Object { $_.stage }) | Should -Be @('build', 'done', 'done', 'done')
+        @($rows | ForEach-Object { $_.base }) | Should -Be @('auto-reviewer', 'auto-reviewer', 'main', 'main')
     }
 }
