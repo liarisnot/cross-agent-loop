@@ -273,3 +273,97 @@ Reconcile runs it for every recorded base branch and reports kind `undelivered-b
 *   `commit-file` failing at brief approval leaves the approved brief in `.xagent/brainstorm/<name>/` and reports the error; the lead does not retry beyond the script's own 3 attempts.
 *   `deliver` never leaves a merge in progress: `Invoke-MergeNoFfOrAbort` aborts on conflict, and the conflict is reported.
 *   A host-run temporary worktree for `deliver` is removed in `finally`; a leftover is removed at the next `deliver`.
+
+## Alternatives Considered
+
+### Alternative A: An epic skill with its own record and piece list
+
+A new skill would keep a record per large piece of work, listing its features and briefs. Rejected by author: the branch already groups the work, and an epic record is a second, hand-kept source of truth that drifts from the branches it describes.
+
+### Alternative B: A hand-edited backlog file
+
+A file listing pieces not yet brainstormed. Rejected by author: tracking must be systematic. An idea the user has not discussed with the skills does not exist for them.
+
+### Alternative C: Inferring membership from git ancestry or merge-base
+
+Status would decide that a feature belongs to `auto-reviewer` because `auto-reviewer` is an ancestor of `feature/<name>`. Rejected: true only at the moment of branching. After the first merge between `main` and the base branch, every feature on either side looks like a member of both (all round 1 lenses).
+
+### Alternative D: A tracked marker that declares a branch a base branch
+
+A marker file or a `refs/xagent/bases/*` namespace. Rejected: an existing branch must be usable without an adoption commit. A branch is a base branch because a record names it.
+
+### Alternative E: A remembered "current base branch" in `.xagent/`
+
+Rejected: it goes stale, is not in git, and differs between checkouts. Scope comes from the checkout, or from a branch the user names.
+
+### Alternative F: One active feature per base branch
+
+Two features could then be in progress at once, on different base branches. Rejected: two in-progress features need two checkouts, and the skills assume one. With `done` meaning "merged into its base branch", the repo-wide lock frees as soon as a piece lands, which is what the user needed.
+
+### Alternative G: Making `base` a required field
+
+Rejected: every existing `feature.json` would fail validation, and old records would need a rewrite on their branches.
+
+### Alternative H: Falling back to `main` when a base branch is missing
+
+The round 1 rule. Rejected in round 2 (design_critic, structural, implementation_readiness): a piece finished into a base branch that was never delivered is not an ancestor of `main`, so it would turn back into in-progress work and hold the one-active-feature lock for ever. Replaced by the derived `base-missing` stage.
+
+### Alternative I: Merging `main` straight into features
+
+Rejected: every feature would resolve the same conflicts on its own, and history would form diamonds. Features merge their base branch in; the user merges `main` into the base branch once.
+
+### Alternative J: Keeping a brief approved during a build in `.xagent/` until the checkout returns
+
+Rejected by author: it is how pieces fall through the cracks, which is the case that started this design. The brief is committed to its base branch at approval.
+
+### Alternative K: Switching the user's checkout to the base branch to commit a brief
+
+Rejected: it breaks the clean-tree and wrong-branch rules in the middle of a build.
+
+### Alternative L: Git plumbing with a temporary index for the off-checkout commit
+
+`GIT_INDEX_FILE`, `hash-object`, `write-tree`, `commit-tree`, `update-ref`. Chosen in round 1 because it leaves no folder behind. Rejected by author in round 2: on Windows it needs about six fixes a normal `git commit` gets for free (line endings, file modes, case-only path collisions, signing and commit hooks, temporary index handling, missing identity), and it makes a different kind of commit from every other record commit. The temporary worktree is only used when the base branch is checked out nowhere, so it cannot clash.
+
+### Alternative M: A fully manual merge of the base branch into `main`
+
+Rejected by author: nothing would check that `main` receives working software.
+
+### Alternative N: Testing the base tip while `main` has moved on
+
+Rejected in round 2 (design_critic): the merge would produce a tree nobody tested. `deliver` requires `main` to be merged into the base branch first, so the tested tree is the merged tree.
+
+### Alternative O: A delivery test command stored per base branch
+
+Rejected in round 2 (zoom_out): a third place to name the suite, beside phase tests and the repo's own `scripts/test.ps1`. `deliver` defaults to the repo's suite and takes `-Command` otherwise.
+
+### Alternative P: Deliver refusing while a feature on the base branch is mid-build
+
+The round 1 rule. Rejected by author in round 2: an unfinished feature's commits are on `feature/<name>`, not on the base branch, so the refusal protects nothing and only makes the user wait. `deliver` lists those features instead.
+
+### Alternative Q: Detecting skipped deliveries from merge commits on `main`
+
+Report any merge of a recorded base branch into `main` without the trailer, or any merge whose second parent equals a recorded base tip. Rejected in round 2 (every lens): a plain `git merge <base>` fast-forwards whenever `main` is an ancestor of the base branch, which is exactly the state `deliver` requires, so there is often no merge commit at all. The first-parent-chain rule judges commits instead.
+
+### Alternative R: A `pre-merge-commit` hook
+
+Rejected: fast-forward merges never run it. `pre-push` sees both kinds.
+
+### Alternative S: No hook, reconcile only
+
+Rejected by author in round 2 (zoom_out argued for it): reconcile reports a bad merge only at the next status call, possibly after the push. The hook stops the push before it leaves the machine, and with the round 2 limits it costs nothing on pushes of other branches.
+
+### Alternative T: Unadopted rows from `git diff <merge-base>..<base>`
+
+The round 1 rule. Rejected in round 2: it lists every edited standing doc, and it empties itself after a delivery, so unadopted docs vanish into `main` unrecorded. Rows now come from the base branch's tree, limited to `docs/designs/` and `docs/briefs/`.
+
+### Alternative U: Scanning all of `docs/` for unadopted docs
+
+Rejected by author in round 2: every ordinary note would need a "dismiss" record to stop being a row.
+
+### Alternative V: Matching stray review docs to their likeliest design, and asking once
+
+Rejected in round 2: it needs a content matcher the repo does not have, and "asked once" needs a stored answer, which would be a new hand-kept record. Review files move only when the user names them at adoption.
+
+### Alternative W: Adopting every existing doc through `feature new -DesignDoc` only
+
+Rejected: rough notes would skip the brainstorm lenses, and the gap check would draft most of the design from scratch. `brainstorm` gets a small "Starting from an existing doc" step instead.
