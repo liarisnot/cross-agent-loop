@@ -101,7 +101,7 @@ Run at sign-off of feature `light-cycle` (`docs/designs/light-cycle.md`). Juncti
 
 ### Live trial (CUJ 1–5)
 
-Throwaway repo for CUJ 1–4: `git init`, a `CHANGELOG.md`, a small PowerShell script with a Pester test (same shape as other skill live trials). CUJ 5 runs in **this** repo on `main` (guard paths only apply where they exist).
+Throwaway repo for CUJ 1–4, **outside the user profile** (the sandbox refuses repos under `%USERPROFILE%`, including `%TEMP%`; for example `D:\xagent-trials\<name>`): `git init`, a `CHANGELOG.md`, a small PowerShell script with a Pester test (same shape as other skill live trials). CUJ 5 runs in **this** repo on `main` (guard paths only apply where they exist).
 
 | # | Journey | Steps (summary) | Pass criteria | Result |
 |---|---|---|---|---|

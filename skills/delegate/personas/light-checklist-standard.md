@@ -16,7 +16,7 @@ Report material issues only. Evaluate the checklist against these areas (adapted
 
 *   **Missing steps:** Required logic, error handling, timeouts, or boundary conditions are not spelled out in actionable steps.
 *   **Wrong or missing primary files:** `files.json` `primary` paths are wrong, omit a file the checklist changes, or list a file the checklist does not need (scope creep / YAGNI).
-*   **Unclear test command:** The `files.json` test command cannot run non-interactively in the sandbox within 900 seconds, or does not exercise the changed behaviour of each `primary` file.
+*   **Unclear test command:** The `files.json` test command cannot run non-interactively in the sandbox within 900 seconds, or does not exercise the changed behaviour of each `primary` file. You check it from outside the sandbox, so a command that works for you can still fail there: the sandbox (a Windows AppContainer) blocks registry, CIM/WMI and network access. Flag Pester run with `-CI` or with its test registry on (the default), and any command that writes a results file into the repo.
 *   **Untested paths:** Failure modes or edge cases the checklist implies but does not map to a test or explicit verification step.
 *   **Unverified assumptions:** A risk or assumption the checklist names but does not say how it is checked (no concrete test or empirical step).
 

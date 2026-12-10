@@ -41,6 +41,13 @@ Under `<work>`, write `checklist.md` with a title as the first non-empty line, t
 
 `primary` paths are repo-relative with forward slashes; no `*?[]`, no `..`, no trailing `/`, no guard paths (see `<light dir>/criteria.md`). Set `changelog` to `true` when `<repo>/CHANGELOG.md` exists; `false` only when the repo does not log every fix. Check `criteria.md` before any review. **After `approve`, never edit `checklist.md` or `files.json`.**
 
+**The test command runs in the sandbox** (Windows AppContainer), for the worker and for `test`, and it cannot be changed after `approve`. Write one that works there:
+
+- no registry, CIM/WMI or network access, and nothing that writes a results file into the repo (it would end up in the worker's commit or leave the worktree dirty);
+- for Pester, do not use `-CI` (it writes `testResults.xml`, and Pester's test registry and environment report are blocked). Use a configuration with the test registry off, for example `pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @("tests"); $c.Run.Exit = $true; $c.TestRegistry.Enabled = $false; Invoke-Pester -Configuration $c'`.
+
+The sandbox also refuses a repo inside the user profile (`%USERPROFILE%`, which includes `%TEMP%`): the first run then fails with `sandbox: repos under the user profile are not supported`. Check where `<repo>` is before `start`.
+
 Commit messages and merge use the `title` from `approve` output, not a title you re-read from the checklist.
 
 ## Commands
@@ -106,7 +113,7 @@ A refused `approve` naming a guard path means the change needs `feature` or a ha
 
 ## Step 5: Execute
 
-Write `worker.task.md` from `<light dir>/templates/worker.md` (no fix-up section), run the worker, commit in the summary's `worktree` (D10), then `record -Step worker`.
+Write `worker.task.md` from `<light dir>/templates/worker.md` (no fix-up section), run the worker, commit in the summary's `worktree` (D10), then `record -Step worker`. Before each commit, compare `git -C <worktree> status --porcelain` with the result's `files_changed`. A file the worker did not list and the checklist does not name (a test-results file, a log) is not committed: delete it, and say so in the progress line.
 
 ## Step 6: Diff review
 
