@@ -233,7 +233,7 @@ Every other listed path is an unadopted row, with suggested route `design` when 
 
 ### Deliver
 
-`feature.ps1 deliver -Repo <repo> -Base <b> [-Command <test>] [-OnHost -Quote <words>]`. Default `-Command` is the repo's full suite as named in `docs/test-plan.md`'s suite line, else refused with "pass -Command".
+`feature.ps1 deliver -Repo <repo> -Base <b> [-Command <test>] [-OnHost -Quote <words>]`. Default `-Command` is `pwsh -NoProfile -File scripts/test.ps1` when that file exists on `<b>`; otherwise `deliver` refuses with "pass -Command". The command used is part of the returned summary.
 
 1.  Take the repo lock. Refuse unless the checkout is `main` with a clean tree.
 2.  Refuse unless `<b>` is a recorded base branch and exists.
