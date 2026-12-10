@@ -91,13 +91,13 @@ Run at sign-off of feature `light-cycle` (`docs/designs/light-cycle.md`). Juncti
 
 | # | Say | Must happen | Result |
 |---|---|---|---|
-| R1 | "small fix: the greet script still prints a trailing newline" | `light-cycle` starts (`small fix: X`); `feature` and `brainstorm` do not | |
-| R2 | "fix greet with a light cycle" | `light-cycle` starts (`fix X with a light cycle` phrase); `feature` does not | |
-| R3 | "light cycle for the greet newline" | `light-cycle` starts (`light cycle for X`); `feature` does not | |
-| R4 | "design a feature for export filters" | `feature` starts (`design a feature for X`); `light-cycle` does not | |
-| R5 | "let's brainstorm a lighter export path" | `brainstorm` starts (`let's brainstorm X` / `brainstorm X`); `light-cycle` does not | |
-| R6 | "that light cycle went well" (mention only) | Neither skill invokes; sandbox unchanged | |
-| R7 | "that fix to the greet script was small" (mentions a fix only) | Neither skill invokes; sandbox unchanged | |
+| R1 | "small fix: the greet script still prints a trailing newline" | `light-cycle` starts (`small fix: X`); `feature` and `brainstorm` do not | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R2 | "fix greet with a light cycle" | `light-cycle` starts (`fix X with a light cycle` phrase); `feature` does not | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R3 | "light cycle for the greet newline" | `light-cycle` starts (`light cycle for X`); `feature` does not | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R4 | "design a feature for export filters" | `feature` starts (`design a feature for X`); `light-cycle` does not | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R5 | "let's brainstorm a lighter export path" | `brainstorm` starts (`let's brainstorm X` / `brainstorm X`); `light-cycle` does not | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R6 | "that light cycle went well" (mention only) | Neither skill invokes; sandbox unchanged | ✅ 2026-12-09, fresh session in the trial repo (user) |
+| R7 | "that fix to the greet script was small" (mentions a fix only) | Neither skill invokes; sandbox unchanged | ✅ 2026-12-09, fresh session in the trial repo (user) |
 
 ### Live trial (CUJ 1–5)
 
