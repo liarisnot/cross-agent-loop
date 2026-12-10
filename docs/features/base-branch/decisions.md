@@ -31,3 +31,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T22:28:53Z [dismiss] comprehension p1 #1: name the .xagent brief path in the resolver brief — the design's step 2 names it exactly and the task file quotes that section
 - 2026-12-10T22:28:54Z [dismiss] comprehension p1 #2 (part): prose tasks' tests do not prove prose — feature-prose now runs the routing tests that read the description; the rest is checked by the lead's diff review
 - 2026-12-10T22:28:55Z [dismiss] comprehension p1 #7, #8: define check-in mode and delegate.ps1 in the plan — lead-only context defined in the feature skill
+- 2026-12-10T22:28:56Z [dismiss] comprehension p1 #9: drop 'stage and gate' from finish-abandon's filter — abandon is tested in that Describe
