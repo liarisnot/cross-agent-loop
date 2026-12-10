@@ -54,7 +54,7 @@ The base branch is only for pieces that are not working software on their own. A
 ## Goals
 
 *   **G1. One recorded base branch per feature.** `feature new` writes `base` into `feature.json` (schema field, local branch-name pattern). An absent `base` means `main`; existing records are not rewritten. The base branch is chosen automatically by one resolver that `new` and `brainstorm` both call (see [Choosing the base branch](#choosing-the-base-branch)), announced in one line before anything is written, and can be overridden with `-Base`. A brief that disagrees with a non-`main` checkout is a refusal. Pass: tests for each choice, the override and the refusal; old records still load.
-*   **G2. Every `main` rule reads the resolved merge target.** Branch point, `finish` target, `done`, drift range, rule-file diff, abandon target, reconcile checks, done listing, next-step text, the phase-boundary merge, the as-built fold, and `light-cycle`'s four `main` uses, as listed in one site table. Pass: the existing suites pass unchanged for features without `base`, and a parallel set of fixtures with a base branch passes.
+*   **G2. Every `main` rule reads the resolved merge target.** Branch point, `finish` target, `done`, drift range, rule-file diff, abandon target, reconcile checks, done listing, next-step text, the phase-boundary merge, the as-built fold, and the four `main` literals in `light-cycle.ps1` (sites 14–16), as listed in one site table. Pass: the existing suites pass for features without `base`, with only the two edits named in [Verification Plan](#verification-plan), and a parallel set of fixtures with a base branch passes.
 *   **G3. Done frees the lock when a piece lands on its base branch.** A signed-off feature merged into its base branch is done and no longer blocks `new` or `light-cycle start`. A signed-off feature whose recorded base branch does not exist is **base missing**: reported, not in progress. Pass: tests for done-on-base, shipped-to-`main` and base-missing.
 *   **G4. Briefs reach their base branch at approval.** `brainstorm` commits an approved brief, with `Base:` (and `Source:` when adopted from a doc) lines, to its base branch at approval, also while the checkout is on a feature branch, through the off-checkout commit. The brief is committed once; `feature new` reads it from the base branch and never copies it. Pass: a brief approved while `feature/x` is checked out lands on the base branch, and the user's index, working tree and branch are unchanged.
 *   **G5. Base-scoped status.** Compact rows for briefs, features and unadopted docs on a base branch; how far it is behind and ahead of `main`; whether every piece is finished; the hook state. On `main`, one summary line per recorded base branch. Status on a named base branch without checking it out. Pass: fixture repos with each row kind and each summary line.
@@ -79,7 +79,7 @@ The base branch is only for pieces that are not working software on their own. A
 
 ## Open Questions
 
-None. Every question from the two brainstorm rounds was decided by the author or by the lead from the lenses (brief, Key Decisions).
+None open. The decisions are recorded in the approved brief's Key Decisions.
 
 ## Critical User Journeys (CUJs)
 
@@ -129,7 +129,7 @@ None. Every question from the two brainstorm rounds was decided by the author or
 | `skills/feature/scripts/feature.ps1` | `new` gains `-Base` and records `base`. Every site in the [site table](#site-table) reads the resolved target. New subcommands `resolve-base`, `commit-file`, `deliver` and `check-push`. `status` gains `-Base`, base-scoped rows and the `main` summary. `reconcile` gains the `undelivered-base` contradiction. |
 | `skills/feature/schemas/feature.schema.json`, `status.schema.json` | Optional `base` (pattern of a local branch name, never `main`, `feature/*` or `fix/*`). New status fields. |
 | `skills/feature/hooks/pre-push` (new) | `sh` script, tracked, copied into `.git/hooks/` by `new` (first feature on a base branch) and by `deliver`. |
-| `skills/light-cycle/scripts/light-cycle.ps1` | Its three `main` literals read `Resolve-MergeTarget` (from the checkout when no feature exists). |
+| `skills/light-cycle/scripts/light-cycle.ps1` | Its four `main` literals (sites 14–16) read `Resolve-MergeTarget` (from the checkout when no feature exists). |
 | `skills/brainstorm/SKILL.md` | Step 4 resolves the base with `feature.ps1 resolve-base` and commits through `feature.ps1 commit-file`; new "Starting from an existing doc" step; `Base:` and `Source:` lines. |
 | `skills/feature/stages/*.md`, `skills/feature/SKILL.md`, `skills/light-cycle/SKILL.md` | Vocabulary, phase-boundary merge of the base branch, as-built fold on the base branch, deliver rows, base-scoped status report. |
 
@@ -146,41 +146,46 @@ None. Every question from the two brainstorm rounds was decided by the author or
 
 *   **`feature.json`** gains one optional field, `base`: the base branch name, written once by `new` and never rewritten. It is written only when the base is not `main`, so a `main` feature's record is byte-identical to today's.
 *   **Briefs** gain plain lines under `Status:`: `Base: <branch>` (always written by brainstorm at approval, `main` included) and `Source: <path>` (only when the brief was seeded from an existing doc). After `feature new`, `feature.json`'s `base` is authoritative; the brief line is only the input to the automatic choice.
-*   **One resolver.** `Get-FeatureBase` is the only code that turns a record into a base branch name (`base`, else `main`). `Resolve-MergeTarget` is the only code that turns the current situation (a feature name, or the checkout) into a merge target. No other code reads `base`.
+*   **One resolver.** `Get-FeatureBase` is the only code that turns a record into a base branch name (`base`, else `main`). `Resolve-MergeTarget` is the only code that turns the current situation into a merge target: given a feature name, it returns that feature's `Get-FeatureBase`; given none, the checkout must be `main` or a recorded base branch and is the target; any other checkout throws `not on main or a base branch: <checkout>`. No other code reads `base`.
 
 ### Choosing the base branch
 
 One function, `Resolve-BaseBranch`, chooses the base branch for both a new feature and a brief being approved. It returns `base` and `baseFrom` (`flag`, `brief`, `feature`, `checkout` or `default`), checking in this order:
 
-1.  An explicit `-Base <branch>`, which must exist locally and must not be `feature/*` or `fix/*` (`-Base main` is allowed and means no base branch).
-2.  The brief's `Base:` line, when a brief of that name exists. Lookup order: an approved `.xagent/brainstorm/<name>/concepts_brief.md`; else `docs/briefs/<name>.md` in the trees of the checkout, `main` and every recorded base branch. If copies on different branches name different bases, it refuses and names them. The value must pass the same checks as `-Base`.
-3.  When the checkout is `feature/<f>`: that feature's recorded base (`Get-FeatureBase`). This is the case of a brief approved while a feature builds (CUJ 2).
-4.  The checked-out branch, when there is one (not a detached HEAD) and it is not `main`, `feature/*` or `fix/*`.
-5.  `main`.
+1.  An explicit `-Base <branch>`, which must exist locally and must not be `feature/*` or `fix/*` (`-Base main` is allowed and means no base branch). It wins outright.
+2.  **The brief's vote.** Every copy of the brief is read: `.xagent/brainstorm/<name>/concepts_brief.md` if it exists, and `docs/briefs/<name>.md` in the trees of the checkout, `main` and every recorded base branch. A `Base:` line is the whole line `Base: <branch>`, no bullet. A copy without one (every brief approved before this change) does not vote. If two copies vote for different branches, it refuses: "brief `<name>` says `<x>` on `<place>` and `<y>` on `<place>`". The vote must pass the same checks as `-Base`.
+3.  **The situation.** When the checkout is `feature/<f>`: that feature's `Get-FeatureBase` (a brief approved while a feature builds, CUJ 2). Else the checked-out branch, when there is one (not a detached HEAD) and it is not `main`, `feature/*` or `fix/*`. Else nothing.
+4.  If step 2 voted and step 3 found a branch and they differ, it refuses: "brief says `<x>`, checkout says `<y>`; pass -Base". Otherwise the vote, else step 3's branch, else `main`.
 
-When 2 and 4 both apply and differ, it refuses: "brief says `<x>`, checkout is `<y>`; pass -Base". Two callers, no second copy of the order:
+Two callers, no second copy of the order:
 
-*   `feature.ps1 resolve-base -Repo <repo> -Name <name> [-Base <b>]` is read-only and prints the result. `brainstorm` calls it at approval and writes the result into the brief's `Base:` line. It works while a feature is in progress.
-*   `feature.ps1 new` calls the same function and returns the base it recorded. Before `new`, the lead runs `resolve-base` and states the base in chat, so nothing is written before the user sees it.
+*   `feature.ps1 resolve-base -Repo <repo> -Name <name> [-Base <b>]` is read-only and prints `{ok, base, baseFrom}`. `brainstorm` calls it at approval and writes the result into the brief's `Base:` line. It works while a feature is in progress.
+*   `feature.ps1 new` calls the same function and adds `base` (`main` reported as `main`; the field is omitted from `feature.json`) to its existing result. Before `new`, the lead runs `resolve-base` and states the base in chat, so nothing is written before the user sees it.
 
 ### Done, shipped and base missing
 
 `Get-EffectiveStage` becomes:
 
 ```text
-if stored stage is abandoned            -> abandoned
-base := Get-FeatureBase(feature)
+if stored stage is abandoned                 -> abandoned
+base   := Get-FeatureBase(feature)
+signed := gates.signed-off is recorded
+if refs/heads/feature/<name> does not exist:   (no merge-base call on the missing ref)
+    if signed -> done                          (branch deleted after finish; today's main-tree rows)
+    else      -> the record is skipped
 if base branch does not exist locally:
-    if signed-off and branch is ancestor of main -> done   (delivered, then deleted)
-    if signed-off                                -> base-missing
-    else                                         -> stored stage
-if signed-off and feature/<name> is ancestor of base -> done
-else                                                  -> stored stage
+    if signed and signed-off.sha is ancestor of main -> done   (delivered, then deleted; baseExists false)
+    if signed                                        -> base-missing
+    else                                             -> stored stage   (next step below)
+if signed and feature/<name> is ancestor of base -> done
+else                                              -> stored stage
 ```
 
-`base-missing` is a derived stage like `done`: never stored, not counted by `Get-InProgressFeatures`. Status adds `shippedToMain` to each done row: the commit recorded in `gates.signed-off.sha` is an ancestor of `main`. That commit survives the deletion of `feature/<name>`, so a feature whose branch was deleted after `finish` still reports correctly. A `base-missing` feature that is shipped is shown as done with the note "delivered; base branch `<b>` since deleted".
+Ancestry here and in [Detecting a delivery that skipped deliver](#detecting-a-delivery-that-skipped-deliver) uses a new `Test-CommitIsAncestor -Ancestor <rev> -Descendant <rev>`: both sides go through `git rev-parse --verify --quiet <rev>^{commit}`, a side that does not resolve returns false, and only then `git merge-base --is-ancestor` runs. The existing `Test-MergeBaseIsAncestor`, which takes a branch name and throws on a missing ancestor, keeps its current callers.
 
-`Get-FeatureList` also reads `docs/features/` from every recorded base branch, not only from `main`, so a feature whose branch was deleted after `finish` is still listed as done on its base branch. When one feature appears in several places, the first wins: its `feature/<name>` tip, then a recorded base branch, then `main`.
+`base-missing` is a derived stage like `done`: never stored, not counted by `Get-InProgressFeatures`, and skipped by `Select-FeatureName` and by reconcile's wrong-branch check, the same as `done`. A feature that is not signed off and whose base is gone stays in progress: its next step is "base branch `<b>` not found locally; restore it or abandon", and `finish` refuses with "base branch `<b>` not found locally" before any switch. Status adds `shippedToMain` to each done row: the commit recorded in `gates.signed-off.sha` is an ancestor of `main`. That commit survives the deletion of `feature/<name>`, so a feature whose branch was deleted after `finish` still reports correctly. A feature whose base is gone but which is shipped is `done` with `baseExists: false`, reported as "delivered; base branch `<b>` since deleted".
+
+`Get-FeatureList` also reads `docs/features/` from every recorded base branch, not only from `main`, so a feature whose branch was deleted after `finish` is still listed as done on its base branch. A base branch's tree also holds every record it inherited from `main`, so from `<b>`'s tree only records whose `Get-FeatureBase` is `<b>` are taken, with today's filter (signed off, not abandoned). A `base` value that fails the schema pattern is a refusal, `invalid base <value>`, not a skip. When one feature appears in several places, the first wins: its `feature/<name>` tip, then a recorded base branch, then `main`.
 
 ### Site table
 
@@ -194,18 +199,18 @@ Every `main` site, its new reference, and what happens when `base` is absent (al
 | 4 | `Get-FeatureList` reads `main`'s `docs/features/` (~118–130) | `main` plus every recorded base branch |
 | 5 | Sign-off drift range `main...feature/<name>` (`stages/signoff.md`) | `<base>...feature/<name>` |
 | 6 | `Get-StatusDiffTouchesRuleFiles` `main...feature/<name>` (~621) | `<base>...feature/<name>` |
-| 7 | Abandon: `switch main` (~922) | feature's base when it exists and is not checked out in another worktree, else `main`; when neither can be switched to, the abandon still succeeds and reports where the checkout stayed |
+| 7 | Abandon: `switch main` (~922) | only when the tree is clean, as today: the feature's base when it exists and is not checked out in another worktree, else `main`. When the switch is skipped or refused, the abandon still succeeds; the result gains `checkout` (the branch it stayed on), and the lead reports it |
 | 8 | Reconcile: merge in progress only when on `main` (~2045) | when on `main` or on the feature's base |
-| 9 | Reconcile: `merged-without-signoff` against `main` (~2055) | against the feature's base, and against `main` |
+| 9 | Reconcile: `merged-without-signoff` against `main` (~2055) | against the feature's base; and against `main` only when the base is not `main`. One contradiction per feature, naming the first branch found |
 | 10 | Next-step strings "merged into main", "Run finish to merge into main" (~577, ~610) | "done on `<base>`", "Run finish to merge into `<base>`"; `main` features keep "main" |
 | 11 | Task-trailer range, `feature(<name>): start` subject scan (~1250) | unchanged: the scan follows first parents of `feature/<name>` only, so a merge of the base branch into the feature (a second parent) never brings a sibling feature's task trailers into the range |
 | 12 | Phase-boundary merge of `main` into the feature (`stages/build.md`) | merge the feature's base into it, never `main` |
 | 13 | As-built fold and post-merge fixes after sign-off (`stages/signoff.md`) | on the feature's base |
 | 14 | `light-cycle start`: `not on main` check (~272) | checkout must be the resolved target: `main` or a recorded base branch |
 | 15 | `light-cycle start`: `rev-parse main` for the cycle's `baseSha` and `branch fix/<name> main` (~307–308) | the checked-out target for both; recorded in `cycle.json` as `target` (otherwise the merge's diff check would compare against `main` and see the whole base branch) |
-| 16 | `light-cycle merge`: `not on main` check (~1284) | `cycle.json` `target` |
+| 16 | `light-cycle merge`: `not on main` check (~1284) | `cycle.json` `target` (absent means `main`) |
 | 17 | Test fixtures in `feature.Tests.ps1`, `WorkGuard.Tests.ps1`, `light-cycle.Tests.ps1` | unchanged, plus a parallel base-branch fixture set |
-| 18 | Prose: `SKILL.md` (9), `stages/signoff.md` (6), `stages/build.md` (3), `stages/design.md`, `stages/status.md`, `skills/brainstorm/SKILL.md`, `skills/light-cycle/SKILL.md` (4) | the resolved target and the [vocabulary](#terms); each occurrence checked by hand |
+| 18 | Prose: `SKILL.md` (10 on 9 lines), `stages/signoff.md` (6), `stages/build.md` (3), `stages/design.md`, `stages/status.md`, `skills/brainstorm/SKILL.md`, `skills/light-cycle/SKILL.md` (3, one of them the checklist review's `-Base main`) | the resolved target and the [vocabulary](#terms); the `main`-literal test in Risks fails on any hit outside its allow-list |
 
 A **recorded base branch** is a local branch other than `main`, `feature/*` and `fix/*` that is named as a base by a record, where the records are read from these trees: every `feature/*` tip (its `feature.json` `base`), and every **candidate branch**, meaning every local branch (`refs/heads/*`) except `main`, `feature/*` and `fix/*` (the `Base:` lines of `docs/briefs/*.md` and the `base` of `docs/features/*/feature.json` in that branch's own tree). A candidate branch is recorded only when a record names it. So a branch whose only record is a brief committed onto it, or a feature whose branch was deleted after `finish`, still makes it a base branch. `main`'s tree is read too, so a base branch whose records were delivered stays recorded while it exists. `Get-RecordedBaseBranches` computes the set with `git ls-tree` and `git show <ref>:<path>` (as `Get-FeatureJsonFromRef` does); it is the only list status, reconcile, `light-cycle` and the hook read.
 
@@ -213,7 +218,8 @@ A **recorded base branch** is a local branch other than `main`, `feature/*` and 
 
 Reads that today use the working tree read the base branch's ref when the checkout is not on it:
 
-*   `new`'s "design doc already exists" check: `git cat-file -e <base>:<path>`. A file found there without `-DesignDoc` is an adoption prompt (adopt it, or pick another name).
+*   `new`'s design-doc checks in `Resolve-NewFeatureDesignDoc`: both the default-name collision and `designDocExists` read `git cat-file -e <base>:<path>`, and the working-tree check stays beside them, because `Test-TreeClean` ignores untracked files and an untracked `docs/designs/<name>.md` would otherwise be overwritten after `switch -c`. A file found without `-DesignDoc` keeps today's error: "design doc docs/designs/<name>.md already exists; pass -DesignDoc to adopt it, or choose another name".
+*   `new`'s name check: the name is taken when `refs/heads/feature/<name>` exists or `docs/features/<name>/feature.json` is in `main`'s tree, a recorded base branch's tree or a `feature/*` tip; the error is "feature `<name>` already exists on `<place>`". A brief of the same name is not a collision.
 *   Brief discovery in `stages/design.md`: `docs/briefs/<name>.md` is read with `git show <base>:docs/briefs/<name>.md`. The copy step (from `.xagent/brainstorm/` into `docs/briefs/`) runs only when the brief is not yet on the base branch, which after this change means a brief approved before it.
 
 ### The off-checkout commit
@@ -221,24 +227,44 @@ Reads that today use the working tree read the base branch's ref when the checko
 New subcommand `feature.ps1 commit-file -Repo <repo> -Branch <b> -Path <repo path> -From <file> -Message <m>` (one file; its only caller commits one brief). It calls `Add-FilesToBranch`:
 
 1.  The caller holds the repo lock. `commit-file` takes it itself (it is a top-level command); `Add-FilesToBranch` never does, so `new`, `finish` and `light-cycle` can call it inside their own lock.
-2.  If `<b>` is the current checkout: refuse unless the paths are clean, then copy the files and commit them with the existing `Invoke-FeatureCommit` (named paths only).
-3.  If `<b>` is checked out in another worktree: refuse, naming the worktree path. To proceed, run the same request from that worktree, where step 2 applies.
-4.  Otherwise: take a temporary detached worktree at `<b>` from `New-TempWorktree` (below), copy the file in, `git add`, `git commit` (identity, hooks, signing, line endings and modes all as a normal commit), then `git update-ref refs/heads/<b> <new> <old>` with `-m "<message>"`. On a moved ref, remove the worktree and start again from step 2, at most 3 times. Remove the worktree in `finally`.
-5.  `New-TempWorktree` is the one helper for temporary worktrees, shared with `deliver -OnHost`. It creates `<root>/tmp-<pid>-<guid>`, where `<root>` is the sibling folder `delegate.ps1` already uses for its worktrees (`<repo parent>/<repo name>.xagent/`), so no checkout nests inside the user's folder. Before creating one, it removes any `<root>/tmp-*` folder whose `<pid>` is no longer running (`git worktree remove --force`, then `git worktree prune`); a live one may be a `deliver -OnHost` test running outside the lock, so it is kept. `Remove-TempWorktree` removes it in `finally`.
-6.  Every `-Path` must be repo-relative, inside the repo, and outside `.git/`; anything else is refused before any change.
+2.  If `<path>` already exists on `<b>` and `-Replace` was not passed: refuse with "`<path>` already on `<b>`". The lead asks the user whether to replace it (rerun with `-Replace`) or choose another name, as brainstorm asks today. A replacement whose bytes equal the committed file is a no-op that returns the tip with `unchanged: true`.
+3.  If `<b>` is the current checkout: refuse unless the paths are clean, then copy the files and commit them with the existing `Invoke-FeatureCommit` (named paths only).
+4.  If `<b>` is checked out in another worktree: refuse, naming the worktree path. To proceed, run the same request from that worktree, where step 2 applies.
+5.  Otherwise: take a temporary detached worktree at `<b>` from `New-TempWorktree` (below), copy the file in, `git add`, `git commit` (identity, hooks, signing, line endings and modes all as a normal commit), then `git update-ref refs/heads/<b> <new> <old>` with `-m "<message>"`. On a moved ref, remove the worktree and start again from step 2, at most 3 times; then refuse with "`<b>` moved 3 times during the commit; try again". Remove the worktree in `finally`.
+6.  `New-TempWorktree` is the one helper for temporary worktrees, shared with `deliver -OnHost`. It creates `<root>/tmp-<pid>-<guid>`, where `<root>` is the sibling folder `delegate.ps1` already uses for its worktrees (`<repo parent>/<repo name>.xagent/`), so no checkout nests inside the user's folder. Before creating one, it removes any `<root>/tmp-*` folder whose `<pid>` is no longer running (`git worktree remove --force`, then `git worktree prune`); a live one may be a `deliver -OnHost` test running outside the lock, so it is kept. `Remove-TempWorktree` removes it in `finally`.
+7.  Every `-Path` must be repo-relative, inside the repo, and outside `.git/`; anything else is refused before any change.
 
-It prints `{ok, branch, commit, checkout}`, which the lead turns into "Committed `<path>` to `<b>` at `<short sha>`; your checkout stays on `<checkout>`." It never merges.
+It prints `{ok, branch, commit, checkout, unchanged}`, which the lead turns into "Committed `<path>` to `<b>` at `<short sha>`; your checkout stays on `<checkout>`." It never merges.
 
 ### Base-scoped status
 
-`feature.ps1 status` gains `-Base <branch>`. Scope: `-Base` if given; else the selected feature's base; else the checked-out branch when it is a recorded base branch. When the scope is a base branch, the output adds `base` with:
+`feature.ps1 status` gains `-Base <branch>`. It does not change feature selection. A `-Base` that is `main` or not a recorded base branch refuses: "not a recorded base branch: `<b>`". Scope: `-Base` if given; else the selected feature's base; else the checked-out branch when it is a recorded base branch. When the scope is a base branch, the output adds `base` with:
 
-*   `rows`: `{name, kind: feature|brief|unadopted, stage, shippedToMain, next}`. Feature rows come from `Get-FeatureList` filtered by base. Brief rows are files in `docs/briefs/` on the base branch whose `Base:` names it and which have no `feature.json`. Unadopted rows come from `Get-DocClaims`.
+*   `rows`: `{name, kind: feature|brief|unadopted, stage, shippedToMain, next}`. Feature rows come from `Get-FeatureList` filtered by base. Brief rows are files in `docs/briefs/` on the base branch whose `Base:` names it and whose name is not already a feature row (a feature in progress has its `feature.json` only on `feature/<name>`, so rows are de-duplicated by name against `Get-FeatureList`). Unadopted rows come from `Get-DocClaims`.
 *   `behind`, `ahead`: `git rev-list --left-right --count main...<base>`.
 *   `allFinished`: no feature row is in progress.
 *   `hook`: `installed`, `absent`, `foreign` or `hooksPath`.
 
 Every `status` call, with or without a selected feature, adds `contradictions`: the repo-wide checks (`undelivered-base` for every recorded base branch), so CUJ 4 is reported when no feature is in progress. On `main` with no feature selected, `status` also adds `bases`: one entry per recorded base branch with counts (`briefs`, `inProgress`, `doneNotDelivered`, `unadopted`), `exists`, and its next step. Object reads use `git ls-tree` and `git show <ref>:<path>` through the existing `Invoke-GitRepo`, as `Get-FeatureJsonFromRef` does.
+
+**Status fields.** Every new field is optional in `status.schema.json`, so the existing samples `status-none.json` and `status-selected.json` still pass; the new tests assert them.
+
+| Where | Field | Shape |
+|---|---|---|
+| `features[]` (nothing selected) | `base`, `shippedToMain`, `baseExists` | string; boolean; boolean (on done rows). The stage enum of this array alone gains `base-missing`. |
+| selected feature | `shippedToMain`, `baseExists` | booleans, present when the effective stage is `done`; `stage` stays the stored stage and done stays a warning plus `nextAction`, as today |
+| `base` | `name`, `rows`, `behind`, `ahead`, `allFinished`, `hook` | as listed above |
+| `base.rows[]` | `name`, `kind`, `stage`, `shippedToMain`, `next` | `kind` is `feature`, `brief` or `unadopted`; for `brief` and `unadopted` rows `stage` is null and `shippedToMain` false; `name` of an unadopted row is its repo path; `next` is one string |
+| `bases[]` | `name`, `briefs`, `inProgress`, `doneNotDelivered`, `unadopted`, `exists`, `next` | counts are integers |
+| `contradictions[]` | `kind`, `message` | as reconcile reports them |
+
+The `next` and `nextAction` strings, in full:
+
+*   brief row: "design it as a feature"; unadopted row: "adopt it: design it as a feature, or brainstorm it".
+*   base-missing: "base branch `<b>` not found locally; restore it to deliver".
+*   base feature done: "Nothing to do on this feature: it is done on `<b>`, not yet delivered to main." (shipped: "...done on `<b>` and delivered to main."); not finished: "Run finish to merge into `<b>`." `main` features keep today's "Nothing to do: the feature is done and merged into main." and "Run finish to merge into main."
+*   `bases[].next`, first match: missing ref, "base branch `<b>` not found locally"; behind `main`, "merge main into `<b>`"; work in progress, "finish the features in progress"; unadopted docs, "adopt or deliver the unadopted docs"; ahead of `main`, "deliver `<b>`"; else "nothing to deliver".
+*   `undelivered-base` message: the CUJ 4 sentence.
 
 ### Claims and adoption
 
@@ -252,22 +278,22 @@ Every other remaining path is an unadopted row; the row names the file only. The
 
 Because a delivered doc is in `main`'s tree, it stops being a row after the delivery. `deliver` therefore lists the unadopted docs it is about to carry into `main` in its result, and the lead shows them before reporting the delivery done; adopting them first is the user's call.
 
-**Moving review files at adoption.** At adoption through `feature new -DesignDoc`, the lead lists files the base branch added outside `docs/designs/` and `docs/briefs/` whose names contain the design's name, and asks which are its reviews. The existing `feature.ps1 commit-records` gains `-AdoptReview <path>` (repeatable): it checks each path is a tracked file outside `docs/features/`, runs `git mv` into `docs/features/<name>/reviews/adopted/`, and commits the removals and additions together on the feature branch, so the tree stays clean. `Get-ReviewNumber` counts only `reviews/design-*.md` and `reviews/plan-*.md`, so the subfolder does not change review numbering.
+**Moving review files at adoption.** At adoption through `feature new -DesignDoc`, the lead lists the candidates, `git diff --name-only --diff-filter=A main...<base>` outside `docs/designs/` and `docs/briefs/` whose path contains the design file's stem, and asks which are its reviews. The existing `feature.ps1 commit-records` gains `-AdoptReview <path>` (repeatable): it refuses a path that is untracked, modified, outside the repo, inside `docs/features/`, or whose basename repeats another `-AdoptReview` or already exists in `reviews/adopted/`; then it creates `docs/features/<name>/reviews/adopted/`, runs `git mv`, and passes both `docs/features/<name>` and the removed source paths to `Invoke-FeatureCommit`, so the removals and additions land in one commit and the tree stays clean. `stages/design.md` has the lead pass `-Message "adopt reviews"`. `Get-ReviewNumber` counts only `reviews/design-*.md` and `reviews/plan-*.md`, so the subfolder does not change review numbering.
 
 ### Deliver
 
-`feature.ps1 deliver -Repo <repo> -Base <b> [-Command <test>] [-OnHost -Quote <words>]`. Default `-Command` is `pwsh -NoProfile -File scripts/test.ps1` when that file exists on `<b>`; otherwise `deliver` refuses with "pass -Command". The command used is part of the returned summary.
+`feature.ps1 deliver -Repo <repo> -Base <b> [-Command <test>] [-OnHost -Quote <words>]`. `-OnHost` without `-Quote`, or `-Quote` without `-OnHost`, is refused. Default `-Command` is `pwsh -NoProfile -File scripts/test.ps1` when `git cat-file -e <b>:scripts/test.ps1` finds it (the checkout is `main`, so the working tree cannot answer); otherwise `deliver` refuses with "pass -Command". The command used is part of the returned summary.
 
 1.  **Checks, under the repo lock.** Refuse unless the checkout is `main` with a clean tree and no merge in progress; `<b>` is a recorded base branch and exists; `main` is an ancestor of `<b>` ("merge `main` into `<b>` first"); `<b>` is ahead of `main` ("nothing to deliver"); and `Get-OpenCycles` is empty. Record `<sha>` = `rev-parse <b>` and `<mainSha>` = `rev-parse main`. Release the lock, so a brief can still be committed during a test run of up to an hour.
-2.  **Test.** Without `-OnHost`: `delegate.ps1 -SandboxRun -Repo <repo> -Base <sha> -Command <test> -TimeoutSec 3600` (`-Base` there is the commit to test, not a branch). With `-OnHost`: take a worktree at `<sha>` from `New-TempWorktree`, run the command there with the existing `Invoke-TaskTestCommand` (the host runner `verify -OnHost` uses), remove the worktree, and log the quote in the summary; exit 0 passes, anything else is `failed` with its tail. The sandbox result is read with the existing `ConvertFrom-DelegateSandboxResult`, as phase tests read it:
+2.  **Test.** Without `-OnHost`: a new `Invoke-DeliverSandboxRun` starts `delegate.ps1 -SandboxRun -Repo <repo> -Base <sha> -Command <test> -TimeoutSec 3600` (`-Base` there is the commit to test, not a branch; no `-Worktree`, so not `Get-VerifySandboxProcessStartInfo`, which passes one; no `-Feature`, since no feature's cap applies). The delegate path honours `$env:XAGENT_DELEGATE_SCRIPT` as `verify` does, so tests can stub it. With `-OnHost`: take a worktree at `<sha>` from `New-TempWorktree`, run the command there with the existing `Invoke-TaskTestCommand -TimeoutSec 3600` (the host runner `verify -OnHost` uses), remove the worktree; exit 0 passes, a timeout is `timeout`, anything else is `failed`. The sandbox run's stdout JSON is read directly, as `stages/build.md` reads a phase test, not through `ConvertFrom-DelegateSandboxResult` (which folds timeout into a failure and renames the slot error). Every non-pass returns `{ok: true, delivered: false, status, tail}`:
     *   `ok`, `status: ran`, `exitCode: 0` → passed;
-    *   `ran` with another exit code → `{ok: true, delivered: false, status: failed, tail}`;
-    *   `environment-missing` → `{ok: true, delivered: false, status: environment-missing, proposal}`; the lead runs `delegate.ps1 -SandboxEnv -Apply` (asking when the proposal needs approval) and delivers again;
-    *   `timeout`, `sandbox: no free slot` and other `sandbox:` errors → `delivered: false` with that status; never treated as a test failure or a pass.
-3.  **Merge, under the repo lock again.** Refuse unless the checkout is still `main`, the tree is clean, `rev-parse main` is still `<mainSha>` and `rev-parse <b>` is still `<sha>`; otherwise the tested tree is not the one that would be merged ("`main` or `<b>` moved during the test; deliver again"). Then `Invoke-MergeNoFfOrAbort -Branch <sha> -Message "deliver(<b>)" -Trailer "Xagent-Delivery: base=<b> sha=<sha>"`, and check that `HEAD` is a new merge commit whose second parent is `<sha>`.
-4.  **Result.** Install the hook if missing (below). Return `{ok, delivered: true, merge, sha, command, inProgress: [...features on <b> still mid-build], unadopted: [...paths carried into main], hook}`. Never push.
+    *   `ran` with another exit code → `failed`;
+    *   `environment-missing` → `environment-missing`, plus `proposal`; the lead runs `delegate.ps1 -SandboxEnv -Apply -Base <b>` (asking when the proposal needs approval; without `-Base` it would build `main`'s environment) and delivers again;
+    *   `timeout` → `timeout`; `sandbox: no free slot` → `slot-busy`; any other `sandbox:` error → `sandbox-error`. None is treated as a test failure or a pass. `tail` is set on these too, because `stages/deliver.md` quotes the lines before asking for `-OnHost`.
+3.  **Merge, under the repo lock again.** Refuse unless the checkout is still `main`, the tree is clean, `rev-parse main` is still `<mainSha>` and `rev-parse <b>` is still `<sha>`; otherwise the tested tree is not the one that would be merged ("`main` or `<b>` moved during the test; deliver again"). Then `Invoke-MergeNoFfOrAbort -Branch <sha> -Message "deliver(<b>)" -Trailer "Xagent-Delivery: base=<b> sha=<sha>"`, and check that `HEAD` is a new merge commit whose second parent is `<sha>`. A conflict takes the existing abort path and refuses with "merge conflict in `<files>`". Still under this lock, `inProgress` is captured: `Get-FeatureList` rows whose `base` is `<b>` and whose effective stage is not `done`, `abandoned` or `base-missing`.
+4.  **Result.** Install the hook if missing (below). Return `{ok, delivered: true, merge, sha, command, where, quote, inProgress, unadopted, hook}`: `where` is `sandbox` or `host`, `quote` is present with `-OnHost`, `inProgress` the names above, `unadopted` the paths carried into `main`. Never push.
 
-The lead follows a new `stages/deliver.md`: run without `-OnHost`; on a failure whose lines look like a sandbox limit, ask the user, quote the lines, and rerun with `-OnHost -Quote` on a clear yes, as phase tests do.
+The lead follows a new `stages/deliver.md`. If the checkout is `<b>` with a clean tree (as `finish` leaves it), the lead runs `git switch main` first; with a dirty tree it stops and asks the user to commit or stash. `deliver` itself never switches. Run without `-OnHost`; on a failure whose lines look like a sandbox limit, ask the user, quote the lines, and rerun with `-OnHost -Quote` on a clear yes, as phase tests do. A refusal because `main` or `<b>` moved during the test (for example a brief committed onto `<b>`) is a retry, not a bug: deliver again.
 
 ### Detecting a delivery that skipped deliver
 
@@ -276,13 +302,13 @@ A base branch's first-parent chain runs back through the commit it was cut from 
 `Get-UndeliveredBaseCommits -Base <b> [-Target <ref or sha>]` (`-Target` defaults to `main`; the hook passes the pushed `<local sha>`):
 
 1.  **Start.** `start` := the oldest commit on `<b>`'s first-parent chain whose tree holds a record naming `<b>` (a brief with `Base: <b>` or a `feature.json` with `base: <b>`), found with `git log --first-parent --reverse <b> -- docs/briefs docs/features` and the shared object reader. The **own commits** of `<b>` are `start` and every first-parent commit after it. With no such commit, `<b>` is not a recorded base branch and is not checked.
-2.  **Boundary.** Along a first-parent chain, "is an ancestor of `<target>`" holds for a commit and all commits before it, so the commits not yet in `<target>` form the newest part of the chain. `n` := the count of `git rev-list --first-parent <b> ^<target>`; `K` := the `n`-th commit of `git rev-list --first-parent <b>` counted from 0, the newest chain commit that `<target>` already has. No `K` means nothing of `<b>` is in `<target>`.
+2.  **Boundary.** Along a first-parent chain, "is an ancestor of `<target>`" holds for a commit and all commits before it, so the commits not yet in `<target>` form the newest part of the chain. `n` := the count of `git rev-list --first-parent <b> ^<target>`; `K` := the `n`-th commit of `git rev-list --first-parent <b>` counted from 0, the newest chain commit that `<target>` already has. `n = 0` makes `K` the tip: all of `<b>` is in `<target>`. Only when index `n` does not exist (n equals the chain length) is there no `K`, meaning nothing of `<b>` is in `<target>`.
 3.  **Own?** If `start` is not an ancestor of (or equal to) `K`, only pre-base history is in `<target>`: clean.
-4.  **Covered?** `covered` := the `sha` of the newest `Xagent-Delivery: base=<b>` trailer on `<target>`'s first-parent history (`git log --first-parent --format=%(trailers:key=Xagent-Delivery,valueonly) <target>`, stopping at the first match). If `covered` exists and `K` is an ancestor of (or equal to) `covered`, clean. Otherwise report `undelivered-base` with `<b>` and `K`.
+4.  **Covered?** `covered` := the `sha` of the newest `Xagent-Delivery` trailer whose `base=` token equals `<b>` exactly on `<target>`'s first-parent history (`git log --first-parent --format=%(trailers:key=Xagent-Delivery,valueonly) <target>`, stopping at the first match). If `covered` exists and `K` is an ancestor of (or equal to) `covered`, clean; a `covered` sha that no longer resolves counts as not covered. Otherwise report `undelivered-base` with `<b>` and `K`.
 
 This costs two `rev-list` calls and at most two ancestry checks per base branch. It catches fast-forwards (the own commits are then `main`'s own chain) and `--no-ff` hand merges, and never flags `finish` or cycle merges into `main` (they bring no own commit of a base branch). A base branch deleted after an unchecked merge is not detected (non-goal).
 
-Reconcile runs it for every recorded base branch, also when no feature is selected (`feature.ps1 reconcile -Repo <repo>` without `-Name` runs only these repo-wide checks), and status reports the same in `contradictions`. The router runs the repo-wide reconcile when `selected` is null and reports any contradiction before anything else.
+Reconcile runs it for every recorded base branch, also when no feature is selected: `feature.ps1 reconcile` without `-Name` still selects a feature with `Select-FeatureName` as today, and only when none is selected does it run just these repo-wide checks instead of refusing, and status reports the same in `contradictions`. The router runs the repo-wide reconcile when `selected` is null and reports any contradiction before anything else.
 
 ### The `pre-push` hook
 
@@ -291,15 +317,16 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 *   It reads stdin lines `<local ref> <local sha> <remote ref> <remote sha>` and exits 0 unless a line has remote ref `refs/heads/main` and a local sha that is not all zeros (a delete).
 *   Only then it runs `"<pwsh>" -NoProfile -File "<skill dir>/scripts/feature.ps1" check-push -Repo "$(git rev-parse --show-toplevel)" -Target <local sha>`. The absolute paths of `pwsh` and `<skill dir>` are written into the hook at install, converted to forward slashes and quoted, so spaces in `C:/Program Files/...` work and the hook does not depend on the `PATH` Git gives `sh`. The repo is resolved at run time, so a push from a linked worktree checks that worktree's repo.
 *   `check-push` evaluates `Get-UndeliveredBaseCommits` with `-Target <local sha>`: trailers and ancestry are read from what is being pushed, not from local `main`, so `git push origin <b>:main` is checked too. The remote sha is not needed, so a first push to a remote with no `main` (all-zeros remote sha) is checked like any other.
-*   It fails open: if `pwsh` or the script is missing, or the script exits with an error other than "undelivered" (exit 3), it prints a warning and exits 0.
+*   `check-push` loops over `Get-RecordedBaseBranches` in order; on the first undelivered base it writes one plain line, the CUJ 4 sentence, to stdout (not JSON) and exits 3. The hook copies that line through and exits 3. `check-push` and `resolve-base` skip the startup steps `Assert-DelegateFiles` and `Ensure-XagentExclude`, so neither writes anything; `check-push` also skips the JSON output wrapper.
+*   It fails open: if `pwsh` or the script is missing, or the script exits with anything other than 0 or 3, it prints a warning and exits 0.
 
-`new` installs it when it records the first feature on a base branch, and `deliver` installs it if it is still missing, so the first hand merge is already guarded. Installing means: write it when `.git/hooks/pre-push` (in `--git-common-dir`) is absent and `core.hooksPath` is unset, or replace it when it carries an older marker. Otherwise the command reports the hook state (`foreign` or `hooksPath`) and goes on. Status reads the same state live on every call, so a missing guard is never silent.
+`new` installs it when it records the first feature on a base branch, and `deliver` installs it if it is still missing, so the first hand merge is already guarded. The state is read in this order, from `--git-common-dir`: `core.hooksPath` set → `hooksPath` (never written); `hooks/pre-push` absent → `absent` (install writes it, then `installed`); the file holds `# xagent-pre-push v1` → `installed` (not rewritten); it holds `# xagent-pre-push v<lower>` → replaced, then `installed`; otherwise → `foreign`. Install never writes in the `hooksPath` or `foreign` states; it reports the state and goes on. Status reads the same state live on every call, so a missing guard is never silent.
 
 ### Failure handling
 
 *   Every new refusal is one line of `{ok: false, error}` from the script, in the existing style.
 *   `commit-file` failing at brief approval leaves the approved brief in `.xagent/brainstorm/<name>/` and reports the error; the lead does not retry beyond the script's own 3 attempts.
-*   `deliver` never leaves a merge in progress: `Invoke-MergeNoFfOrAbort` aborts on conflict, and the conflict is reported.
+*   `deliver` never leaves a merge in progress: `Invoke-MergeNoFfOrAbort` aborts on conflict, and the refusal names the files.
 *   A temporary worktree from `commit-file` or `deliver -OnHost` is removed in `finally`; a leftover is removed by the next `New-TempWorktree` call.
 
 ## Alternatives Considered
@@ -338,7 +365,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 
 *   **Pros**: Two pieces on different base branches could build at once.
 *   **Cons**: Two in-progress features need two checkouts, and the skills assume one.
-*   **Reason for Rejection**: Rejected: with `done` meaning "merged into its base branch", the repo-wide lock frees as soon as a piece lands, which is what the user needed.
+*   **Reason for Rejection**: Rejected: with `done` meaning "merged into its base branch", the repo-wide lock frees as soon as a piece lands.
 
 ### Alternative G: Making `base` a required field
 
@@ -349,7 +376,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 ### Alternative H: Falling back to `main` when a base branch is missing
 
 *   **Pros**: No new stage.
-*   **Cons**: A piece finished into a base branch that was never delivered is not an ancestor of `main`, so it turns back into in-progress work and holds the one-active-feature lock for ever.
+*   **Cons**: A piece finished into a base branch that was never delivered is not an ancestor of `main`, so it turns back into in-progress work and holds the one-active-feature lock forever.
 *   **Reason for Rejection**: Rejected in brainstorm round 2 (design_critic, structural, implementation_readiness): replaced by the derived `base-missing` stage.
 
 ### Alternative I: Merging `main` straight into features
@@ -361,7 +388,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 ### Alternative J: Keeping a brief approved during a build in `.xagent/` until the checkout returns
 
 *   **Pros**: No off-checkout commit is needed.
-*   **Cons**: The brief is outside git until someone remembers it, which is how pieces fall through the cracks.
+*   **Cons**: The brief stays outside git until someone commits it by hand, and an uncommitted brief is easy to lose.
 *   **Reason for Rejection**: Rejected by author: the brief is committed to its base branch at approval.
 
 ### Alternative K: Switching the user's checkout to the base branch to commit a brief
@@ -374,7 +401,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 
 *   **Pros**: Leaves no folder behind if interrupted (`GIT_INDEX_FILE`, `hash-object`, `write-tree`, `commit-tree`, `update-ref`).
 *   **Cons**: On Windows it needs about six fixes a normal `git commit` gets for free (line endings, file modes, case-only path collisions, signing and commit hooks, temporary index handling, missing identity), and it makes a different kind of commit from every other record commit.
-*   **Reason for Rejection**: Chosen in brainstorm round 1; rejected by author in round 2. The temporary worktree is only used when the base branch is checked out nowhere, so it cannot clash.
+*   **Reason for Rejection**: Rejected by author in brainstorm round 2 (round 1 had chosen it): a normal `git commit` in a temporary worktree gets those fixes for free. The temporary worktree is only used when the base branch is checked out nowhere, so it cannot clash.
 
 ### Alternative M: A fully manual merge of the base branch into `main`
 
@@ -416,7 +443,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 
 *   **Pros**: No untracked, per-clone file; one copy of the rule.
 *   **Cons**: Reconcile reports a bad merge only at the next status call, possibly after the push.
-*   **Reason for Rejection**: Rejected by author in brainstorm round 2 (zoom_out argued for it): the hook stops the push before it leaves the machine, and it costs nothing on pushes of other branches.
+*   **Reason for Rejection**: Rejected by author in brainstorm round 2 (zoom_out argued for it): the hook stops the push before it leaves the machine, and a push that does not update `main` exits without starting PowerShell.
 
 ### Alternative T: Unadopted rows from `git diff <merge-base>..<base>`
 
@@ -446,7 +473,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 
 *   **Pros**: An explicit lower bound that does not depend on a commit subject.
 *   **Cons**: A field on every record and a reconcile kind for when it goes stale, for a lookup history already answers: `Get-XagentMergedTaskIds` walks only first parents of `feature/<name>`, so merging the base branch in never adds a sibling's trailers.
-*   **Reason for Rejection**: Chosen in brainstorm round 1; rejected in design review 1 (zoom_out).
+*   **Reason for Rejection**: Rejected in design review 1 (zoom_out; brainstorm round 1 had chosen it): first-parent history already bounds the range, so the field adds upkeep and no information.
 
 ### Alternative Y: Reporting a reverted delivery
 
@@ -474,12 +501,12 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 
 ## Non-Functional Requirements
 
-*   **Compatibility.** A repo with no base branch behaves exactly as today: no `base` field is written for a `main` feature, every existing test passes unchanged, and status output gains only fields that are absent or empty. Old `feature.json` files load without a rewrite.
+*   **Compatibility.** A repo with no base branch behaves exactly as today: no `base` field is written for a `main` feature, every existing test passes except the two named in [Verification Plan](#verification-plan), and status output gains only fields that are absent or empty. Old `feature.json` files load without a rewrite.
 *   **Speed of status.** Status on a base branch with 30 records stays under 2 s on Windows, measured by a fixture test; ancestry checks run once per feature. If the fixture misses the budget, the readers move to one `git cat-file --batch` process, a change inside the module that no caller sees.
 *   **Hook cost.** A push that does not update `main` starts no PowerShell process. A push of `main` checks only the pushed range.
 *   **No silent repair.** `undelivered-base` and `base-missing` are reported and change nothing.
 *   **Plain language.** "Deliver `auto-reviewer`", "status on `auto-reviewer`" and "adopt `<file>`" are spoken requests. The lead maps them to the `feature.ps1` commands this design names; the user never types a script flag.
-*   **Security.** The design adds three places where input reaches a command or a file write, each bounded:
+*   **Security.** The design adds three places where input reaches a command or a file write, each bounded, and one record that is not a credential:
     *   `commit-file` writes only repo-relative paths inside the repo and outside `.git/` (refused otherwise), into a worktree under the sibling `.xagent/` root.
     *   The hook runs code from paths fixed at install (`pwsh` and `<skill dir>`), quoted, and receives only git's own stdin; it passes no stdin text to a shell. A user who can edit `.git/hooks/` can already run anything on push, so the hook adds no new trust.
     *   Branch names from `Base:` lines and `base` fields are validated against the schema pattern before use, and every git call passes them as separate arguments (`Invoke-GitRepo`), never through a shell string.
@@ -494,7 +521,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 | A temporary commit worktree is left behind after a crash. | `New-TempWorktree` removes `tmp-*` worktrees of dead processes under the sibling `.xagent/` root before it creates one. |
 | The hook blocks pushes after the skill is rolled back. | It fails open when the script or its records are missing, and it carries a versioned marker that `deliver` replaces. |
 | A base branch is deleted after an unchecked merge into `main`. | Not detected (non-goal). Status reports `base-missing` for its features, which prompts the question. |
-| The 18-site change misses a literal. | Site table (Technical Plan) plus a test that greps the scripts and stage files for `main` outside an allow-list. |
+| The 18-site change misses a literal. | Site table (Technical Plan) plus a test that greps `feature.ps1`, `WorkGuard.psm1`, `light-cycle.ps1` and the prose files of site 18 for `main`. Allowed: the default when `base` is absent; `deliver`'s merge into `main`; `Base: main`; the schema refusing `main`; next-step strings for `main` features; fixture setup creating `main`; `shippedToMain` and the undelivered check's target. Every other hit fails. |
 
 ## Detailed Implementation Plan
 
@@ -512,19 +539,22 @@ Reconcile runs it for every recorded base branch, also when no feature is select
     *   `Get-DocClaims`: [Claims and adoption](#claims-and-adoption).
     *   `New-TempWorktree` / `Remove-TempWorktree`: the one temporary-worktree helper, with its leftover sweep ([The off-checkout commit](#the-off-checkout-commit)); used by `Add-FilesToBranch` and `deliver -OnHost`.
     *   `Get-UndeliveredBaseCommits`: [Detecting a delivery that skipped deliver](#detecting-a-delivery-that-skipped-deliver).
+    *   `Test-CommitIsAncestor`: [Done, shipped and base missing](#done-shipped-and-base-missing).
+    *   `Export-ModuleMember` lists every new function and the moved `Invoke-FeatureCommit`.
 *   **Why**: these rules are shared by `feature.ps1`, `light-cycle.ps1` and the hook check; one copy each.
 
 #### 2. `skills/feature/scripts/feature.ps1` (Modify)
 
 *   **Type / Scope**: Script or schema.
 *   **Proposed Changes**:
-    *   `new`: `-Base`, `Resolve-BaseBranch`; writes `base` (non-`main` only); installs the hook with the first feature on a base branch; design-doc existence check reads `<base>:<path>`; global name check against `main`, recorded bases and `feature/*`.
+    *   `new`: `-Base`, `Resolve-BaseBranch`; writes `base` (non-`main` only); installs the hook with the first feature on a base branch; the design-doc and name checks in [Reading from the base branch](#reading-from-the-base-branch).
     *   Sites 1, 2, 5–10 of the site table.
     *   `status`: `-Base`, the `base` block, the `bases` summary and the repo-wide `contradictions` in [Base-scoped status](#base-scoped-status); next-step strings in the new vocabulary.
-    *   `reconcile`: kind `undelivered-base`; merge-in-progress on the feature's base; without `-Name`, only the repo-wide checks.
+    *   `reconcile`: kind `undelivered-base`; merge-in-progress on the feature's base; with no feature selected, only the repo-wide checks.
+    *   `Select-FeatureName` and reconcile's wrong-branch check skip `base-missing` as they skip `done`; `finish` refuses a missing base before any switch.
     *   `commit-records -AdoptReview <path>`: moves named review files into `docs/features/<name>/reviews/adopted/` ([Claims and adoption](#claims-and-adoption)).
-    *   Abandon (site 7): the other-worktree check before switching.
-    *   New subcommands `resolve-base` (read-only), `commit-file`, `deliver`, `check-push` (the hook's entry point: exit 0 clean, exit 3 undelivered with a one-line message, other exits are errors the hook ignores).
+    *   Abandon (site 7): clean-tree guard kept, the other-worktree check before switching, `checkout` in the result.
+    *   New subcommands `resolve-base` (read-only, no startup writes), `commit-file` (with `-Replace`), `deliver` (with `Invoke-DeliverSandboxRun`), `check-push` (the hook's entry point: exit 0 clean, exit 3 undelivered with one plain line on stdout, other exits are errors the hook ignores; no startup writes, no JSON wrapper).
     *   `new` and `deliver` install `skills/feature/hooks/pre-push` per [The `pre-push` hook](#the-pre-push-hook).
 *   **Why**: `feature.ps1` is the only writer of feature records and today's only path into `main`.
 
@@ -537,19 +567,19 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 #### 4. `skills/feature/schemas/feature.schema.json` (Modify)
 
 *   **Type / Scope**: Script or schema.
-*   **Proposed Changes**: Optional `base` (string, `^(?!main$)(?!feature/)(?!fix/)[A-Za-z0-9._/-]{1,100}$`, no `..`, no trailing `/` or `.lock`).
+*   **Proposed Changes**: Optional `base`, string, pattern `^(?!main$)(?!feature/)(?!fix/)(?![./])(?!.*\.\.)(?!.*//)(?!.*/\.)(?!.*/$)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}$`: no `main`, `feature/` or `fix/`; no leading `.` or `/`; no `..`, `//` or `/.`; no trailing `/` or `.lock`. `Resolve-BaseBranch` checks values against the same pattern; a test checks it with `Test-Json` on PowerShell 7.4 against each rejected form.
 *   **Why**: `Write-FeatureJsonFile` validates every write; the schema must land before any writer emits the fields.
 
 #### 5. `skills/feature/schemas/status.schema.json` (Modify)
 
 *   **Type / Scope**: Script or schema.
-*   **Proposed Changes**: Optional `base` block, `bases` list, `base-missing` stage, `shippedToMain`, hook state.
+*   **Proposed Changes**: The fields in the status fields table under [Base-scoped status](#base-scoped-status), all optional.
 *   **Why**: status output is schema-checked in tests.
 
 #### 6. `skills/light-cycle/scripts/light-cycle.ps1` (Modify)
 
 *   **Type / Scope**: Script or schema.
-*   **Proposed Changes**: Sites 14–16: `start` accepts a checkout on `main` or on a recorded base branch, takes `baseSha` from it and cuts `fix/<name>` from it, records `target` in `cycle.json`; `merge` checks the checkout against `target`.
+*   **Proposed Changes**: Sites 14–16: `start` accepts a checkout on `main` or on a recorded base branch, takes `baseSha` from it and cuts `fix/<name>` from it, records `target` in `cycle.json` only when it is not `main` (so a `main` cycle's file is byte-identical and old cycles load); `start` and `status` return `target`; `merge` checks the checkout against `target`; `start`'s refusal reads "not on main or a base branch: `<checkout>`".
 *   **Why**: small fixes on a base branch land on it and are covered by its next delivery.
 
 #### 7. `skills/light-cycle/schemas/cycle.schema.json` (Modify)
@@ -567,7 +597,7 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 #### 9. `skills/feature/stages/deliver.md` (Create)
 
 *   **Type / Scope**: Skill instructions (prose).
-*   **Proposed Changes**: When it applies, the `deliver` call, host-run approval on a sandbox-limit failure, what to report (merge, tested SHA, features still mid-build, hook state), never push.
+*   **Proposed Changes**: When it applies; the switch to `main` from a clean `<b>` checkout; the `deliver` call; `environment-missing` (`-SandboxEnv -Apply -Base <b>`); host-run approval on a sandbox-limit failure, quoting `tail`; a moved `main` or `<b>` is a retry; what to report (merge, tested SHA, `where`, features still mid-build, unadopted docs carried, hook state); never push.
 *   **Why**: one stage file per request, as for sign-off.
 
 #### 10. `skills/feature/stages/design.md` (Modify)
@@ -597,19 +627,19 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 #### 14. `skills/brainstorm/SKILL.md` (Modify)
 
 *   **Type / Scope**: Skill instructions (prose).
-*   **Proposed Changes**: Step 4: resolve the brief's base branch with `feature.ps1 resolve-base` (announced in one line, no question), write `Base:` (and `Source:`), commit with `feature.ps1 commit-file` on any branch, and report where it went; drop "commit nothing on other branches". New section "Starting from an existing doc": seed `r1/concept.md` from the doc (summarised when long), ask only its gaps.
+*   **Proposed Changes**: Step 4: resolve the brief's base branch with `feature.ps1 resolve-base` (announced in one line, no question), write `Base:` (and `Source:`), commit with `feature.ps1 commit-file` on any branch, and report where it went; drop "commit nothing on other branches". New section "Starting from an existing doc": read it with `git show <base>:<path>`; seed `r1/concept.md` from it, using only its problem statement, goals and open questions when it is longer than 80 lines; ask only the gaps the [gap check](#terms) names; the brief gains one line `Source: <repo-relative path>`.
 *   **Why**: G4 and G6.
 
 #### 15. `skills/light-cycle/SKILL.md` (Modify)
 
 *   **Type / Scope**: Skill instructions (prose).
-*   **Proposed Changes**: Start on `main` or a base branch; merge target is the cycle's `target`.
+*   **Proposed Changes**: Start on `main` or a base branch; merge target is the cycle's `target`; the checklist review's `-Base main` becomes `-Base <target>` (the worker and diff review keep `-Base fix/<name>`).
 *   **Why**: the light-cycle prose names `main` as its only target.
 
 #### 16. `skills/feature/tests/WorkGuard.Tests.ps1` (Modify)
 
 *   **Type / Scope**: Pester tests.
-*   **Proposed Changes**: Unit tests for each new function: base resolution, `base-missing`, done on base vs shipped, recorded-base discovery, claims (each claim rule, folder limits), undelivered detection (fast-forward, `--no-ff` hand merge, delivered, partially delivered, `finish` and cycle merges not flagged), `Add-FilesToBranch` (current checkout, other worktree refusal, temporary worktree path, moved ref, leftover cleanup; the caller's index and working tree byte-identical before and after).
+*   **Proposed Changes**: The exact export-list test gains the new functions. Unit tests for each new function: base resolution, `base-missing`, done on base vs shipped, recorded-base discovery, claims (each claim rule, folder limits), undelivered detection (fast-forward, `--no-ff` hand merge, delivered, partially delivered, `finish` and cycle merges not flagged), `Add-FilesToBranch` (current checkout, other worktree refusal, temporary worktree path, moved ref, leftover cleanup; the caller's index and working tree byte-identical before and after).
 
 #### 17. `skills/feature/tests/feature.Tests.ps1` (Modify)
 
@@ -629,12 +659,12 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 #### 20. `skills/light-cycle/tests/Routing.Tests.ps1` (Modify)
 
 *   **Type / Scope**: Pester tests.
-*   **Proposed Changes**: Phrase rows for "deliver `<branch>`" (feature) and "small fix" on a base branch (light-cycle).
+*   **Proposed Changes**: Phrase rows for "deliver `<branch>`" (feature) and "small fix" on a base branch (light-cycle); the `-Base main` assertion becomes `-Base <target>`.
 
 #### 21. `skills/feature/tests/hooks.Tests.ps1` (Create)
 
 *   **Type / Scope**: Pester tests.
-*   **Proposed Changes**: Runs the hook under Git for Windows' `sh` with sample stdin: non-`main` push exits 0 without `pwsh`, a clean `main` push passes, an undelivered one fails, a missing script fails open.
+*   **Proposed Changes**: Installs the hook into a fixture repo first (the tracked file still holds the `<skill dir>` placeholder), then runs it under Git for Windows' `sh` with sample stdin: non-`main` push exits 0 without `pwsh`, a clean `main` push passes, an undelivered one fails, a missing script fails open.
 
 #### 22. `docs/test-plan.md` (Modify)
 
@@ -654,12 +684,22 @@ Reconcile runs it for every recorded base branch, also when no feature is select
 #### 25. `docs/HANDOFF.md` (Modify)
 
 *   **Type / Scope**: Project docs.
-*   **Proposed Changes**: State after the build.
+*   **Proposed Changes**: The base branch in use, the features done on it and not yet delivered, the hook state, and the plain request that delivers it ("deliver `<branch>`").
+
+### Phases
+
+Each phase ends with `pwsh -NoProfile -File scripts/test.ps1` green on the host, so the tree builds and passes between phases.
+
+1.  **Records and readers.** Files 4, 5, 7 and the read side of 1 (`Get-FeatureBase`, `Test-CommitIsAncestor`, `Get-RecordedBaseBranches`, `Get-EffectiveStage`, `Get-FeatureList`, the export list), with their tests in 16 and 18. With no `base` written anywhere, every existing test still passes.
+2.  **Choosing and recording a base.** `Resolve-BaseBranch`, `Resolve-MergeTarget`, `New-TempWorktree`, `Add-FilesToBranch`; in file 2 `new -Base`, `resolve-base`, `commit-file`, the hook install; file 3; tests in 16, 17, 21.
+3.  **Retargeting.** Sites 2, 5–10 and 14–16 (`finish`, abandon, reconcile, status with its fields, light-cycle in file 6), `Get-DocClaims`, `commit-records -AdoptReview`; tests in 17 and 19, and the `main`-literal test.
+4.  **Delivery and detection.** `deliver`, `Invoke-DeliverSandboxRun`, `Get-UndeliveredBaseCommits`, `check-push`; tests in 16, 17 and 21.
+5.  **Prose and docs.** Files 8–15 and 20, then 22–25.
 
 ### Verification Plan
 
-*   **Automated.** `pwsh -NoProfile -File scripts/test.ps1` passes on the host, with every existing test unchanged and the new tests in files 16–21. The sandbox run follows the existing host-run rules for tests that need `D:\`.
+*   **Automated.** `pwsh -NoProfile -File scripts/test.ps1` passes on the host, with the new tests in files 16–21. Two existing tests change, and no other: the exact export list in `WorkGuard.Tests.ps1` ("exports exactly the shared functions") gains the new functions, and `Routing.Tests.ps1`'s `-Base main` assertion on the light-cycle checklist review becomes `-Base <target>`. The sandbox run follows the existing host-run rules for tests that need `D:\`.
 *   **Live trials** (recorded in `docs/test-plan.md`): CUJ 1 in a scratch repo; CUJ 2 with a real build in progress; CUJ 3 on a real base branch; CUJ 4 with a fast-forward hand merge and `git push` to a local bare remote; CUJ 5 by deleting a scratch base branch; CUJ 6 with a real light cycle.
-*   **Compatibility check.** Status, reconcile and `new` on this repo before and after the change produce the same output for the six existing features (apart from new empty fields).
+*   **Compatibility check.** Status, reconcile and `new` on this repo before and after the change produce the same output for the six features already on `main` (apart from new empty fields).
 
 *Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
