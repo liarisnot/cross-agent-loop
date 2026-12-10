@@ -5,6 +5,7 @@ Claude Code skills for Windows that take a feature from design through review to
 - **`feature`** runs the whole flow: design the feature with you section by section, review the design with cross-vendor reviewers and lock it, plan the tasks, build them, then test and sign off against the locked design. You approve each major gate in plain language. Its design and review stages build on Google's [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (see [below](#built-on-googles-elephant-goldfish-model-egm)).
 - **`delegate`** is the engine underneath, and also usable on its own: it sends a coding task to a Cursor worker in an isolated, sandboxed git worktree, runs a read-only review of a document or diff with another model family (Grok, GLM, DeepSeek, Gemini), or convenes a three-seat multi-model council on a hard decision. Claude Code reviews every result and iterates before merging.
 - **`brainstorm`** (optional) comes before `feature`: it questions a rough idea, has cross-vendor reviewers poke holes in it, and writes a short concepts brief that `feature` then drafts the design from. See [below](#the-brainstorm-skill).
+- **`light-cycle`** runs one guarded small fix on `main`: a checklist, one goldfish checklist review, one approval in plain words, a sandboxed Cursor worker, a cross-family diff review, sandboxed tests, then a guarded merge with trailer `Xagent-Cycle: <name>`. See [below](#the-light-cycle-skill).
 
 Without it, the options were Claude-only sub-agents, which share the author's blind spots and use up the Claude quota, or copying instructions and results by hand between tools.
 
@@ -99,6 +100,7 @@ This removes the letter mappings, slot containers and runtime cache. It keeps th
 | `skills/delegate/` | Claude Code skill: `SKILL.md` + `scripts/delegate.ps1` |
 | `skills/feature/` | Claude Code skill: router, stages, `feature.ps1`, schemas, and the vendored EGM workflow (`egm/`) |
 | `skills/brainstorm/` | Claude Code skill: shape a rough idea into a concepts brief before design |
+| `skills/light-cycle/` | Claude Code skill: one reviewed checklist, one approval, one guarded merge for small fixes on `main` |
 | `docs/briefs/` | Approved concepts briefs committed on `main` for `feature` to draft from |
 
 ## Status
@@ -114,7 +116,7 @@ Current version: **0.3.0**. What changed in each version is in [CHANGELOG.md](CH
 - [x] Swappable models through one config file (`models.json` roles, lenses, council map)
 - [x] Gemini through Antigravity for read-only roles (review lenses, a council seat)
 - [x] `brainstorm` skill: shape a rough idea into a brief before design
-- [ ] A lighter path for small changes (`light-cycle`, around EGM's `egm-lite`; in design)
+- [x] A lighter path for small changes (`light-cycle`, around EGM's `egm-lite`)
 - [ ] Plugin packaging
 
 ### Known issues
@@ -198,10 +200,10 @@ build (phase 1..n) --> signoff --[GATE signed-off]--> done
 ### Installation
 
 1. Copy or clone this repo anywhere (`<repo>`).
-2. Link or copy `skills/delegate`, `skills/feature` and `skills/brainstorm` into `~\.claude\skills\`. Junctions point at your checkout so skill edits in a feature apply immediately; use a copy if a feature will change `skills/` itself. `brainstorm` needs `feature` and `delegate` installed beside it (for the vendored EGM text and lens runs).
+2. Link or copy `skills/delegate`, `skills/feature`, `skills/brainstorm` and `skills/light-cycle` into `~\.claude\skills\`. Junctions point at your checkout so skill edits in a feature apply immediately; use a copy if a feature will change `skills/` itself. `brainstorm` needs `feature` and `delegate` installed beside it (for the vendored EGM text and lens runs). `light-cycle` needs `feature` and `delegate` installed beside it (it imports `feature`'s scripts and runs `delegate.ps1`).
    - `New-Item -ItemType Junction -Path "$env:USERPROFILE\.claude\skills\feature" -Target "<repo>\skills\feature"`
-   - Same for `delegate` and `brainstorm`.
-3. Run `pwsh -NoProfile -File <repo>/skills/feature/scripts/feature.ps1 doctor` and add the two permission rules it prints (one for `feature.ps1`, one for `delegate.ps1`).
+   - Same for `delegate`, `brainstorm` and `light-cycle`.
+3. Run `pwsh -NoProfile -File <repo>/skills/feature/scripts/feature.ps1 doctor` and add the permission rules it prints (one each for `feature.ps1` and `delegate.ps1`, and one for `light-cycle.ps1` once `skills/light-cycle` is linked).
 4. Optional for the manual sandbox only: a real `python` on `PATH` (not the Windows Store alias).
 
 Logs from `delegate` land in `%LOCALAPPDATA%\xagent\` regardless of where the skills are installed.
@@ -211,6 +213,12 @@ Logs from `delegate` land in `%LOCALAPPDATA%\xagent\` regardless of where the sk
 `brainstorm` is optional and standalone: it questions a rough idea, runs cross-vendor goldfish lenses in `Mode: BRAINSTORM` through `delegate`, and writes a concepts brief. Work in progress stays under `<repo>/.xagent/brainstorm/<name>/`; when you approve the brief on `main`, it is saved to `docs/briefs/<name>.md` and committed. Say "design a feature for it" later and `feature` reads that brief instead of asking the problem again. A brief does not have to become a feature.
 
 Example entry phrases: let's brainstorm X, brainstorm an idea for X, continue the brainstorm, approve the brief. "Design a feature for X" still starts `feature`, not `brainstorm`.
+
+## The `light-cycle` skill
+
+`light-cycle` is for one small, guarded fix on `main` when a full `feature` run would be too heavy. You describe the fix in plain language; Claude Code is the lead. The cycle writes a checklist and `files.json`, runs one goldfish checklist review (`light-checklist-standard.md`), asks once for approval, then runs a sandboxed Cursor worker through `delegate`, a cross-family diff review (`light-diff-standard.md`), tests in the sandbox, and a guarded merge. The merge is a `--no-ff` commit on `main` with trailer `Xagent-Cycle: <name>`; the script refuses unless reviews, approval and tests match the final commit. Work in progress lives under `<repo>/.xagent/light-cycle/<name>/` on branch `fix/<name>` (you stay on `main` until merge). Say `drop the cycle` to stop and clean up review runs.
+
+Example entry phrases: `small fix: X`, `fix X with a light cycle`, `light cycle for X`, `drop the cycle`. "Design a feature for X" still starts `feature`. Caps per cycle: 2 checklist-review rounds, 3 worker runs, 3 diff reviews, 12 model runs (`delegate` launches), 600 changed lines in the whole diff, 200 lines in the envelope outside `primary`. When the checklist names a change that fits the really-a-feature criteria in `skills/light-cycle/criteria.md` (stored-format changes, large scope, guard paths and the like), the checklist review stops the cycle and suggests a `feature` instead. Only one light cycle or one `feature` may be in progress per repo at a time.
 
 ## License
 
