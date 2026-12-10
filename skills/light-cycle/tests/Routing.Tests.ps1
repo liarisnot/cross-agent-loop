@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 
     $readDescription = {
@@ -54,6 +54,85 @@ Describe 'routing fire' {
         $pi = $description.IndexOf($_.Phrase, [System.StringComparison]::OrdinalIgnoreCase)
         $pi | Should -BeGreaterOrEqual 0
         $pi | Should -BeLessThan $dni
+    }
+}
+
+Describe 'routing exclusions' {
+    $phraseTable = @(
+        @{ Phrase = 'small fix: X'; Owner = 'light-cycle' }
+        @{ Phrase = 'fix X with a light cycle'; Owner = 'light-cycle' }
+        @{ Phrase = 'light cycle for X'; Owner = 'light-cycle' }
+        @{ Phrase = 'design a feature for X'; Owner = 'feature' }
+        @{ Phrase = "let's brainstorm X"; Owner = 'brainstorm' }
+    )
+
+    $exclusionCases = @(
+        foreach ($row in $phraseTable) {
+            foreach ($skill in @('light-cycle', 'feature', 'brainstorm')) {
+                if ($skill -ne $row.Owner) {
+                    [PSCustomObject]@{
+                        Phrase = $row.Phrase
+                        Skill  = $skill
+                    }
+                }
+            }
+        }
+    )
+
+    It 'excludes <Phrase> from <Skill> description' -ForEach $exclusionCases {
+        $description = $script:Descriptions[$_.Skill]
+        $pi = $description.IndexOf($_.Phrase, [System.StringComparison]::OrdinalIgnoreCase)
+        if ($pi -lt 0) {
+            return
+        }
+        $dni = $description.IndexOf('Do not fire on', [System.StringComparison]::OrdinalIgnoreCase)
+        $dni | Should -BeGreaterOrEqual 0
+        $pi | Should -BeGreaterThan $dni
+    }
+
+    It 'lists small fix: X in feature and brainstorm descriptions' {
+        $script:Descriptions['feature'] | Should -Match 'small fix: X'
+        $script:Descriptions['brainstorm'] | Should -Match 'small fix: X'
+    }
+}
+
+Describe 'routing skill text' {
+    BeforeAll {
+        $script:FeatureSkillPath = Join-Path $script:RepoRoot 'skills/feature/SKILL.md'
+        $script:FeatureSkillText = Get-Content -Raw -LiteralPath $script:FeatureSkillPath
+        $script:BrainstormSkillText = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'skills/brainstorm/SKILL.md')
+        $script:DesignStageText = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'skills/feature/stages/design.md')
+        $script:SignoffStageText = Get-Content -Raw -LiteralPath (Join-Path $script:RepoRoot 'skills/feature/stages/signoff.md')
+    }
+
+    It 'feature SKILL.md must-not-fire row names small fix for light-cycle' {
+        $mustNotFire = ($script:FeatureSkillText -split "`r?`n" | Where-Object {
+                $_.Contains('**Must not fire:**') -and $_.StartsWith('|')
+            } | Select-Object -First 1)
+        $mustNotFire | Should -Match 'small fix: X'
+        $mustNotFire | Should -Match '\(that is the light-cycle skill\)'
+    }
+
+    It 'feature SKILL.md documents open-cycle refusal handling' {
+        $script:FeatureSkillText | Should -Match 'a light cycle is open'
+        $script:FeatureSkillText | Should -Match 'light-cycle\.ps1 status'
+        $script:FeatureSkillText | Should -Match 'workerWorktree'
+    }
+
+    It 'design.md lists new refusals for work lock and open cycle' {
+        $script:DesignStageText | Should -Match 'when a light cycle is open \(follow the router note in SKILL\.md\)'
+        $script:DesignStageText | Should -Match 'another session is working in this repo'
+    }
+
+    It 'signoff.md lists finish refusals for work lock and open cycle' {
+        $script:SignoffStageText | Should -Match 'when a light cycle is open \(follow the router note in SKILL\.md\)'
+        $script:SignoffStageText | Should -Match 'another session is working in this repo'
+    }
+
+    It 'brainstorm SKILL.md documents route lines and light-cycle handoff' {
+        $script:BrainstormSkillText | Should -Match 'Route: light cycle'
+        $script:BrainstormSkillText | Should -Match 'Route: feature — '
+        $script:BrainstormSkillText | Should -Match 'fix it as a light cycle'
     }
 }
 
