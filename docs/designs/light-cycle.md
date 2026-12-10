@@ -3,7 +3,7 @@
 *   **Author:** Eugene Chin
 *   **Status:** Approved
 *   **Date:** 2026-12-06
-*   **Amended:** 2026-12-08 and 2026-12-09, after design review 1 and its phase-9 re-check (`docs/features/light-cycle/reviews/design-1.md`, `design-2.md`)
+*   **Amended:** 2026-12-08 and 2026-12-09, after design review 1 and its phase-9 re-check (`docs/features/light-cycle/reviews/design-1.md`, `design-2.md`); 2026-12-09, as-built notes from the build (see [As built](#as-built), marked "(as built)")
 *   **Brief:** [`docs/briefs/light-cycle.md`](../briefs/light-cycle.md) (approved 2026-12-06, two lens rounds)
 
 --------------------------------------------------------------------------------
@@ -790,6 +790,34 @@ Every gate runs through `delegate.ps1 -SandboxRun`.
     *   CUJ 1 must show exactly one user question.
     *   CUJ 4 is run by closing the session during `executing`.
 *   **Report**: `python benchmarks/bench.py usage` shows a `light-cycle: <name>` row after the CUJ 1 trial.
+
+### As built
+
+What the build settled or changed, from `docs/features/light-cycle/as-built.md`. Each item names the section it amends; where it differs from the text above, this list wins.
+
+1. (as built) **Target Files, file 1 (`WorkGuard.psm1`).** `Resolve-Repository` could not move unchanged: it read `feature.ps1`'s script-level `$Repo` and `$Cwd`. It now takes `-Repo` and `-Cwd`, and every caller passes them.
+2. (as built) **Target Files, file 1.** `Test-CachePath` moved to WorkGuard too, because `Test-MergeBlockingPorcelainLine` calls it.
+3. (as built) **Target Files, file 1; Test outcomes.** `Get-VerifySandboxProcessStartInfo` and `Get-DelegateSandboxJsonFromStdout` also moved to WorkGuard, so `light-cycle.ps1 test` runs the sandbox exactly as `feature.ps1 verify` does. The start-info function leaves out `-Feature` when the feature name is empty, which is how cycle runs stay outside a feature's run cap.
+4. (as built) **Target Files, file 16 (`bench.py`).** The grouping moved from the nested `by_feature` to a module-level `feature_group(r)`, so it can be tested on its own.
+5. (as built) **Implementation phases, P4 gate; Verification Plan, Report.** `python benchmarks/bench.py usage` is not a sandboxed phase test: it reads `%LOCALAPPDATA%`, which the sandbox denies, and it rewrites the tracked `benchmarks/REPORT.md`. The lead runs it on the host at sign-off, after the CUJ 1 trial. The sandbox also has no `python` on its PATH, so `bench-groups`' task test ran on the host with the user's approval.
+6. (as built) **D7 (test-file names).** "Matched case-insensitively" was wrong both ways for the `Test.<ext>` and `Tests.<ext>` forms: it accepted `contests.py` and `greatest.ps1`, and a word-boundary fix rejected `UserTest.java`. As built, the camel-case suffix (`*Test.<ext>`, `*Tests.<ext>`) is case-sensitive (capital T), and a file named just `test.<ext>` or `tests.<ext>` matches in any case. The other forms stay case-insensitive.
+7. (as built) **D7 (place).** A `primary` file at the repo root has the repo root as its folder, so a test file at the root or in the root `test/`, `tests/` or `fixtures/` is in the envelope. Paths are compared with backslashes turned into `/` and a leading `./` removed.
+8. (as built) **CUJ 3.** Its example line `REALLY-A-FEATURE: stored format — …` does not use a criterion name. Only `interface`, `size`, `trade-off` and `guard` count (D5); an unknown name turns a clean review into `findings` and does not stop the cycle. A stored-format change is the `interface` criterion (`criteria.md`). The test plan's CUJ 3 row uses `interface`.
+9. (as built) **The guarded merge, check 1; Phases table (merge row).** A `merge` refused because the phase is not `diff-review` leaves `cycle.json` unchanged, so a merged or stopped cycle is never rewritten. Every other failed check stops the cycle with the check text as the reason. When `git branch -d fix/<name>` fails after a clean merge, `merge` still succeeds (phase `merged`, `mergeSha`) and adds a `warning`.
+10. (as built) **Test outcomes.** `test` checks `files.json` again before it runs: missing, failing its schema, or an empty test command each refuse. An empty command would otherwise run as a no-op and pass. On `environment-missing` the failure JSON carries `proposal`. A test run that hangs past the timeout plus grace is killed; that path has no unit test, because the fake delegate cannot be made to time out quickly.
+11. (as built) **Run commands (diff review); file 14.** The diff reviewer is not given `criteria.md`, so `light-diff-standard.md` lists the four criterion names and the guard paths itself. No example `REALLY-A-FEATURE:` or `VERDICT:` line starts a line in any standard or in `criteria.md`, because the parser would read a copied example as a real verdict.
+12. (as built) **File 17 (README); file 2 (`doctor`).** `doctor` prints the `light-cycle.ps1` permission rule only when `skills/light-cycle/scripts/light-cycle.ps1` exists beside `feature`, so the README says the third rule appears once `skills/light-cycle` is linked, rather than "three rules".
+13. (as built) **File 15 (skill text).** `feature`'s and `brainstorm`'s text also name the work-lock refusal (`another session is working in this repo`) beside the open-cycle refusal. The brainstorm route line is decided from the idea as described, never by searching the repo, and is rewritten to the route the user chooses.
+14. (as built) **The guarded merge, checks 2 and 5; file 5.** `merge` does not rerun `Test-Json` or the path rules on `files.json`, and does not look up the checklist review's stored hashes. `approve` ran all of those, and check 2's hash equality with the approved hashes proves both files are unchanged since. (Drift check: missing 2 and 3.)
+15. (as built) **Phases table, `record -Step diff-review`.** A same-family diff review is refused and the phase stays `diff-review`; nothing is stored and no stop is written, as the table's "Refuses when" column says. Merge check 3 catches the same thing if `cycle.json` is edited by hand. (Drift check: missing 4.)
+16. (as built) **Routing; file 7.** The description also names `drop the cycle` as a phrase for this skill, so a new session can drop an open cycle in plain words (CUJ 4).
+17. (as built) **Phases table, `start`.** When `start` fails after creating `fix/<name>` or the cycle folder, it removes what it created, so a failed start does not block the name.
+18. (as built) **Cycle files.** Every subcommand, not only `start`, makes sure `.xagent/` is in `.git/info/exclude`.
+19. (as built) **Output fields, `status`.** A cycle whose `cycle.json` cannot be read is listed with phase `unreadable` (the same value `Get-OpenCycles` uses), so `status` reports it rather than failing.
+20. (as built) **Cycle files, a record that `stop` rebuilds.** When `cycle.json` is missing or fails its schema, `stop` writes a record with `baseSha`, `title`, `workerWorktree` and `approved` all `null`; it does not salvage fields from a parseable but invalid file.
+21. (as built) **D4; Record checks.** A failed run with no `runs.jsonl` line takes `agent` from the summary and leaves `model` `null`.
+22. (as built) **File 14 (diff standard), `trade-off`.** The diff standard also counts a diff that settles a design choice the checklist left open, because that is the worker deciding a trade-off the lead never fixed.
+23. (as built) **Sign-off fix-ups after the drift check** (`c2b94f2`): the worker template now lets the worker add the `CHANGELOG.md` entry when `changelog` is true (before, merge check 7 would have refused every such cycle); after approval the skill applies the proposed sandbox build whatever `needsApproval` says, because the user approved that proposal, and a failed build stops the cycle; the checklist-review template no longer calls the checklist a fixed contract; the test plan gained R7, a sentence that only mentions a fix.
 
 --------------------------------------------------------------------------------
 
