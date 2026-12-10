@@ -10,5 +10,307 @@
       "sha": "fdd46f0a4a095239bfcde180221d1f568e0bad23",
       "designBlob": "c52ad6d73940c2f14832dec32fca9f8d81fb39b8"
     }
-  }
+  },
+  "summary": "Build docs/designs/base-branch.md (locked 2026-12-10) in the design's five phases. Phase 1 adds the schema fields and base-aware readers with no base written, so existing tests stay green. Phase 2 adds the resolver, the off-checkout commit, new -Base, resolve-base and the hook install. Phase 3 retargets finish, abandon, status, reconcile, claims and light-cycle. Phase 4 adds the undelivered check, deliver and check-push. Phase 5 writes the prose, the main-literal test and the README and CHANGELOG. Live-skill risk: the ~/.claude/skills junctions point at this checkout, so a merge into feature/base-branch changes the running feature.ps1; after each merge that touches skills/feature or skills/light-cycle, the lead reruns the task's test and feature.ps1 status on the merged tree, and reverts the merge once if feature.ps1 fails to load. Task tests are the workers' acceptance commands; phase tests are the lead's gates, run through delegate.ps1 -SandboxRun -Feature base-branch -TimeoutSec 3600. Worker launches: code tasks -TimeoutSec 1200, code-hard tasks -TimeoutSec 2400. Lead steps, not tasks: docs/test-plan.md (file 22) and docs/HANDOFF.md (file 25), the live trials of CUJ 1-6 at sign-off, and one host run of the delegate suite at sign-off. No user steps. Deviation from the locked design: the main-literal test moves from phase 3 to phase 5, because it covers the prose files phase 5 changes; recorded in the as-built notes at sign-off.",
+  "phases": [
+    {
+      "n": 1,
+      "rationale": "Records and readers (design Phases 1): schemas and the read side, with no base written anywhere, so every existing test still passes.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1 -Path skills/feature/tests",
+      "tasks": [
+        {
+          "id": "schemas",
+          "title": "Optional base, status fields and cycle target in the schemas",
+          "dependsOn": [],
+          "files": [
+            "skills/feature/schemas/feature.schema.json",
+            "skills/feature/schemas/status.schema.json",
+            "skills/light-cycle/schemas/cycle.schema.json",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/fixtures/samples/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"schemas*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md files 4, 5 and 7: feature.schema.json gains optional base with exactly the pattern in file 4; status.schema.json gains every field of the 'Status fields' table under Base-scoped status, all optional, with base-missing added only to the features[] stage enum; cycle.schema.json gains optional target with the same pattern as base. The existing samples status-none.json and status-selected.json must still validate unchanged. Tests in Describe 'schemas' of feature.Tests.ps1: Test-Json accepts a record without base and with base 'auto-reviewer', and rejects main, feature/x, fix/x, a leading . or /, '..', '//', '/.', a trailing / and a trailing .lock; a new sample status with base, bases and contradictions validates; an old cycle.json without target still validates. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-schemas"
+        },
+        {
+          "id": "base-readers",
+          "title": "Base-aware readers: base, ancestry, recorded bases, stage, list",
+          "dependsOn": [
+            "schemas"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1",
+            "skills/feature/tests/TestHelpers.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard base*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md sections Records, Done shipped and base missing, the site table definition of a recorded base branch, and file 1: add Get-FeatureBase, Test-CommitIsAncestor and Get-RecordedBaseBranches to WorkGuard.psm1; rewrite Get-EffectiveStage to the pseudocode (base-missing, missing feature ref, signed-off.sha for shippedToMain); Get-InProgressFeatures excludes base-missing; Get-FeatureList reads docs/features/ on every recorded base branch (only records whose Get-FeatureBase is that branch, today's signed-off and not-abandoned filter), dedups feature/* tip > base branch > main, and adds base, shippedToMain and baseExists to rows; an invalid base value throws 'invalid base <value>'. Reads use git ls-tree and git show through Invoke-GitRepo, as Get-FeatureJsonFromRef does. Add to TestHelpers.ps1 a helper New-BaseBranchRepo that builds a repo with main, a base branch auto-reviewer with main merged in, and options for a finished feature on it (branch kept or deleted), a brief-only base branch, and a delivered base. Tests in new Describes 'WorkGuard base ...' in WorkGuard.Tests.ps1: each pseudocode row, recorded-base discovery (brief-only branch, deleted feature branch, delivered base still recorded while it exists), Test-CommitIsAncestor with a missing sha, and that a repo with no base gives today's results. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-base-readers"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "rationale": "Choosing and recording a base (design Phases 2): the resolver, the off-checkout commit, new -Base, resolve-base and the hook install.",
+      "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+      "tasks": [
+        {
+          "id": "resolver",
+          "title": "Resolve-BaseBranch and Resolve-MergeTarget",
+          "dependsOn": [
+            "base-readers"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard resolver*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md section Choosing the base branch (steps 1-4, the brief vote, both refusal texts) and the Records bullet on Resolve-MergeTarget: add Resolve-BaseBranch (returns base and baseFrom flag|brief|feature|checkout|default) and Resolve-MergeTarget to WorkGuard.psm1. Values pass the schema pattern of feature.schema.json base. Tests in Describe 'WorkGuard resolver' using New-BaseBranchRepo: each source, the brief vote from .xagent copy and from each tree, a copy without Base: not voting, two conflicting votes refused, vote vs checkout refused, vote vs a checked-out feature's base refused, -Base wins, -Base main gives main, detached HEAD falls to main, Resolve-MergeTarget for a feature, for main, for a base branch, and its refusal text. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-resolver"
+        },
+        {
+          "id": "commit-file",
+          "title": "Temporary worktrees, Add-FilesToBranch and commit-file",
+          "dependsOn": [
+            "resolver"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/WorkGuard.Tests.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\", \"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard temp*\", \"WorkGuard add files*\", \"feature.ps1 commit-file*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md section The off-checkout commit (steps 1-7) and file 1: add New-TempWorktree and Remove-TempWorktree (tmp-<pid>-<guid> under <repo parent>/<repo name>.xagent/, sweep only dead pids) and Add-FilesToBranch to WorkGuard.psm1; move Invoke-FeatureCommit from feature.ps1 into the module unchanged; add subcommand commit-file -Branch -Path -From -Message [-Replace] to feature.ps1, taking the repo lock (Add-FilesToBranch never locks). Output {ok, branch, commit, checkout, unchanged}; every refusal text from the design. Tests: Describes 'WorkGuard temp worktrees' (create, remove, dead-pid sweep, live one kept), 'WorkGuard add files' (current checkout, other-worktree refusal, temporary worktree path, moved ref retried then refused after 3, existing path refused without -Replace, identical bytes unchanged, path validation; caller's index and working tree byte-identical before and after) and 'feature.ps1 commit-file'. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-commit-file"
+        },
+        {
+          "id": "new-base",
+          "title": "new -Base, resolve-base, base-branch reads and hook install",
+          "dependsOn": [
+            "commit-file"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/hooks/pre-push"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 new*\", \"feature.ps1 resolve-base*\", \"feature.ps1 hook install*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md sections Choosing the base branch, Reading from the base branch, The pre-push hook (file, marker, install, state order) and file 2/3: new gains -Base, calls Resolve-BaseBranch, cuts feature/<name> from the base, writes base only when not main, adds base to its result, checks the design doc and the name against the base and the other trees with the exact error texts, and installs the hook with the first feature on a base branch; new subcommand resolve-base prints {ok, base, baseFrom} and, like check-push later, skips Assert-DelegateFiles and Ensure-XagentExclude. Create skills/feature/hooks/pre-push (POSIX sh, marker '# xagent-pre-push v1', pwsh and <skill dir> placeholders, calls 'check-push -Repo <toplevel> -Target <local sha>' only for refs/heads/main with a non-zero local sha, fails open on any exit but 0 and 3). Add Get-PrePushHookState and Install-PrePushHook in feature.ps1. Tests: Describes 'feature.ps1 new' (new cases only: each source, -Base, mismatch refusal, name taken on a base branch, doc found on the base, untracked doc in the working tree, main feature byte-identical to today), 'feature.ps1 resolve-base', 'feature.ps1 hook install' (absent, installed, older marker replaced, foreign, hooksPath). Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-new-base"
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "rationale": "Retargeting (design Phases 3): finish, abandon, reconcile, status, claims and light-cycle read the resolved target.",
+      "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+      "tasks": [
+        {
+          "id": "finish-abandon",
+          "title": "finish and abandon on the feature's base",
+          "dependsOn": [
+            "new-base"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 finish*\", \"feature.ps1 stage and gate*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md site table rows 2 and 7 and Done shipped and base missing: finish merges into Get-FeatureBase, refuses before any change when the base is checked out in another worktree (signed-off stays recorded) and 'base branch <b> not found locally' when it is missing; abandon keeps the clean-tree guard, switches to the base when it exists and is not checked out elsewhere, else main, and returns checkout. Main features behave as today. Tests in those two Describes using New-BaseBranchRepo. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-finish-abandon"
+        },
+        {
+          "id": "doc-claims",
+          "title": "Get-DocClaims and commit-records -AdoptReview",
+          "dependsOn": [
+            "new-base"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1",
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\", \"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard claims*\", \"feature.ps1 commit-design and commit-records*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md section Claims and adoption: Get-DocClaims -Base <b> in WorkGuard.psm1 (folders, paths in main's tree dropped, the three claim rules), returning the unadopted paths; commit-records gains repeatable -AdoptReview with every refusal and the single-commit rule. Tests: Describe 'WorkGuard claims' (each rule, folder limits, main paths dropped) and AdoptReview cases in 'feature.ps1 commit-design and commit-records'. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-doc-claims"
+        },
+        {
+          "id": "status-base",
+          "title": "Status -Base, base rows, bases summary and selection",
+          "dependsOn": [
+            "finish-abandon",
+            "doc-claims"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/fixtures/samples/"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 status*\", \"feature.ps1 reconcile*\", \"feature.ps1 selection*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md sections Base-scoped status (with the Status fields table and every next string), site table rows 5, 6, 8, 9 and 10, and the reconcile paragraph of Detecting a delivery: status gains -Base and the base, bases and contradictions fields (contradictions is an empty array until the undelivered task fills it); Select-FeatureName and reconcile's wrong-branch check skip base-missing; reconcile without -Name selects as today and, when nothing is selected, returns ok with no feature instead of refusing; the drift and rule-file ranges use <base>...feature/<name>; merged-without-signoff checks the base, then main only when the base is not main, once per feature. Status output still validates against status.schema.json. Tests in those Describes: base rows of each kind with brief/feature dedup, bases next strings in order, -Base refusals, base-missing not selected, the not-signed-off missing-base next step, main repo output unchanged. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-status-base"
+        },
+        {
+          "id": "light-cycle-target",
+          "title": "light-cycle on a recorded base branch",
+          "dependsOn": [
+            "resolver"
+          ],
+          "files": [
+            "skills/light-cycle/scripts/light-cycle.ps1",
+            "skills/light-cycle/tests/light-cycle.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/light-cycle.Tests.ps1\"); $c.Filter.FullName = @(\"light-cycle start*\", \"light-cycle status*\", \"light-cycle merge*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md site table rows 14-16 and file 6: start accepts main or a recorded base branch (Resolve-MergeTarget), takes baseSha and cuts fix/<name> from it, writes target only when not main, returns target from start and status; merge checks the checkout against target (absent means main); refusal text 'not on main or a base branch: <checkout>'. Tests: start and merge on a base branch, an old cycle.json without target, a main cycle's cycle.json without target. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-light-cycle-target"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "rationale": "Delivery and detection (design Phases 4): deliver, the undelivered check and check-push.",
+      "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+      "tasks": [
+        {
+          "id": "undelivered",
+          "title": "Get-UndeliveredBaseCommits and the undelivered-base contradiction",
+          "dependsOn": [
+            "status-base"
+          ],
+          "files": [
+            "skills/feature/scripts/WorkGuard.psm1",
+            "skills/feature/tests/WorkGuard.Tests.ps1",
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/WorkGuard.Tests.ps1\", \"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"WorkGuard undelivered*\", \"feature.ps1 reconcile*\", \"feature.ps1 status*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md section Detecting a delivery that skipped deliver (steps 1-4, exact trailer token, unresolvable covered sha): add Get-UndeliveredBaseCommits to WorkGuard.psm1 using Test-CommitIsAncestor; reconcile reports undelivered-base for every recorded base branch and status fills contradictions with {kind, message} (the CUJ 4 sentence). Tests: Describe 'WorkGuard undelivered' (fast-forward, --no-ff hand merge, delivered, partially delivered, n = 0, finish and cycle merges into main not flagged, base with no record not checked) and reconcile and status cases. Every function this task adds to WorkGuard.psm1 goes into Export-ModuleMember and into the exact list of the WorkGuard.Tests.ps1 test 'exports exactly the shared functions'. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-undelivered"
+        },
+        {
+          "id": "deliver",
+          "title": "deliver subcommand",
+          "dependsOn": [
+            "status-base",
+            "commit-file"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"feature.ps1 deliver*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code-hard",
+          "brief": "Per docs/designs/base-branch.md section Deliver (steps 1-4, flags, default command via git cat-file, the status vocabulary, result fields): add deliver and Invoke-DeliverSandboxRun to feature.ps1 (delegate path from XAGENT_DELEGATE_SCRIPT like verify; -SandboxRun -Repo -Base <sha> -Command -TimeoutSec 3600, no -Worktree, no -Feature; stdout JSON read directly); -OnHost through New-TempWorktree and Invoke-TaskTestCommand -TimeoutSec 3600; merge with Invoke-MergeNoFfOrAbort and the pinned trailer; install the hook if missing. Tests in Describe 'feature.ps1 deliver' with skills/feature/tests/fixtures/fake-delegate.ps1 (modes ran, timeout, environment-missing, error, slot-busy): each refusal, red suite, each non-pass status, moved main or base SHA refused, unadopted docs listed, inProgress listed, -OnHost/-Quote pairing, trailer read back with %(trailers:key=Xagent-Delivery), no push. If fake-delegate.ps1 needs a new mode or argument check, add it in this task. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-deliver"
+        },
+        {
+          "id": "check-push",
+          "title": "check-push and the hook tests",
+          "dependsOn": [
+            "undelivered",
+            "new-base"
+          ],
+          "files": [
+            "skills/feature/scripts/feature.ps1",
+            "skills/feature/tests/feature.Tests.ps1",
+            "skills/feature/tests/hooks.Tests.ps1",
+            "skills/feature/hooks/pre-push"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/hooks.Tests.ps1\", \"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"hooks*\", \"feature.ps1 check-push*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md section The pre-push hook and file 21: add check-push -Target <sha> to feature.ps1 (no startup writes, no JSON wrapper; exit 0 clean, exit 3 with the CUJ 4 line on stdout for the first undelivered base). Create hooks.Tests.ps1: install the hook into a fixture repo (placeholders filled), run it with Git for Windows' sh and sample stdin: non-main push exits 0 without pwsh, delete (zero local sha) exits 0, clean main push passes, undelivered fails with the line, <b>:main checked, missing script fails open. Fix the hook script only if a test shows a defect. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-check-push"
+        }
+      ]
+    },
+    {
+      "n": 5,
+      "rationale": "Prose and docs (design Phases 5), then the main-literal test over scripts and prose. Last phase: the full suite.",
+      "test": "pwsh -NoProfile -File scripts/test.ps1",
+      "tasks": [
+        {
+          "id": "feature-prose",
+          "title": "feature skill and stage prose",
+          "dependsOn": [
+            "deliver",
+            "check-push",
+            "status-base"
+          ],
+          "files": [
+            "skills/feature/SKILL.md",
+            "skills/feature/stages/deliver.md",
+            "skills/feature/stages/design.md",
+            "skills/feature/stages/build.md",
+            "skills/feature/stages/signoff.md",
+            "skills/feature/stages/status.md"
+          ],
+          "test": "pwsh -NoProfile -c '& ./scripts/test.ps1 -Path skills/feature/tests, skills/light-cycle/tests; exit $LASTEXITCODE'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md files 8-13 and site table rows 12, 13 and 18: write the prose changes exactly as listed, including the new stages/deliver.md (switch to main, the deliver call, environment-missing with -Base <b>, host-run approval quoting tail, moved SHA is a retry, the report, never push), the router's repo-wide reconcile when nothing is selected, and the entry rows 'deliver <branch>', 'status on <branch>', 'adopt <file>'. Plain language; the user never types a command. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-feature-prose"
+        },
+        {
+          "id": "cycle-prose",
+          "title": "brainstorm and light-cycle prose",
+          "dependsOn": [
+            "light-cycle-target",
+            "commit-file"
+          ],
+          "files": [
+            "skills/brainstorm/SKILL.md",
+            "skills/light-cycle/SKILL.md",
+            "skills/light-cycle/tests/Routing.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/light-cycle/tests/Routing.Tests.ps1\"); $c.Filter.FullName = @(\"*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md files 14, 15 and 20: brainstorm Step 4 resolves the base with resolve-base, writes Base: (and Source:), commits through commit-file on any branch (asking about -Replace when the brief exists), and gains 'Starting from an existing doc'; light-cycle SKILL.md starts on main or a base branch, merges into target, and its checklist review uses -Base <target>; Routing.Tests.ps1 replaces the '-Base main' assertion and adds the phrase rows. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-cycle-prose"
+        },
+        {
+          "id": "main-literal",
+          "title": "main-literal test with the allow-list",
+          "dependsOn": [
+            "feature-prose",
+            "cycle-prose"
+          ],
+          "files": [
+            "skills/feature/tests/feature.Tests.ps1"
+          ],
+          "test": "pwsh -NoProfile -c '$c = New-PesterConfiguration; $c.Run.Path = @(\"skills/feature/tests/feature.Tests.ps1\"); $c.Filter.FullName = @(\"main literal*\"); $c.Filter.ExcludeTag = @(\"Live\"); $c.TestRegistry.Enabled = $false; $c.Run.Exit = $true; Invoke-Pester -Configuration $c'",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md Risks row 'The 18-site change misses a literal': Describe 'main literal' in feature.Tests.ps1 greps feature.ps1, WorkGuard.psm1, light-cycle.ps1 and the prose files of site 18 for main and fails on any hit outside the listed allow-list; each allowed hit is matched by a narrow pattern, not a whole-file skip. If a real leftover main is found, report it rather than allow-listing it. Do not tag any new test 'Slow' or 'Live'.",
+          "delegateTaskId": "base-branch-main-literal"
+        },
+        {
+          "id": "docs",
+          "title": "README and CHANGELOG",
+          "dependsOn": [
+            "feature-prose",
+            "cycle-prose"
+          ],
+          "files": [
+            "README.md",
+            "CHANGELOG.md"
+          ],
+          "test": "pwsh -NoProfile -File scripts/test.ps1",
+          "profile": "code",
+          "brief": "Per docs/designs/base-branch.md files 23 and 24: CHANGELOG.md under [Unreleased] lists base branches, deliver, commit-file, the hook, brainstorm adoption and light-cycle on a base branch; README.md gains a short 'Large work on a base branch' section with the branch diagram from the design's Technical Plan and the five-word vocabulary. No private project names.",
+          "delegateTaskId": "base-branch-docs"
+        }
+      ]
+    }
+  ]
 }
