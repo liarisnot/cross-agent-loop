@@ -14,3 +14,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T19:59:27Z [stop] design review 1, phase 9 implementation_readiness (base-branch-d1-ir-p9): Cursor usage limit, resets 2026-12-14
 - 2026-12-10T20:56:32Z [dismiss] zoom_out p8 #1 (part): keep broad candidate-branch discovery — phase 5 broadened it so a brief-only base branch is found when not checked out; batch reader dropped as accepted
 - 2026-12-10T20:56:33Z [dismiss] zoom_out p8 #2: drop the pre-push hook — user decision in brainstorm round 2 (keep the hook with its limits); raised again at resolve
+- 2026-12-10T20:56:34Z [dismiss] zoom_out p8 #3 (part): drop review-file moves at adoption — in the approved brief (Adopting docs); route hint dropped as accepted; raised again at resolve
