@@ -12,3 +12,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T19:55:28Z [dismiss] structural p7 #6 (part): Why lines for test and doc files 16-25 — their purpose is the entry itself; Why added for the prose files 10-13 and 15
 - 2026-12-10T19:55:29Z [dismiss] style p7 N2: 'goes stale' in Alternative E — clear and short; N3/N4 were informational, no change
 - 2026-12-10T19:59:27Z [stop] design review 1, phase 9 implementation_readiness (base-branch-d1-ir-p9): Cursor usage limit, resets 2026-12-14
+- 2026-12-10T20:56:32Z [dismiss] zoom_out p8 #1 (part): keep broad candidate-branch discovery — phase 5 broadened it so a brief-only base branch is found when not checked out; batch reader dropped as accepted
