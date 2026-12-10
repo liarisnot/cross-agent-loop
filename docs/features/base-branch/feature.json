@@ -1,14 +1,7 @@
 {
   "name": "base-branch",
-  "stage": "plan",
+  "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/base-branch.md",
-  "gates": {
-    "design-locked": {
-      "at": "2026-12-10T22:14:35Z",
-      "quote": "I'm happy with keeping both, lock the design",
-      "sha": "e35ff9f4ff7b49f064d221f4a2f74069623063a8",
-      "designBlob": "b29f84c9e39e1b612beaaade09714ed04367f815"
-    }
-  }
+  "gates": {}
 }
