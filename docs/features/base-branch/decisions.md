@@ -37,3 +37,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T22:32:43Z [gate] plan-approved: "yes I will aprove the plan and skip a second review round"
 - 2026-12-10T22:32:43Z [decision] checkin: on-problems
 - 2026-12-10T22:32:44Z [stage] plan -> build
+- 2026-12-10T22:46:26Z [decision] base-readers: split into base-prims, base-stage — seam between read primitives plus fixture and the stage/list rewrite (comprehension preflight split verdict); readiness preflight findings folded into both task files
