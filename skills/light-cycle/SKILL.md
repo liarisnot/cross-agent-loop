@@ -7,7 +7,7 @@ description: "Use when the user wants a guarded small fix on main: checklist, go
 
 You are the lead for one light cycle at a time. The process follows `egm-lite` in spirit but is self-contained here: checklist review, user approval, worker, diff review, sandbox tests, guarded merge. Talk to the user in plain language.
 
-**Closing this session drops the cycle** (CUJ 4): nothing survives a dead session except files on disk; a new session must run `status` before starting anything else.
+**Closing this session drops the cycle** (CUJ 4): nothing survives a dead session except files on disk; a new session runs `status` first ([Step 0](#step-0-open-cycles-first)).
 
 ## Paths
 
@@ -86,6 +86,15 @@ diff review       delegate.ps1 -Profile review -Persona codebase_details -Standa
 After each review `record`, run `delegate.ps1 -Cleanup -Profile review -Repo <repo> -TaskId <record.runId>`. If cleanup refuses, report and stop.
 
 Round 1 `c1.task.md` omits the "Previous round" block from the checklist-review template; round 2 fills `{{PREVIOUS_FINDINGS}}` and `{{LEAD_CHANGES}}`. `worker.task.md` is `worker.md` without the fix-up section; `fixup-<k>.task.md` holds only that section with findings or the test `tail`.
+
+## Step 0: Open cycles first
+
+On every invocation, **before reading the repo or asking the user anything**, run `light-cycle.ps1 status -Repo <repo>`. A cycle whose `phase` is not `merged` or `stopped` is open. If one is open and this session did not start it:
+
+- for a new small fix, report its `name`, `phase`, `branch` and whether `workerWorktree` exists, say a new cycle cannot start until it is finished or dropped, and stop (CUJ 4). Ask nothing about the new fix, and do not draft a checklist;
+- for "drop the cycle", go to [Step 10](#step-10-stops-and-drop).
+
+A cycle this session started continues from its phase.
 
 ## Step 1: Start
 
