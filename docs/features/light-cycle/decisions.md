@@ -40,3 +40,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T00:51:09Z [decision] skill-routing: preflight fixes in task context - prose assertions for every edit, exclusion test fails without a Do not fire on sentence, brainstorm route decided from the idea only and rewritten to the user's choice, accepted light-cycle offer mirrors the feature option, refusal order
 - 2026-12-10T00:54:37Z [decision] bench-groups: preflight fixes in task context - self-checks that usage() uses feature_group and the note changed, hyphenated and None taskId cases
 - 2026-12-10T00:56:05Z [decision] bench-groups: merged before its verify passed (lead command chain did not stop on test.passed false); the sandboxed test failed only because python is not on the sandbox PATH; host run of the acceptance command to be asked of the user
+- 2026-12-10T03:47:06Z [decision] phase 2 test passed in the sandbox: 504 passed, 0 failed, 1 skipped (1487 s)
