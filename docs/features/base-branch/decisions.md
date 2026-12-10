@@ -38,3 +38,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T22:32:43Z [decision] checkin: on-problems
 - 2026-12-10T22:32:44Z [stage] plan -> build
 - 2026-12-10T22:46:26Z [decision] base-readers: split into base-prims, base-stage — seam between read primitives plus fixture and the stage/list rewrite (comprehension preflight split verdict); readiness preflight findings folded into both task files
+- 2026-12-10T23:03:26Z [fix-up] base-prims: 1 files, 8 lines — fixture commits a work commit on feature/queue before taking signed-off.sha, so the sha is not in main until delivery
