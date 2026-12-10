@@ -27,6 +27,7 @@ judgment.json (written by the lead after reviewing both):
 """
 import json
 import os
+import re
 import statistics
 import sys
 import tempfile
@@ -158,6 +159,20 @@ def under(path, root):
     return path == root or path.startswith(root + "\\")
 
 
+def feature_group(r):
+    if r.get("feature"):
+        return f"`{r['feature']}`"
+    tid = r.get("taskId") or ""
+    m = re.fullmatch(r"^lc-(.+)-(?:c[12]|w|d[1-3])$", tid)
+    if m:
+        return f"`light-cycle: {m.group(1)}`"
+    if tid.startswith("lc-"):
+        return "light-cycle (other)"
+    if tid.startswith("bs-"):
+        return "(brainstorm skill)"
+    return "(no feature: `delegate` used directly)"
+
+
 def usage(repo):
     """Totals of delegate runs in `repo` (and its subfolders) plus throwaway test repos under the
     system temp folder. Runs in any other repo are left out, and no repo path is printed, so the
@@ -192,18 +207,12 @@ def usage(repo):
              "Runs in any other repo are left out.", "",
              "A clean exit means the run finished; it says nothing about the quality of the result. Review rounds and the bugs the lead "
              "found are written up in `docs/test-plan.md` (the \"Dogfooding `delegate`\" rows and the manual checklist results).", ""]
-    def by_feature(r):
-        if r.get("feature"):
-            return f"`{r['feature']}`"
-        tid = r.get("taskId") or ""
-        if tid.startswith("bs-"):
-            return "(brainstorm skill)"
-        return "(no feature: `delegate` used directly)"
-
-    lines += table("By feature", by_feature,
+    lines += table("By feature", feature_group,
                    "Runs from before the `feature` skill existed (its own design reviews and build) and one-off fixes carry no feature name. "
                    "In this repo's history, `subtract-divide` and `power-and-mean` were throwaway sandbox repos for the `feature` manual "
-                   "checklist (2026-11-12), and `regress` and `feature` were the regression checks of build step 1 (2026-11-11).")
+                   "checklist (2026-11-12), and `regress` and `feature` were the regression checks of build step 1 (2026-11-11). "
+                   "`light-cycle: <name>` rows are one light cycle's reviews and worker (run ids `lc-<name>-c1`, `-c2`, `-w`, `-d1` to `-d3`); "
+                   "`light-cycle (other)` holds any other `lc-` id.")
     lines += table("By model and role", lambda r: f"{r.get('model')} ({r.get('profile')})",
                    "Role is the `delegate` profile: `code` and `code-hard` write code; `review` is a read-only lens or preflight; "
                    "`council` is one council seat.")
