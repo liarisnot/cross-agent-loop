@@ -1,6 +1,6 @@
 {
   "name": "base-branch",
-  "stage": "plan",
+  "stage": "build",
   "checkin": "on-problems",
   "designDoc": "docs/designs/base-branch.md",
   "gates": {
