@@ -47,3 +47,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T04:10:59Z [decision] phase 3 test passed in the sandbox (after the main merge): 538 passed, 0 failed, 1 skipped
 - 2026-12-10T04:34:36Z [decision] phase 4 test passed in the sandbox: 538 passed, 0 failed, 1 skipped
 - 2026-12-10T04:34:51Z [stage] build -> signoff
+- 2026-12-10T04:42:57Z [decision] full suite: reused phase 4 run at df8b56b, only feature records changed since
