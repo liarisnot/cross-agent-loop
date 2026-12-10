@@ -42,3 +42,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T00:56:05Z [decision] bench-groups: merged before its verify passed (lead command chain did not stop on test.passed false); the sandboxed test failed only because python is not on the sandbox PATH; host run of the acceptance command to be asked of the user
 - 2026-12-10T03:47:06Z [decision] phase 2 test passed in the sandbox: 504 passed, 0 failed, 1 skipped (1487 s)
 - 2026-12-10T03:47:08Z [decision] host run: bench-groups acceptance command, approved: Yes, run it here - passed (plus the None and hyphenated-name cases)
+- 2026-12-10T03:47:26Z [decision] merged main into feature/light-cycle (user approved); one conflict in benchmarks/bench.py resolved by keeping both sides (light-cycle note + main's agent/model rows)
