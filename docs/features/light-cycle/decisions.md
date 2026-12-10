@@ -43,3 +43,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T03:47:06Z [decision] phase 2 test passed in the sandbox: 504 passed, 0 failed, 1 skipped (1487 s)
 - 2026-12-10T03:47:08Z [decision] host run: bench-groups acceptance command, approved: Yes, run it here - passed (plus the None and hyphenated-name cases)
 - 2026-12-10T03:47:26Z [decision] merged main into feature/light-cycle (user approved); one conflict in benchmarks/bench.py resolved by keeping both sides (light-cycle note + main's agent/model rows)
+- 2026-12-10T03:50:30Z [decision] light-docs: preflight fixes in task context - CUJ 5 runs in this repo (guard paths only count when they exist), CUJ 3 plants a valid criterion (design CUJ 3's 'stored format' is not a criterion name: as-built note), README status and skills list updated, exact install text, unique self-checks
