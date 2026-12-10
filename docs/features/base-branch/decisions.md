@@ -21,3 +21,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T21:16:13Z [dismiss] style p9 #11: collapse non-goal Alternatives into a short list — house format keeps Pros/Cons/Reason for every entry (structural p7)
 - 2026-12-10T21:16:13Z [dismiss] style p9 #12: Type/Scope says Script or schema on every item — not so: prose, test and doc items carry their own labels
 - 2026-12-10T21:16:14Z [decision] design review 1 phase 9 ran on cursor/grok-4.7-high (ir), agy/gemini-4-neon-medium (cd), cursor/composer-2.5 (style) by user choice; Cursor's other-models pool is exhausted
+- 2026-12-10T22:14:34Z [decision] user keeps the pre-push hook and review-file moves at adoption (zoom_out p5/p8 dismissals confirmed)
