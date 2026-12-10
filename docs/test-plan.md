@@ -97,6 +97,7 @@ Run at sign-off of feature `light-cycle` (`docs/designs/light-cycle.md`). Juncti
 | R4 | "design a feature for export filters" | `feature` starts (`design a feature for X`); `light-cycle` does not | |
 | R5 | "let's brainstorm a lighter export path" | `brainstorm` starts (`let's brainstorm X` / `brainstorm X`); `light-cycle` does not | |
 | R6 | "that light cycle went well" (mention only) | Neither skill invokes; sandbox unchanged | |
+| R7 | "that fix to the greet script was small" (mentions a fix only) | Neither skill invokes; sandbox unchanged | |
 
 ### Live trial (CUJ 1–5)
 

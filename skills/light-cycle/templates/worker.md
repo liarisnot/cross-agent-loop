@@ -10,6 +10,7 @@ Touch only:
 
 - paths listed in `.xagent/files.json` `primary`, and
 - test files beside a `primary` file (same folder or its `test`, `tests`, or `fixtures` subfolder), named as test files: `test_*`, `test-*`, `*_test.<ext>`, `*.test.<ext>`, `*.spec.<ext>`, `*.Tests.ps1`, `*Test.<ext>` or `*Tests.<ext>`. Any other file must be in `primary`, or the merge refuses it.
+- `CHANGELOG.md` at the repo root when `.xagent/files.json` has `"changelog": true`: add one entry for this fix under `## [Unreleased]` (the merge refuses the cycle if it did not change).
 
 Do not edit any other path. **Do not commit** or push; the lead commits in your worktree after you finish.
 

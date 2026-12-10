@@ -100,7 +100,7 @@ A `feature` verdict stops the cycle before approval: tell the user the named cri
 
 Run `delegate.ps1 -SandboxEnv -Repo <repo> -Base fix/<name>` (read-only). Show the checklist, latest review findings, and `proposal.text` from the sandbox proposal if there is one; ask once for approval in plain words.
 
-On clear yes, run `approve -Quote "<the user's words>"` and read `title` and `checklistHash` from the output. Then run `delegate.ps1 -SandboxEnv -Repo <repo> -Base fix/<name> -Apply` when a build was proposed and `needsApproval` is false. An unclear reply gets one confirming question only.
+On clear yes, run `approve -Quote "<the user's words>"` and read `title` and `checklistHash` from the output. Then, when a build was proposed, run `delegate.ps1 -SandboxEnv -Repo <repo> -Base fix/<name> -Apply`: the user's approval covers the proposal they were shown. If that build fails, run `stop -Reason "environment build failed: <error>"` and report it; no worker runs. An unclear reply gets one confirming question only.
 
 A refused `approve` naming a guard path means the change needs `feature` or a hand edit (CUJ 5); the cycle stays open and blocks `feature`, so offer to drop the cycle first before starting a feature.
 

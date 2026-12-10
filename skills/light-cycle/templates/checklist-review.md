@@ -6,7 +6,7 @@ You are the implementation_readiness reviewer for light cycle `{{NAME}}`, round 
 
 The repo is available read-only. These files were copied beside your task:
 
-- `.xagent/checklist.md` — the lead's fix checklist (fixed contract after approval).
+- `.xagent/checklist.md` — the lead's fix checklist (the lead may still revise it after this review).
 - `.xagent/files.json` — primary paths and the test command.
 - `.xagent/criteria.md` — really-a-feature criteria (`skills/light-cycle/criteria.md`).
 
