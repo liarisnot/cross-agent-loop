@@ -1,6 +1,6 @@
 {
   "name": "base-branch",
-  "stage": "design",
+  "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/base-branch.md",
   "gates": {}
