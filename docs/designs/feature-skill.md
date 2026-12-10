@@ -1266,6 +1266,4 @@ Steps 2 and 3 share no files and can be delegated in parallel. Step 4 is written
 
 --------------------------------------------------------------------------------
 
-<!-- Provenance: Indicates initial structural drafting via EGM. -->
-
-*Drafted with EGM*
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*

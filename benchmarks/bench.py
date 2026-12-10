@@ -213,15 +213,16 @@ def usage(repo):
                    "checklist (2026-11-12), and `regress` and `feature` were the regression checks of build step 1 (2026-11-11). "
                    "`light-cycle: <name>` rows are one light cycle's reviews and worker (run ids `lc-<name>-c1`, `-c2`, `-w`, `-d1` to `-d3`); "
                    "`light-cycle (other)` holds any other `lc-` id.")
-    lines += table("By model and role", lambda r: f"{r.get('model')} ({r.get('profile')})",
-                   "Role is the `delegate` profile: `code` and `code-hard` write code; `review` is a read-only lens or preflight; "
+    lines += table("By model and role", lambda r: f"{r.get('agent') or 'cursor'}/{r.get('model')} ({r.get('profile')})",
+                   "Rows are `<agent>/<model> (<profile>)`. The profile is the `delegate` role: `code` and `code-hard` write code; `review` is a read-only lens or preflight; "
                    "`council` is one council seat.")
     lines += table("Sandboxed or not", lambda r: "AppContainer sandbox" if r.get("sandboxed") else "no sandbox",
                    "The worker sandbox became the default on 2026-11-16.")
     lines += ["## Notes", "",
-              "- Tokens are as the Cursor CLI reports them. Cache reads are listed apart because they are usually billed or rate-limited lower.",
+              "- Tokens are as each CLI reports them (Cursor CLI or `agy`). Cache reads are listed apart because they are usually billed or rate-limited lower.",
               "- The plans are flat-rate subscriptions, so there is no dollar cost per run; tokens and wall time are the cost measures.",
-              "- `agy` rows are trial runs from before the Antigravity policy check (`docs/test-plan.md`, T0)."]
+              "- `agy` rows from 2026-12-04 on are read-only review lenses and council seats on Gemini, run under the 2026-12-01 Antigravity terms; "
+              "earlier `agy` rows are trial runs from before the policy check (`docs/test-plan.md`, T0)."]
     REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {REPORT} from {len(kept)} runs ({len(runs) - len(kept)} runs in other repos left out)")
 

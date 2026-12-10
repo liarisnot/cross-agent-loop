@@ -380,3 +380,7 @@ The sign-off drift check (`reviews/raw/sandbox-env-s1-dr.md`) also listed these.
 - **Discovery.** A lock at the repo root does not cover projects in subfolders; a lock in a subfolder covers that folder's `pyproject.toml` and `requirements*.txt` files below it.
 - **Unlinking** removes junctions in the project folders at the worktree's `HEAD` and the root; if `HEAD` cannot be read, only the root. `Remove-Worktree`'s recursive delete does not follow junctions in PowerShell 7.
 - **Canary.** Links no environments, so it has nothing to unlink; its fallback delete skips reparse points.
+
+--------------------------------------------------------------------------------
+
+*Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*

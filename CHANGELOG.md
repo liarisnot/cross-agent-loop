@@ -6,13 +6,19 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 
-- The `brainstorm` skill; `delegate.ps1 -Mode brainstorm` and `brainstorm.schema.json`.
+- **`brainstorm` skill.** Shapes a rough idea before design: it questions the idea, runs cross-vendor goldfish lenses on it in `Mode: BRAINSTORM` (at most two at a time, at least one on Gemini when `agy` is available), handles their objections with you, and writes a concepts brief. Work in progress lives under `.xagent/brainstorm/<name>/` and survives a closed session; an approved brief is committed to `docs/briefs/<name>.md` on `main`. It follows EGM's `egm-brainstorm`. Design: `docs/designs/brainstorm.md`.
+- `delegate.ps1 -Mode brainstorm` (with `-Profile review`) and `brainstorm.schema.json`: a lens returns a free-form report instead of Blocker / Major / Nit findings. A run with an empty report fails instead of passing with nothing.
 
 ### Changed
 
-- `feature`'s design stage drafts from a brief when one exists; it ends new designs with the project mark.
+- `feature`'s design stage drafts from a brief when one exists: it proposes the brief's name, and confirms the problem and goals from the brief instead of asking again. The brief is never given to the design-review lenses.
+- New designs end with a line saying they were drafted with the `feature` skill and EGM; the five earlier designs got the same line.
+- `bench.py usage` labels models as `<agent>/<model> (<profile>)`, groups `brainstorm` skill runs, and its notes cover Gemini runs since 2026-12-04. `benchmarks/REPORT.md` regenerated.
+- README refreshed for Gemini, the `brainstorm` skill and current run counts.
 
 ## [0.2.0] - 2026-12-04
 
@@ -49,6 +55,7 @@ First public version.
 - **Python environments for sandboxed workers.** Before a worker starts, `delegate` checks whether the sandbox can reach the Python runtime and packages the repo's tests need. If it cannot, `delegate` explains why, proposes a fix with its cost, and on the user's approval builds environments the sandbox can reach. Design: `docs/designs/sandbox-env.md`.
 - **Tests run in the sandbox.** The lead's acceptance check (`feature.ps1 verify`) runs a worker's tests inside the sandbox, so code a worker wrote runs only in a container until it is reviewed and merged. A run on the host needs the user's approval each time. Design: `docs/designs/sandbox-verify.md`.
 
-[Unreleased]: https://github.com/liarisnot/cross-agent-loop/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/liarisnot/cross-agent-loop/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/liarisnot/cross-agent-loop/releases/tag/v0.1.0
