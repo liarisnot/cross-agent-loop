@@ -419,7 +419,7 @@ None. Every question from the two brainstorm rounds was decided by the author or
 4.  `skills/feature/schemas/feature.schema.json` (modify). Optional `base` (string, `^(?!main$)(?!feature/)(?!fix/)[A-Za-z0-9._/-]{1,100}$`, no `..`, no trailing `/` or `.lock`) and `startSha` (`^[0-9a-f]{40}$`). Why: `Write-FeatureJsonFile` validates every write; the schema must land before any writer emits the fields.
 5.  `skills/feature/schemas/status.schema.json` (modify). Optional `base` block, `bases` list, `base-missing` stage, `shippedToMain`, hook state. Why: status output is schema-checked in tests.
 6.  `skills/light-cycle/scripts/light-cycle.ps1` (modify). Sites 14–16: `start` accepts a checkout on `main` or on a recorded base branch, cuts `fix/<name>` from it, records `target` in `cycle.json`; `merge` checks the checkout against `target`. Why: small fixes on a base branch land on it and are covered by its next delivery.
-7.  `skills/light-cycle/schemas/` cycle schema, if `cycle.json` is schema-checked (modify). Optional `target`, absent meaning `main`. Why: old open cycles keep loading.
+7.  `skills/light-cycle/schemas/cycle.schema.json` (modify). Optional `target`, absent meaning `main`. Why: old open cycles keep loading.
 
 **Skill and stage prose**
 
@@ -429,7 +429,7 @@ None. Every question from the two brainstorm rounds was decided by the author or
 11. `skills/feature/stages/build.md` (modify). Phase-boundary merge of the base branch, never `main`.
 12. `skills/feature/stages/signoff.md` (modify). Drift range `<base>...feature/<name>`; `finish` merges into the base branch; as-built fold and post-merge fixes on the base branch; the report says "done on `<base>`, not yet delivered" for base features.
 13. `skills/feature/stages/status.md` (modify). How to report the `base` block and the `bases` summary, `base-missing`, hook state, and the next step for each row kind.
-14. `skills/brainstorm/SKILL.md` (modify). Step 4: resolve the brief's base branch (the selected feature's base, else the checkout when it is a recorded base branch or a non-`main` branch the user confirms, else `main`), write `Base:` (and `Source:`), commit with `feature.ps1 commit-file` on any branch, and report where it went; drop "commit nothing on other branches". New section "Starting from an existing doc": seed `r1/concept.md` from the doc (summarised when long), ask only its gaps. Why: G4 and G6.
+14. `skills/brainstorm/SKILL.md` (modify). Step 4: resolve the brief's base branch (the same order as `new`: the checked-out feature's base, else the checkout when it is not `main`, `feature/*` or `fix/*`, else `main`; announced in one line, no question), write `Base:` (and `Source:`), commit with `feature.ps1 commit-file` on any branch, and report where it went; drop "commit nothing on other branches". New section "Starting from an existing doc": seed `r1/concept.md` from the doc (summarised when long), ask only its gaps. Why: G4 and G6.
 15. `skills/light-cycle/SKILL.md` (modify). Start on `main` or a base branch; merge target is the cycle's `target`.
 
 **Tests**
