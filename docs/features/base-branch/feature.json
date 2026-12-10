@@ -3,5 +3,12 @@
   "stage": "design-review",
   "checkin": "on-problems",
   "designDoc": "docs/designs/base-branch.md",
-  "gates": {}
+  "gates": {
+    "design-locked": {
+      "at": "2026-12-10T22:14:46Z",
+      "quote": "I'm happy with keeping both, lock the design",
+      "sha": "fdd46f0a4a095239bfcde180221d1f568e0bad23",
+      "designBlob": "c52ad6d73940c2f14832dec32fca9f8d81fb39b8"
+    }
+  }
 }
