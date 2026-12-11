@@ -5750,3 +5750,537 @@ Describe 'feature.ps1 commit-file' {
         Test-Path -LiteralPath $lock | Should -BeTrue
     }
 }
+
+Describe 'feature.ps1 deliver' {
+    BeforeAll {
+        $script:SavedDelegateScript = $env:XAGENT_DELEGATE_SCRIPT
+        $script:SavedFakeSandbox = $env:XAGENT_FAKE_SANDBOX
+        $script:SavedFakeArgsDir = $env:XAGENT_FAKE_ARGS_DIR
+        $env:XAGENT_DELEGATE_SCRIPT = (Resolve-Path (Join-Path $PSScriptRoot 'fixtures/fake-delegate.ps1')).Path
+        Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue
+
+        $script:RealGit = 'C:\Program Files\Git\cmd\git.exe'
+        if (-not (Test-Path -LiteralPath $script:RealGit)) { $script:RealGit = (Get-Command git.exe).Source }
+        $script:DeliverShimDir = Join-Path ([IO.Path]::GetTempPath()) 'xagent-deliver-git-shim'
+        New-Item -ItemType Directory -Force -Path $script:DeliverShimDir | Out-Null
+        $shimCs = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+class Program {
+    static int Main(string[] args) {
+        string real = Environment.GetEnvironmentVariable("REAL_GIT");
+        if (string.IsNullOrEmpty(real)) {
+            Console.Error.WriteLine("REAL_GIT missing");
+            return 127;
+        }
+        string log = Environment.GetEnvironmentVariable("XAGENT_GIT_PUSH_LOG");
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "push" && !string.IsNullOrEmpty(log)) {
+                File.AppendAllText(log, "push\n");
+                break;
+            }
+        }
+        if (Environment.GetEnvironmentVariable("XAGENT_FAIL_DELIVER_MERGE") == "1" && IsMergeNoFf(args)) {
+            string repo = RepoOf(args);
+            string setup = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "setup-conflict.ps1");
+            var psi = new ProcessStartInfo();
+            psi.FileName = "pwsh";
+            psi.Arguments = "-NoProfile -File \"" + setup + "\" \"" + repo + "\"";
+            psi.UseShellExecute = false;
+            var p = Process.Start(psi);
+            p.WaitForExit();
+            if (p.ExitCode != 0) {
+                Console.Error.WriteLine("setup-conflict exited " + p.ExitCode);
+            }
+            return 1;
+        }
+        var git = new ProcessStartInfo();
+        git.FileName = real;
+        git.Arguments = Quote(args);
+        git.UseShellExecute = false;
+        var gp = Process.Start(git);
+        gp.WaitForExit();
+        return gp.ExitCode;
+    }
+
+    static bool IsMergeNoFf(string[] args) {
+        bool merge = false, noff = false, abort = false;
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "merge") merge = true;
+            else if (args[i] == "--no-ff") noff = true;
+            else if (args[i] == "--abort") abort = true;
+        }
+        return merge && noff && !abort;
+    }
+
+    static string RepoOf(string[] args) {
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "-C" && i + 1 < args.Length) return args[i + 1];
+        }
+        return ".";
+    }
+
+    static string Quote(string[] args) {
+        var sb = new StringBuilder();
+        foreach (string a in args) {
+            if (sb.Length > 0) sb.Append(' ');
+            if (a.IndexOf(' ') >= 0 || a.IndexOf('\t') >= 0 || a.IndexOf('"') >= 0) {
+                sb.Append('"').Append(a.Replace("\"", "\\\"")).Append('"');
+            } else {
+                sb.Append(a);
+            }
+        }
+        return sb.ToString();
+    }
+}
+'@
+        $setup = @'
+param([Parameter(Position = 0)][string]$Repo)
+$real = $env:REAL_GIT
+$ErrorActionPreference = 'Stop'
+function New-VariantTree([string]$Content) {
+    $blob = "$( $Content | & $real -C $Repo hash-object -w --stdin )".Trim()
+    $idx = Join-Path ([IO.Path]::GetTempPath()) ('idx' + [guid]::NewGuid().ToString('N'))
+    $prev = $env:GIT_INDEX_FILE
+    $env:GIT_INDEX_FILE = $idx
+    try {
+        & $real -C $Repo read-tree HEAD | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'read-tree HEAD failed' }
+        & $real -C $Repo update-index --cacheinfo "100644,$blob,README.md" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'update-index failed' }
+        return "$( & $real -C $Repo write-tree )".Trim()
+    } finally {
+        if ([string]::IsNullOrEmpty($prev)) {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+        } else {
+            $env:GIT_INDEX_FILE = $prev
+        }
+        Remove-Item -LiteralPath $idx -Force -ErrorAction SilentlyContinue
+    }
+}
+$head = "$( & $real -C $Repo rev-parse HEAD )".Trim()
+$baseCommit = "$( & $real -C $Repo commit-tree (New-VariantTree 'base-side') -m base )".Trim()
+$theirCommit = "$( & $real -C $Repo commit-tree (New-VariantTree 'their-side') -m theirs )".Trim()
+& $real -C $Repo read-tree -m $baseCommit $head $theirCommit | Out-Null
+$gitDir = "$( & $real -C $Repo rev-parse --git-dir )".Trim()
+if (-not [IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Repo $gitDir }
+[IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_HEAD'), "$theirCommit`n")
+'@
+        $csPath = Join-Path $script:DeliverShimDir 'gitshim.cs'
+        $exePath = Join-Path $script:DeliverShimDir 'git.exe'
+        [IO.File]::WriteAllText($csPath, $shimCs, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $script:DeliverShimDir 'setup-conflict.ps1'), $setup, [Text.UTF8Encoding]::new($false))
+        & 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo "/out:$exePath" $csPath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exePath)) { throw 'failed to compile deliver git shim' }
+
+        function script:Invoke-Deliver {
+            param(
+                [string]$Repo,
+                [string]$Base = 'auto-reviewer',
+                [string[]]$Extra
+            )
+            return Invoke-Feature (@('deliver', '-Repo', $Repo, '-Base', $Base) + @($Extra)) -WorkingDirectory $Repo
+        }
+
+        function script:Assert-DeliverRefused {
+            param($Result, [string]$Error, [string]$Repo)
+            $Result.ExitCode | Should -Be 1
+            $Result.Json.ok | Should -BeFalse
+            $Result.Json.error | Should -BeExactly $Error
+            if ($Repo) {
+                Test-Path -LiteralPath (Join-Path $Repo '.xagent/work.lock') | Should -BeFalse
+            }
+        }
+
+        function script:Add-CommitOnBase {
+            param([string]$Repo, [string]$Relative, [string]$Content, [string]$Message)
+            $sw = & git -C $Repo switch auto-reviewer 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch auto-reviewer failed: $sw" }
+            $full = Join-Path $Repo ($Relative -replace '/', [IO.Path]::DirectorySeparatorChar)
+            $parent = Split-Path -Parent $full
+            if (-not (Test-Path -LiteralPath $parent)) {
+                New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
+            [IO.File]::WriteAllText($full, $Content, [Text.UTF8Encoding]::new($false))
+            $add = & git -C $Repo add -- $Relative 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git add $Relative failed: $add" }
+            $commit = & git -C $Repo commit -m $Message 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git commit failed: $commit" }
+            $back = & git -C $Repo switch main 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch main failed: $back" }
+        }
+
+        function script:Add-InProgressFeature {
+            param([string]$Repo, [string]$Name)
+            $sw = & git -C $Repo switch -c "feature/$Name" auto-reviewer 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch feature/$Name failed: $sw" }
+            $dir = Join-Path $Repo "docs/features/$Name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $json = "{`"name`":`"$Name`",`"stage`":`"design`",`"checkin`":`"on-problems`",`"designDoc`":`"docs/designs/$Name.md`",`"base`":`"auto-reviewer`",`"gates`":{}}"
+            [IO.File]::WriteAllText((Join-Path $dir 'feature.json'), $json, [Text.UTF8Encoding]::new($false))
+            $add = & git -C $Repo add -- "docs/features/$Name/feature.json" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git add feature.json failed: $add" }
+            $commit = & git -C $Repo commit -m "feature(${Name}): start" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git commit feature failed: $commit" }
+            $back = & git -C $Repo switch main 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch main failed: $back" }
+        }
+    }
+
+    AfterAll {
+        if ($null -eq $script:SavedDelegateScript) {
+            Remove-Item Env:XAGENT_DELEGATE_SCRIPT -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_DELEGATE_SCRIPT = $script:SavedDelegateScript
+        }
+        if ($null -eq $script:SavedFakeSandbox) {
+            Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_SANDBOX = $script:SavedFakeSandbox
+        }
+        if ($null -eq $script:SavedFakeArgsDir) {
+            Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_ARGS_DIR = $script:SavedFakeArgsDir
+        }
+    }
+
+    It 'refuses unless main is checked out' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'deliver needs main checked out' $repo
+    }
+
+    It 'refuses a dirty working tree' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty'
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'working tree is not clean' $repo
+    }
+
+    It 'refuses when a merge is in progress' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'from-base' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'base readme' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'from-main' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main readme' 2>&1 | Out-Null
+        & git -C $repo merge auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'a merge is in progress; finish or abort it first' $repo
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'refuses a branch that is not a recorded base' {
+        $repo = New-TestRepo
+        & git -C $repo branch side main 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Base 'side' -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'not a recorded base branch: side' $repo
+    }
+
+    It 'refuses a base branch that is not local' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Base 'missing-base' -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'base branch missing-base not found locally' $repo
+    }
+
+    It 'refuses when main is not an ancestor of the base' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'main-moved' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main moves ahead' 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'merge main into auto-reviewer first' $repo
+    }
+
+    It 'refuses when the base is not ahead of main' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'nothing to deliver' $repo
+    }
+
+    It 'refuses while a light cycle is open' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force -Path $cycleDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $cycleDir 'cycle.json'), '{"name":"x","phase":"executing","branch":"fix/x"}', [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'a light cycle is open: x (executing)' $repo
+    }
+
+    It 'refuses when no command is passed and the base has no test script' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo
+        Assert-DeliverRefused $r 'pass -Command' $repo
+    }
+
+    It 'refuses -OnHost without -Quote' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Command', 'exit 0')
+        Assert-DeliverRefused $r '-OnHost needs -Quote' $repo
+    }
+
+    It 'refuses -Quote without -OnHost' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Extra @('-Quote', 'yes', '-Command', 'exit 0')
+        Assert-DeliverRefused $r '-Quote needs -OnHost' $repo
+    }
+
+    It 'returns failed when the suite is red and does not merge' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 3')
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'failed'
+        $r.Json.PSObject.Properties.Name | Should -Contain 'tail'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns timeout without treating it as a test failure' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'timeout'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'timeout'
+        $r.Json.tail | Should -Be 'partial'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be "$( & git -C $repo rev-parse HEAD )".Trim()
+    }
+
+    It 'returns environment-missing with the proposal' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'environment-missing'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'environment-missing'
+        $r.Json.proposal.text | Should -Be 'fake'
+        $r.Json.proposal.needsApproval | Should -BeFalse
+        $r.Json.tail | Should -Be 'sandbox: environment not ready (fake)'
+    }
+
+    It 'returns sandbox-error for a sandbox failure' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'error'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'sandbox-error'
+        $r.Json.tail | Should -Be 'sandbox: fake'
+    }
+
+    It 'returns slot-busy when no sandbox slot is free' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'slot-busy'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'slot-busy'
+        [string]$r.Json.tail | Should -Match 'no free slot'
+    }
+
+    It 'refuses when main moves during the test' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $baseBefore = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $repoSlash = $repo -replace '\\', '/'
+        $cmd = "git -C '$repoSlash' commit --allow-empty -m move-main"
+        $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        Assert-DeliverRefused $r 'main or auto-reviewer moved during the test; deliver again' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Not -Be $mainBefore
+        "$( & git -C $repo rev-parse auto-reviewer )".Trim() | Should -Be $baseBefore
+        "$( & git -C $repo log -1 --format=%s )".Trim() | Should -Be 'move-main'
+    }
+
+    It 'refuses when the base moves during the test' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $baseBefore = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $cmd = 'git commit --allow-empty -m move-base; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git update-ref refs/heads/auto-reviewer HEAD; exit $LASTEXITCODE'
+        $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        Assert-DeliverRefused $r 'main or auto-reviewer moved during the test; deliver again' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        "$( & git -C $repo rev-parse auto-reviewer )".Trim() | Should -Not -Be $baseBefore
+        "$( & git -C $repo log -1 --format=%s )".Trim() | Should -Not -Be 'deliver(auto-reviewer)'
+    }
+
+    It 'delivers a green sandbox run with the trailer, unadopted docs, and in-progress names' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'docs/designs/scoring-rules.md' "# scoring rules`n" 'add scoring-rules'
+        Add-InProgressFeature $repo 'other'
+        $sha = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $argsDir = Join-Path $TestDrive 'deliver-args'
+        New-Item -ItemType Directory -Force -Path $argsDir | Out-Null
+        $pushLog = Join-Path $TestDrive 'deliver-push.log'
+        $lock = Join-Path $repo '.xagent/work.lock'
+        $cmd = "if (Test-Path -LiteralPath '$lock') { exit 9 }; exit 0"
+        $prevArgs = $env:XAGENT_FAKE_ARGS_DIR
+        $oldPath = $env:PATH
+        $oldReal = $env:REAL_GIT
+        $oldPush = $env:XAGENT_GIT_PUSH_LOG
+        $oldFail = $env:XAGENT_FAIL_DELIVER_MERGE
+        try {
+            $env:XAGENT_FAKE_ARGS_DIR = $argsDir
+            $env:REAL_GIT = $script:RealGit
+            $env:PATH = "$($script:DeliverShimDir);$oldPath"
+            $env:XAGENT_GIT_PUSH_LOG = $pushLog
+            Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue
+            $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        } finally {
+            $env:PATH = $oldPath
+            if ($null -eq $prevArgs) { Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_ARGS_DIR = $prevArgs }
+            if ([string]::IsNullOrEmpty($oldReal)) { Remove-Item Env:REAL_GIT -ErrorAction SilentlyContinue } else { $env:REAL_GIT = $oldReal }
+            if ([string]::IsNullOrEmpty($oldPush)) { Remove-Item Env:XAGENT_GIT_PUSH_LOG -ErrorAction SilentlyContinue } else { $env:XAGENT_GIT_PUSH_LOG = $oldPush }
+            if ([string]::IsNullOrEmpty($oldFail)) { Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue } else { $env:XAGENT_FAIL_DELIVER_MERGE = $oldFail }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.where | Should -Be 'sandbox'
+        $r.Json.command | Should -Be $cmd
+        $r.Json.sha | Should -Be $sha
+        $r.Json.merge | Should -Be "$( & git -C $repo rev-parse HEAD )".Trim()
+        $r.Json.hook | Should -Be 'installed'
+        $r.Json.PSObject.Properties.Name | Should -Not -Contain 'quote'
+        @($r.Json.unadopted) | Should -Be @('docs/designs/scoring-rules.md')
+        @($r.Json.inProgress) | Should -Be @('other')
+        $r.Raw | Should -Match '"unadopted":\["docs/designs/scoring-rules.md"\]'
+        $r.Raw | Should -Match '"inProgress":\["other"\]'
+        "$( & git -C $repo rev-parse 'HEAD^1' )".Trim() | Should -Be $mainBefore
+        "$( & git -C $repo rev-parse 'HEAD^2' )".Trim() | Should -Be $sha
+        $valueOnly = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery,valueonly)' )".Trim()
+        $valueOnly | Should -Be "base=auto-reviewer sha=$sha"
+        $keyed = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery)' )".Trim()
+        $keyed | Should -Match 'Xagent-Delivery: base=auto-reviewer sha='
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Not -Be $mainBefore
+        Test-Path -LiteralPath $pushLog | Should -BeFalse
+        & git -C $repo cat-file -e "HEAD:docs/designs/scoring-rules.md" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        [IO.File]::ReadAllText((Join-Path $repo '.git/hooks/pre-push')) | Should -Match '# xagent-pre-push v1'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+        $argsText = [IO.File]::ReadAllText((Join-Path $argsDir 'fake-delegate-args.txt'))
+        $argsText | Should -Match '-SandboxRun'
+        $argsText | Should -Match ('-Base\s+"?' + [regex]::Escape($sha) + '"?')
+        $argsText | Should -Not -Match '-Base auto-reviewer'
+        $argsText | Should -Match '-TimeoutSec 3600'
+        $argsText | Should -Not -Match '-Worktree'
+        $argsText | Should -Not -Match '-Feature'
+    }
+
+    It 'uses scripts/test.ps1 when -Command is omitted' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'scripts/test.ps1' "exit 0`n" 'add test script'
+        $r = Invoke-Deliver $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.command | Should -Be 'pwsh -NoProfile -File scripts/test.ps1'
+        $r.Json.where | Should -Be 'sandbox'
+    }
+
+    It 'uses -Command when the base also has a test script' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'scripts/test.ps1' "exit 4`n" 'add red test script'
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.command | Should -Be 'exit 0'
+    }
+
+    It 'delivers on the host when -OnHost and -Quote are paired' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $sha = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $argsDir = Join-Path $TestDrive 'host-args'
+        New-Item -ItemType Directory -Force -Path $argsDir | Out-Null
+        $prevArgs = $env:XAGENT_FAKE_ARGS_DIR
+        try {
+            $env:XAGENT_FAKE_ARGS_DIR = $argsDir
+            $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Quote', 'approved to run here', '-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prevArgs) { Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_ARGS_DIR = $prevArgs }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.where | Should -Be 'host'
+        $r.Json.quote | Should -Be 'approved to run here'
+        $r.Json.sha | Should -Be $sha
+        $r.Json.command | Should -Be 'exit 0'
+        "$( & git -C $repo rev-parse 'HEAD^2' )".Trim() | Should -Be $sha
+        $valueOnly = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery,valueonly)' )".Trim()
+        $valueOnly | Should -Be "base=auto-reviewer sha=$sha"
+        Test-Path -LiteralPath (Join-Path $argsDir 'fake-delegate-args.txt') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns failed for a red suite on the host' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Quote', 'yes', '-Command', 'exit 3')
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'failed'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+    }
+
+    It 'refuses a merge conflict and leaves no merge in progress' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $oldPath = $env:PATH
+        $oldReal = $env:REAL_GIT
+        $oldFail = $env:XAGENT_FAIL_DELIVER_MERGE
+        try {
+            $env:REAL_GIT = $script:RealGit
+            $env:PATH = "$($script:DeliverShimDir);$oldPath"
+            $env:XAGENT_FAIL_DELIVER_MERGE = '1'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            $env:PATH = $oldPath
+            if ([string]::IsNullOrEmpty($oldReal)) { Remove-Item Env:REAL_GIT -ErrorAction SilentlyContinue } else { $env:REAL_GIT = $oldReal }
+            if ([string]::IsNullOrEmpty($oldFail)) { Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue } else { $env:XAGENT_FAIL_DELIVER_MERGE = $oldFail }
+        }
+        Assert-DeliverRefused $r 'merge conflict in README.md' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        @(& git -C $repo status --porcelain) | Where-Object { $_ } | Should -BeNullOrEmpty
+    }
+}
