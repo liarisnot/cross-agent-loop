@@ -9,6 +9,29 @@ Claude Code skills for Windows that take a feature from design through review to
 
 Without it, the options were Claude-only sub-agents, which share the author's blind spots and use up the Claude quota, or copying instructions and results by hand between tools.
 
+## Large work on a base branch
+
+Some work is too large for one feature and none of the pieces is working software on its own. Those pieces share a long-lived **base branch**: `feature new` records `base` in `feature.json` and cuts `feature/<name>` from it; **finish** merges back into the base branch, not into `main`. When the base branch holds a working increment, **deliver** runs the full suite on its tip and merges into `main` with a recorded trailer. Check out the base branch (or keep building a feature while briefs land on the base through off-checkout commits) and use the same plain-language entry phrases as on `main`.
+
+```text
+                 brainstorm approve ──commit-file──►  <base> ──deliver──► main
+                                                       ▲      │        (tested, trailer)
+                         finish (merge, signed-off) ───┘      │ new -Base / auto
+                                                              ▼
+                                                        feature/<name>
+                 light-cycle: fix/<name> from and back into the resolved target
+```
+
+**Vocabulary** (same words in status, scripts and stage files):
+
+- **done** — signed off and merged into the feature's base branch
+- **finish** — merge a signed-off feature into its base branch
+- **deliver** — merge a tested base branch into `main`
+- **delivered** — a base-branch increment reached `main` through `deliver`
+- **shipped to main** — the feature's sign-off commit is an ancestor of `main`
+
+Example requests: on the base branch, "design a feature for X"; when the increment is ready, "deliver `<branch>`" or "status on `<branch>`".
+
 ## Why this project
 
 We develop on Windows and wanted one workflow: Claude Code leads, other vendors' models review the designs and write and review the code in isolated worktrees, and a feature goes from design to merge with the user approving each major step. Before building, we surveyed similar projects ([research §4 and §7](docs/research.md#7-landscape-survey-similar-projects-2026-11-09), November 2026). Parts of the loop existed, but nothing covered it end to end, and the most complete tools assumed Linux or macOS:
