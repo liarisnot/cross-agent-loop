@@ -1,6 +1,6 @@
 ---
 name: light-cycle
-description: "Use when the user wants a guarded small fix on main: checklist, goldfish review, one approval, sandbox worker, diff review, tests, and merge. Examples: 'small fix: X', 'fix X with a light cycle', 'light cycle for X', 'drop the cycle'. Do not fire on 'design a feature for X' (that is the feature skill), 'let's brainstorm X' (the brainstorm skill), or a sentence that only mentions a fix."
+description: "Use when the user wants a guarded small fix on main or a recorded base branch: checklist, goldfish review, one approval, sandbox worker, diff review, tests, and merge. Examples: 'small fix: X', 'fix X with a light cycle', 'light cycle for X', 'drop the cycle'. Do not fire on 'design a feature for X' (that is the feature skill), 'deliver auto-reviewer' or 'deliver <branch>' (that is the feature skill), 'let's brainstorm X' (the brainstorm skill), or a sentence that only mentions a fix."
 ---
 
 # light-cycle
@@ -13,7 +13,7 @@ You are the lead for one light cycle at a time. The process follows `egm-lite` i
 
 `<light dir>` is this skill's base directory (forward slashes). `<delegate dir>` is `<light dir>/../delegate`. `<feature dir>` is `<light dir>/../feature`.
 
-`<repo>` is `git rev-parse --show-toplevel`. `<name>` matches `^[a-z0-9][a-z0-9-]{0,23}$`. `<work>` is `<repo>/.xagent/light-cycle/<name>` as an absolute path when you write commands. Never put another absolute path in a command.
+`<repo>` is `git rev-parse --show-toplevel`. `<name>` matches `^[a-z0-9][a-z0-9-]{0,23}$`. `<work>` is `<repo>/.xagent/light-cycle/<name>` as an absolute path when you write commands. Never put another absolute path in a command. `<target>` is the cycle merge target: `main` when `start`/`status` omit `target`, otherwise the recorded base branch name.
 
 `light-cycle.ps1` means:
 
@@ -70,7 +70,7 @@ Delegate runs (never pass `-Feature`, `-Agent` or `-Model` on any run; one run a
 
 ```text
 checklist review  delegate.ps1 -Profile review -Persona implementation_readiness -Standard light-checklist-standard.md
-                    -Repo <repo> -Base main -TaskId lc-<name>-c<k> -TaskFile <work>/c<k>.task.md
+                    -Repo <repo> -Base <target> -TaskId lc-<name>-c<k> -TaskFile <work>/c<k>.task.md
                     -TargetFile <work>/checklist.md,<work>/files.json,<light dir>/criteria.md
 worker            delegate.ps1 -Profile code -Repo <repo> -Base fix/<name> -TaskId lc-<name>-w
                     -TaskFile <work>/worker.task.md -TargetFile <work>/checklist.md,<work>/files.json -TimeoutSec 1200
@@ -98,7 +98,7 @@ A cycle this session started continues from its phase.
 
 ## Step 1: Start
 
-Propose `<name>` and run `start`. Show refusals as printed. If another cycle is open, run `status`, report name, phase, branch, and whether the worker worktree exists (CUJ 4).
+The checkout must be `main` or a recorded base branch (`light-cycle.ps1 start` refuses otherwise). Propose `<name>` and run `start`. Read `target` when present and treat it as `<target>`. Show refusals as printed. If another cycle is open, run `status`, report name, phase, branch, `target` when present, and whether the worker worktree exists (CUJ 4).
 
 ## Step 2: Checklist
 
@@ -140,7 +140,7 @@ A failed test (`passed: false` or timeout) moves to Step 9 when worker runs rema
 
 When the last diff review is `clean` on the current tip, its `baseSha` matches that tip, and the last test passed on the same commit, run `merge`. Read `mergeSha` on success.
 
-A refused merge reports the script's check text; the cycle moves to `stopped`. On success run `delegate.ps1 -Cleanup -Repo <repo> -TaskId lc-<name>-w` and tell the user the fix is on `main` with the `Xagent-Cycle: <name>` trailer.
+A refused merge reports the script's check text; the cycle moves to `stopped`. On success run `delegate.ps1 -Cleanup -Repo <repo> -TaskId lc-<name>-w` and tell the user the fix is on `<target>` with the `Xagent-Cycle: <name>` trailer.
 
 ## Step 9: Fix-up
 
