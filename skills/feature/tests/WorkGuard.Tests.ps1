@@ -132,6 +132,10 @@ Describe 'WorkGuard repository' {
             'Get-OpenCycles'
             'Invoke-MergeNoFfOrAbort'
             'Test-CycleName'
+            'New-TempWorktree'
+            'Remove-TempWorktree'
+            'Add-FilesToBranch'
+            'Invoke-FeatureCommit'
         ) | Sort-Object
         $actual = @((Get-Module WorkGuard).ExportedFunctions.Keys) | Sort-Object
         ($actual -join "`n") | Should -Be ($expected -join "`n")
@@ -1080,5 +1084,403 @@ Describe 'WorkGuard base list' {
         @($rows | ForEach-Object { $_.name }) | Should -Be @('same', 'mid', 'aaa', 'plain')
         @($rows | ForEach-Object { $_.stage }) | Should -Be @('build', 'done', 'done', 'done')
         @($rows | ForEach-Object { $_.base }) | Should -Be @('auto-reviewer', 'auto-reviewer', 'main', 'main')
+    }
+}
+
+Describe 'WorkGuard temp worktrees' {
+    BeforeAll {
+        function script:Get-UnusedPid {
+            $used = [System.Collections.Generic.HashSet[int]]::new()
+            foreach ($p in Get-Process) { [void]$used.Add([int]$p.Id) }
+            for ($n = 100000; $n -lt 2000000; $n += 13) {
+                if (-not $used.Contains($n)) { return $n }
+            }
+            throw 'no unused pid'
+        }
+
+        function script:Get-SiblingRoot([string]$Repo) {
+            $full = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
+            $leaf = Split-Path $full -Leaf
+            return (Join-Path (Split-Path $full -Parent) "$leaf.xagent")
+        }
+
+        function script:Clear-RepoWorktrees([string]$Repo) {
+            $main = "$((& git -C $Repo rev-parse --show-toplevel) | Select-Object -First 1)".Trim()
+            $lines = @(& git -C $Repo worktree list --porcelain 2>&1)
+            $wt = $null
+            $paths = [System.Collections.Generic.List[string]]::new()
+            foreach ($line in $lines) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wt = $text.Substring(9).Trim() }
+                elseif ([string]::IsNullOrWhiteSpace($text)) {
+                    if ($wt) { $paths.Add($wt) }
+                    $wt = $null
+                }
+            }
+            if ($wt) { $paths.Add($wt) }
+            $mainKey = [IO.Path]::GetFullPath($main).TrimEnd('\', '/').ToUpperInvariant()
+            foreach ($p in $paths) {
+                try {
+                    $key = [IO.Path]::GetFullPath($p).TrimEnd('\', '/').ToUpperInvariant()
+                    if ($key -eq $mainKey) { continue }
+                } catch { }
+                & git -C $Repo worktree remove --force -- $p 2>&1 | Out-Null
+                if (Test-Path -LiteralPath $p) {
+                    Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            & git -C $Repo worktree prune 2>&1 | Out-Null
+            $root = Get-SiblingRoot $Repo
+            if (Test-Path -LiteralPath $root) {
+                Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'creates a detached worktree named tmp-pid-guid under the sibling root' {
+        $repo = New-TestRepo
+        $sha = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $created = $null
+        try {
+            $created = New-TempWorktree -Repository $repo -Commitish $sha
+            $root = Get-SiblingRoot $repo
+            $createdFull = [IO.Path]::GetFullPath($created).TrimEnd('\', '/')
+            $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\', '/')
+            $createdFull.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) | Should -BeTrue
+            $repoFull = [IO.Path]::GetFullPath($repo).TrimEnd('\', '/')
+            $createdFull.StartsWith($repoFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) | Should -BeFalse
+            (Split-Path $created -Leaf) | Should -Match "^tmp-$PID-[0-9a-f]{32}$"
+            "$((& git -C $created rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'HEAD'
+            "$((& git -C $created rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $sha
+            $listed = (& git -C $repo worktree list --porcelain | Out-String)
+            $listed | Should -Match ([regex]::Escape((Split-Path $created -Leaf)))
+        } finally {
+            Clear-RepoWorktrees $repo
+        }
+    }
+
+    It 'removes that worktree' {
+        $repo = New-TestRepo
+        $created = New-TempWorktree -Repository $repo -Commitish 'HEAD'
+        $leaf = Split-Path $created -Leaf
+        Remove-TempWorktree -Repository $repo -Path $created
+        Test-Path -LiteralPath $created | Should -BeFalse
+        $listed = (& git -C $repo worktree list --porcelain | Out-String)
+        $listed | Should -Not -Match ([regex]::Escape($leaf))
+        { Remove-TempWorktree -Repository $repo -Path $created } | Should -Not -Throw
+        Clear-RepoWorktrees $repo
+    }
+
+    It 'sweeps dead pid folders and keeps a live one' {
+        $repo = New-TestRepo
+        $root = Get-SiblingRoot $repo
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        $deadPid = Get-UnusedPid
+        $deadPlainPid = Get-UnusedPid
+        if ($deadPlainPid -eq $deadPid) { $deadPlainPid = Get-UnusedPid }
+        $deadPath = Join-Path $root ("tmp-{0}-{1}" -f $deadPid, [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add --detach $deadPath HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'dead worktree add failed' }
+        $plain = Join-Path $root ("tmp-{0}-{1}" -f $deadPlainPid, [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $plain | Out-Null
+        [IO.File]::WriteAllText((Join-Path $plain 'leftover.txt'), "x`n", [Text.UTF8Encoding]::new($false))
+        $livePath = Join-Path $root ("tmp-{0}-{1}" -f $PID, [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add --detach $livePath HEAD 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'live worktree add failed' }
+        $created = $null
+        try {
+            $created = New-TempWorktree -Repository $repo -Commitish 'HEAD'
+            Test-Path -LiteralPath $deadPath | Should -BeFalse
+            Test-Path -LiteralPath $plain | Should -BeFalse
+            Test-Path -LiteralPath $livePath | Should -BeTrue
+            Test-Path -LiteralPath $created | Should -BeTrue
+            $listed = (& git -C $repo worktree list --porcelain | Out-String)
+            $listed | Should -Not -Match ([regex]::Escape((Split-Path $deadPath -Leaf)))
+            $listed | Should -Match ([regex]::Escape((Split-Path $livePath -Leaf)))
+            $listed | Should -Match ([regex]::Escape((Split-Path $created -Leaf)))
+        } finally {
+            Clear-RepoWorktrees $repo
+        }
+    }
+}
+
+Describe 'WorkGuard add files' {
+    BeforeAll {
+        function script:New-Payload([string]$Text) {
+            $path = Join-Path $TestDrive ("payload-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText($path, $Text, [Text.UTF8Encoding]::new($false))
+            return $path
+        }
+
+        function script:Add-CallerDirt([string]$Repo) {
+            [IO.File]::WriteAllText((Join-Path $Repo 'untracked-caller.txt'), "untracked-body`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $Repo 'staged-caller.txt'), "staged-body`n", [Text.UTF8Encoding]::new($false))
+            & git -C $Repo add -- staged-caller.txt 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git add staged-caller failed' }
+        }
+
+        function script:Get-CallerSnapshot([string]$Repo) {
+            $status = (& git -C $Repo status --porcelain=v2 | Out-String).TrimEnd()
+            $diff = (& git -C $Repo diff --binary | Out-String).TrimEnd()
+            $cached = (& git -C $Repo diff --cached --binary | Out-String).TrimEnd()
+            return "{0}`n---`n{1}`n---`n{2}" -f $status, $diff, $cached
+        }
+
+        function script:Get-ThrownMessage([scriptblock]$Action) {
+            try {
+                & $Action | Out-Null
+                return $null
+            } catch {
+                return [string]$_.Exception.Message
+            }
+        }
+
+        function script:Get-TempLeafNames([string]$Repo) {
+            $full = [IO.Path]::GetFullPath($Repo).TrimEnd('\', '/')
+            $root = Join-Path (Split-Path $full -Parent) ((Split-Path $full -Leaf) + '.xagent')
+            if (-not (Test-Path -LiteralPath $root)) { return @() }
+            return @((Get-ChildItem -LiteralPath $root -Directory -Filter 'tmp-*' -ErrorAction SilentlyContinue).Name)
+        }
+    }
+
+    It 'commits on the current checkout and leaves unrelated dirt in place' {
+        $repo = New-TestRepo
+        & git -C $repo switch -c topic 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch topic failed' }
+        Add-CallerDirt $repo
+        $from = New-Payload "on-branch`n"
+        $mainBefore = "$((& git -C $repo rev-parse main) | Select-Object -First 1)".Trim()
+        $result = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/on.md' -From $from -Message 'add on'
+        $result.branch | Should -Be 'topic'
+        $result.checkout | Should -Be 'topic'
+        $result.unchanged | Should -BeFalse
+        $result.commit | Should -Match '^[0-9a-f]{40}$'
+        $result.commit | Should -Be "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'topic'
+        "$((& git -C $repo rev-parse main) | Select-Object -First 1)".Trim() | Should -Be $mainBefore
+        "$((& git -C $repo rev-parse 'HEAD:docs/briefs/on.md') | Select-Object -First 1)".Trim() | Should -Be "$((& git hash-object --no-filters -- $from) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo log -1 --format=%s) | Select-Object -First 1)".Trim() | Should -Be 'add on'
+        $names = @(& git -C $repo show --name-only --pretty=format: HEAD)
+        $names | Should -Contain 'docs/briefs/on.md'
+        $names | Should -Not -Contain 'staged-caller.txt'
+        @(& git -C $repo diff --cached --name-only) | Should -Contain 'staged-caller.txt'
+        "$((& git -C $repo status --porcelain -- untracked-caller.txt) | Select-Object -First 1)" | Should -Match '^\?\?'
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+    }
+
+    It 'refuses a modified or staged path on the current checkout' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "committed`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "dirty`n", [Text.UTF8Encoding]::new($false))
+        $from = New-Payload "replacement`n"
+        $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'main' -Path 'docs/briefs/a.md' -From $from -Message 'replace' -Replace }
+        $err | Should -Be 'docs/briefs/a.md has uncommitted changes'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+        [IO.File]::ReadAllText((Join-Path $dir 'a.md')) | Should -Be "dirty`n"
+
+        & git -C $repo checkout -- docs/briefs/a.md 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "staged-edit`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        $err2 = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'main' -Path 'docs/briefs/a.md' -From $from -Message 'replace' -Replace }
+        $err2 | Should -Be 'docs/briefs/a.md has uncommitted changes'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+        @(& git -C $repo diff --cached --name-only) | Should -Contain 'docs/briefs/a.md'
+    }
+
+    It 'refuses when the branch is checked out in another worktree' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $tip = "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other topic 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'other worktree add failed' }
+        try {
+            $wanted = $null
+            foreach ($line in @(& git -C $repo worktree list --porcelain)) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wanted = $text.Substring(9).Trim() }
+                elseif ($text -eq 'branch refs/heads/topic') { break }
+            }
+            $from = New-Payload "nope`n"
+            $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/a.md' -From $from -Message 'add a' }
+            $err | Should -Be "topic is checked out in another worktree: $wanted"
+            "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $tip
+            Get-CallerSnapshot $repo | Should -Be $before
+            "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'commits through a temporary worktree and leaves the caller byte-identical' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $main = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $old = "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        $from = New-Payload "brief body`n"
+        $result = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/hello.md' -From $from -Message 'add hello'
+        $result.branch | Should -Be 'topic'
+        $result.checkout | Should -Be 'main'
+        $result.unchanged | Should -BeFalse
+        $result.commit | Should -Match '^[0-9a-f]{40}$'
+        $result.commit | Should -Be "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse 'topic^') | Select-Object -First 1)".Trim() | Should -Be $old
+        "$((& git -C $repo rev-parse 'topic:docs/briefs/hello.md') | Select-Object -First 1)".Trim() | Should -Be "$((& git hash-object --no-filters -- $from) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo log -1 --format=%s topic) | Select-Object -First 1)".Trim() | Should -Be 'add hello'
+        "$((& git -C $repo log -1 --format=%an topic) | Select-Object -First 1)".Trim() | Should -Be 'test'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $main
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        Test-Path -LiteralPath (Join-Path $repo 'docs/briefs/hello.md') | Should -BeFalse
+        Get-CallerSnapshot $repo | Should -Be $before
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+    }
+
+    It 'reports HEAD when the caller is detached' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        & git -C $repo switch --detach 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git switch --detach failed' }
+        $head = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-Payload "detached`n"
+        $result = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/notes/d.md' -From $from -Message 'add detached'
+        $result.checkout | Should -Be 'HEAD'
+        $result.unchanged | Should -BeFalse
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'HEAD'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $head
+        "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $result.commit
+    }
+
+    It 'retries a moved ref and refuses after 3' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $from = New-Payload "moved`n"
+        $state = @{ n = 0; repo = $repo; branch = 'topic' }
+        $hook = {
+            $state.n++
+            $tree = "$((& git -C $state.repo rev-parse 'HEAD^{tree}') | Select-Object -First 1)".Trim()
+            $created = "$((& git -C $state.repo commit-tree $tree -m "move $($state.n)") | Select-Object -First 1)".Trim()
+            & git -C $state.repo update-ref "refs/heads/$($state.branch)" $created 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'hook update-ref failed' }
+        }.GetNewClosure()
+        $err = Get-ThrownMessage {
+            Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/m.md' -From $from -Message 'add m' -BeforeUpdateRef $hook
+        }
+        $err | Should -Be 'topic moved 3 times during the commit; try again'
+        $state.n | Should -Be 3
+        & git -C $repo cat-file -e 'topic:docs/briefs/m.md' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        Get-CallerSnapshot $repo | Should -Be $before
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+
+        $state2 = @{ n = 0; repo = $repo; branch = 'topic' }
+        $hook2 = {
+            $state2.n++
+            if ($state2.n -ge 3) { return }
+            $tree = "$((& git -C $state2.repo rev-parse 'HEAD^{tree}') | Select-Object -First 1)".Trim()
+            $created = "$((& git -C $state2.repo commit-tree $tree -m "move $($state2.n)") | Select-Object -First 1)".Trim()
+            & git -C $state2.repo update-ref "refs/heads/$($state2.branch)" $created 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'hook update-ref failed' }
+        }.GetNewClosure()
+        $result = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/m.md' -From $from -Message 'add m' -BeforeUpdateRef $hook2
+        $state2.n | Should -Be 3
+        $result.unchanged | Should -BeFalse
+        $result.commit | Should -Be "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse 'topic:docs/briefs/m.md') | Select-Object -First 1)".Trim() | Should -Be "$((& git hash-object --no-filters -- $from) | Select-Object -First 1)".Trim()
+        Get-CallerSnapshot $repo | Should -Be $before
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+    }
+
+    It 'refuses an existing path without -Replace and no-ops identical bytes' {
+        $repo = New-TestRepo
+        & git -C $repo switch -c topic 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "same bytes`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        & git -C $repo switch main 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $same = New-Payload "same bytes`n"
+        $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/a.md' -From $same -Message 'again' }
+        $err | Should -Be 'docs/briefs/a.md already on topic'
+        "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $tip
+        Get-CallerSnapshot $repo | Should -Be $before
+
+        $result = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/a.md' -From $same -Message 'again' -Replace
+        $result.unchanged | Should -BeTrue
+        $result.commit | Should -Be $tip
+        $result.branch | Should -Be 'topic'
+        $result.checkout | Should -Be 'main'
+        "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $tip
+        Get-CallerSnapshot $repo | Should -Be $before
+
+        $changed = New-Payload "new bytes`n"
+        $replaced = Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/a.md' -From $changed -Message 'replace a' -Replace
+        $replaced.unchanged | Should -BeFalse
+        $replaced.commit | Should -Not -Be $tip
+        "$((& git -C $repo rev-parse 'topic:docs/briefs/a.md') | Select-Object -First 1)".Trim() | Should -Be "$((& git hash-object --no-filters -- $changed) | Select-Object -First 1)".Trim()
+        Get-CallerSnapshot $repo | Should -Be $before
+    }
+
+    It 'refuses a missing branch and invalid paths before any change' {
+        $repo = New-TestRepo
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $from = New-Payload "x`n"
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $missing = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'nope' -Path 'docs/a.md' -From $from -Message 'add' }
+        $missing | Should -Be 'no branch nope'
+
+        $bad = @(
+            ''
+            '.git'
+            '.git/config'
+            '.git/HEAD'
+            'foo/../bar'
+            '..'
+            'foo/../../etc'
+            'docs\a.md'
+            'C:/Windows/note.md'
+            'C:\Windows\note.md'
+        )
+        foreach ($p in $bad) {
+            $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'main' -Path $p -From $from -Message 'add' }
+            $err | Should -Be "invalid path: $p"
+        }
+        $kept = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'missing' -Path '.gitkeep' -From $from -Message 'add' }
+        $kept | Should -Be 'no branch missing'
+        $spaced = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'missing' -Path 'docs/my file.md' -From $from -Message 'add' }
+        $spaced | Should -Be 'no branch missing'
+        Get-CallerSnapshot $repo | Should -Be $before
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+    }
+
+    It 'runs the temporary worktree commit with hooks enabled' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        $old = "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        $hookDir = Join-Path $repo '.git/hooks'
+        New-Item -ItemType Directory -Force -Path $hookDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $hookDir 'pre-commit'), "#!/bin/sh`nexit 1`n", [Text.UTF8Encoding]::new($false))
+        $from = New-Payload "hooked`n"
+        $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'topic' -Path 'docs/briefs/h.md' -From $from -Message 'add h' }
+        $err | Should -Not -BeNullOrEmpty
+        "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $old
+        @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
     }
 }

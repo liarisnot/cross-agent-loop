@@ -26,7 +26,11 @@ param(
     [string]$Worktree,
     [string]$BaseSha,
     [string]$TimeoutSec,
-    [string]$DesignDoc
+    [string]$DesignDoc,
+    [string]$Branch,
+    [string]$Path,
+    [string]$From,
+    [switch]$Replace
 )
 
 $ErrorActionPreference = 'Stop'
@@ -825,18 +829,6 @@ function Exit-FeatureLock {
     }
     $script:LockHeld = $false
     $script:LockPath = $null
-}
-
-function Invoke-FeatureCommit {
-    param(
-        [string]$Repository,
-        [string]$Message,
-        [string[]]$Paths
-    )
-    Invoke-GitRepo $Repository 'add' '--' @Paths | Out-Null
-    $msg = Limit-CommitMessage $Message
-    Invoke-GitRepo $Repository 'commit' '-m' $msg '--' @Paths | Out-Null
-    return @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
 }
 
 function Invoke-NewFeature {
@@ -3352,6 +3344,24 @@ function Invoke-CheckinFeature {
     }
 }
 
+function Invoke-CommitFile {
+    param([string]$Repository)
+    if (-not $Message) { throw '-Message is required' }
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $result = Add-FilesToBranch -Repository $Repository -Branch $Branch -Path $Path -From $From -Message $Message -Replace:$Replace
+        Out-FeatureOk @{
+            branch    = $result.branch
+            commit    = $result.commit
+            checkout  = $result.checkout
+            unchanged = [bool]$result.unchanged
+        }
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+}
+
 try {
     if ($Subcommand -eq 'doctor') {
         Invoke-DoctorFeature
@@ -3391,6 +3401,9 @@ try {
         'commit-records' {
             $fname = Resolve-FeatureName $repoRoot
             Invoke-CommitRecords $repoRoot $fname
+        }
+        'commit-file' {
+            Invoke-CommitFile $repoRoot
         }
         'checkin' {
             $fname = Resolve-FeatureName $repoRoot
