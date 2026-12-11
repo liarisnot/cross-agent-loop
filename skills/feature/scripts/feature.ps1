@@ -31,7 +31,9 @@ param(
     [string]$Branch,
     [string]$Path,
     [string]$From,
-    [switch]$Replace
+    [switch]$Replace,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -768,6 +770,52 @@ function Test-PathHasChanges {
     return (@($porcelain).Count -gt 0)
 }
 
+function Get-AdoptReviewPathsFromRest {
+    param([string[]]$ArgumentRest)
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $args = @($ArgumentRest)
+    for ($i = 0; $i -lt $args.Count; $i++) {
+        if ($args[$i] -ceq '-AdoptReview' -and ($i + 1) -lt $args.Count) {
+            $next = [string]$args[$i + 1]
+            if (-not [string]::IsNullOrWhiteSpace($next) -and -not $next.StartsWith('-', [StringComparison]::Ordinal)) {
+                [void]$paths.Add($next)
+                $i++
+            }
+        }
+    }
+    return $paths.ToArray()
+}
+
+function Normalize-AdoptReviewPath {
+    param([string]$Path)
+    $p = ([string]$Path) -replace '\\', '/'
+    while ($p.StartsWith('./', [StringComparison]::Ordinal)) { $p = $p.Substring(2) }
+    return $p
+}
+
+function Test-RepoRelativeAdoptPath {
+    param([string]$Path)
+    if ([IO.Path]::IsPathRooted($Path)) { return $false }
+    foreach ($seg in $Path.Split('/', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($seg -ceq '..') { return $false }
+    }
+    return $true
+}
+
+function Test-GitTrackedPath {
+    param([string]$Repository, [string]$Path)
+    & git -C $Repository ls-files --error-unmatch -- $Path 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-GitPathModified {
+    param([string]$Repository, [string]$Path)
+    & git -C $Repository diff --quiet -- $Path 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $true }
+    & git -C $Repository diff --cached --quiet -- $Path 2>&1 | Out-Null
+    return ($LASTEXITCODE -ne 0)
+}
+
 function Assert-OnFeatureBranch {
     param([string]$Repository, [string]$FeatureName)
     $head = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
@@ -1335,6 +1383,56 @@ function Invoke-CommitRecords {
     try {
         Assert-OnFeatureBranch $Repository $FeatureName
         $rel = "docs/features/$FeatureName"
+        $adoptInputs = @(Get-AdoptReviewPathsFromRest -ArgumentRest $Rest | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) })
+
+        if ($adoptInputs.Count -gt 0) {
+            $normalized = [System.Collections.Generic.List[string]]::new()
+            $basenames = @{}
+            foreach ($raw in $adoptInputs) {
+                $path = Normalize-AdoptReviewPath -Path ([string]$raw)
+                if (-not (Test-RepoRelativeAdoptPath -Path $path)) {
+                    throw "cannot adopt ${path}: outside the repo"
+                }
+                if ($path.StartsWith('docs/features/', [StringComparison]::Ordinal)) {
+                    throw "cannot adopt ${path}: inside docs/features/"
+                }
+                if (-not (Test-GitTrackedPath -Repository $Repository -Path $path)) {
+                    throw "cannot adopt ${path}: untracked"
+                }
+                if (Test-GitPathModified -Repository $Repository -Path $path) {
+                    throw "cannot adopt ${path}: modified"
+                }
+                $base = Split-Path -Leaf $path
+                if ($basenames.ContainsKey($base)) {
+                    throw "cannot adopt ${path}: duplicate name $base"
+                }
+                $dest = "$rel/reviews/adopted/$base"
+                if (Test-Path -LiteralPath (Join-Path $Repository $dest)) {
+                    throw "cannot adopt ${path}: already adopted $base"
+                }
+                $basenames[$base] = $true
+                [void]$normalized.Add($path)
+            }
+
+            $adoptedDir = Join-Path $Repository "$rel/reviews/adopted"
+            New-Item -ItemType Directory -Force -Path $adoptedDir | Out-Null
+            $adopted = [System.Collections.Generic.List[string]]::new()
+            foreach ($src in $normalized) {
+                $base = Split-Path -Leaf $src
+                $destRel = "$rel/reviews/adopted/$base"
+                Invoke-GitRepo $Repository 'mv' '--' $src $destRel | Out-Null
+                [void]$adopted.Add($destRel)
+            }
+
+            $commitPaths = @($rel) + @($normalized)
+            $msg = Limit-CommitMessage "feature($FeatureName): $Message"
+            Invoke-GitRepo $Repository @(@('add', '--', $rel))
+            Invoke-GitRepo $Repository @(@('commit', '-m', $msg, '--') + @($commitPaths)) | Out-Null
+            $sha = @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
+            Out-FeatureOk @{ name = $FeatureName; commit = $sha; adopted = [string[]]@($adopted) }
+            return
+        }
+
         if (-not (Test-PathHasChanges $Repository $rel)) { throw 'no changes under feature records' }
         $msg = Limit-CommitMessage "feature($FeatureName): $Message"
         $sha = Invoke-FeatureCommit $Repository $msg @($rel)
@@ -3615,6 +3713,13 @@ try {
     }
 
     $repoRoot = Resolve-Repository -Repo $Repo -Cwd $Cwd
+    # $Rest only carries repeated -AdoptReview pairs; anything else is an unknown argument.
+    $restItems = @($Rest | Where-Object { $null -ne $_ })
+    for ($ri = 0; $ri -lt $restItems.Count; $ri++) {
+        $item = [string]$restItems[$ri]
+        if ($Subcommand -ceq 'commit-records' -and $item -ceq '-AdoptReview' -and ($ri + 1) -lt $restItems.Count) { $ri++; continue }
+        throw "unknown argument: $item"
+    }
     # resolve-base and check-push read the repo and must not write.
     if ($Subcommand -ne 'resolve-base' -and $Subcommand -ne 'check-push') {
         Assert-DelegateFiles
