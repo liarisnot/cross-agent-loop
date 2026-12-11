@@ -28,6 +28,7 @@ param(
     [string]$TimeoutSec,
     [string]$DesignDoc,
     [string]$Base,
+    [string]$Command,
     [string]$Branch,
     [string]$Path,
     [string]$From,
@@ -4054,6 +4055,327 @@ function Invoke-CommitFile {
     }
 }
 
+function Get-DeliverRev {
+    param([string]$Repository, [string]$Rev)
+    $out = @(& git -C $Repository rev-parse --verify --quiet $Rev 2>&1)
+    if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0) { return $null }
+    return "$($out[0])".Trim()
+}
+
+function Test-DeliverMergeInProgress {
+    param([string]$Repository)
+    & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-DeliverRecordedBase {
+    param([string]$Repository, [string]$BaseName)
+    $raw = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($name in @($raw)) {
+        if ($name -is [string] -and $name -ceq $BaseName) { return $true }
+    }
+    return $false
+}
+
+function Get-DeliverDelegateScript {
+    if (-not [string]::IsNullOrWhiteSpace($env:XAGENT_DELEGATE_SCRIPT)) {
+        $delegatePath = [IO.Path]::GetFullPath($env:XAGENT_DELEGATE_SCRIPT)
+    } else {
+        $delegatePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/delegate.ps1'))
+    }
+    if (-not (Test-Path -LiteralPath $delegatePath)) {
+        throw "delegate.ps1 not found: $delegatePath"
+    }
+    return $delegatePath
+}
+
+function Get-DeliverSandboxTail {
+    param($Obj)
+    if ($null -eq $Obj) { return '' }
+    if ($null -ne $Obj.PSObject.Properties['tail'] -and $null -ne $Obj.tail) {
+        return ((@($Obj.tail | ForEach-Object { [string]$_ })) -join "`n")
+    }
+    if ($null -ne $Obj.PSObject.Properties['error'] -and $null -ne $Obj.error) {
+        return [string]$Obj.error
+    }
+    if ($null -ne $Obj.PSObject.Properties['message'] -and $null -ne $Obj.message) {
+        return [string]$Obj.message
+    }
+    return ''
+}
+
+# Read the sandbox JSON directly. ConvertFrom-DelegateSandboxResult folds timeout into a
+# failure and renames the slot error, which deliver must keep as their own statuses.
+function ConvertTo-DeliverSandboxOutcome {
+    param($Obj)
+    if ($null -eq $Obj) {
+        return @{ passed = $false; status = 'sandbox-error'; tail = 'delegate.ps1 printed no JSON'; proposal = $null }
+    }
+    $tail = Get-DeliverSandboxTail $Obj
+    $okProp = $Obj.PSObject.Properties['ok']
+    if ($null -eq $okProp -or $okProp.Value -eq $false) {
+        $err = ''
+        if ($null -ne $Obj.PSObject.Properties['error']) { $err = [string]$Obj.error }
+        $status = 'sandbox-error'
+        if ($err.StartsWith('sandbox: no free slot')) { $status = 'slot-busy' }
+        return @{ passed = $false; status = $status; tail = $tail; proposal = $null }
+    }
+    $status = ''
+    if ($null -ne $Obj.PSObject.Properties['status']) { $status = [string]$Obj.status }
+    switch ($status) {
+        'ran' {
+            [int]$code = 0
+            $parsed = $false
+            $codeProp = $Obj.PSObject.Properties['exitCode']
+            if ($null -ne $codeProp -and $null -ne $codeProp.Value) {
+                $parsed = [int]::TryParse("$($codeProp.Value)", [ref]$code)
+            }
+            if (-not $parsed) {
+                return @{ passed = $false; status = 'failed'; tail = $tail; proposal = $null }
+            }
+            if ($code -eq 0) { return @{ passed = $true; status = 'ran'; tail = $tail; proposal = $null } }
+            return @{ passed = $false; status = 'failed'; tail = $tail; proposal = $null }
+        }
+        'environment-missing' {
+            $proposal = $null
+            if ($null -ne $Obj.PSObject.Properties['proposal']) { $proposal = $Obj.proposal }
+            return @{ passed = $false; status = 'environment-missing'; tail = $tail; proposal = $proposal }
+        }
+        'timeout' {
+            return @{ passed = $false; status = 'timeout'; tail = $tail; proposal = $null }
+        }
+        default {
+            return @{ passed = $false; status = 'sandbox-error'; tail = $tail; proposal = $null }
+        }
+    }
+}
+
+function Invoke-DeliverSandboxRun {
+    param(
+        [string]$Repository,
+        [string]$Sha,
+        [string]$TestCommand,
+        [int]$TimeoutSec,
+        [string]$DelegateScript
+    )
+    $pwshPath = (Get-Command pwsh).Source
+    $repoFull = [IO.Path]::GetFullPath($Repository)
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $pwshPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($a in @(
+            '-NoProfile', '-File', $DelegateScript, '-SandboxRun', '-Repo', $repoFull,
+            '-Base', $Sha, '-Command', $TestCommand, '-TimeoutSec', "$TimeoutSec"
+        )) {
+        $psi.ArgumentList.Add($a) | Out-Null
+    }
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    $null = $proc.Start()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $waitMs = [int][Math]::Min(([long]$TimeoutSec + 60) * 1000, [int]::MaxValue)
+    $finished = $proc.WaitForExit($waitMs)
+    if (-not $finished) {
+        Stop-ProcessTree -ProcessId $proc.Id
+        return @{ passed = $false; status = 'sandbox-error'; tail = 'delegate.ps1 did not finish'; proposal = $null }
+    }
+    $proc.WaitForExit()
+    $stdout = ''
+    $stderr = ''
+    try { $stdout = $outTask.GetAwaiter().GetResult() } catch { $stdout = '' }
+    try { $stderr = $errTask.GetAwaiter().GetResult() } catch { $stderr = '' }
+    $jsonObj = Get-DelegateSandboxJsonFromStdout -Stdout $stdout
+    $outcome = ConvertTo-DeliverSandboxOutcome $jsonObj
+    if ($null -eq $jsonObj -and -not [string]::IsNullOrWhiteSpace($stderr)) {
+        $outcome.tail = $stderr.Trim()
+    }
+    return $outcome
+}
+
+function Invoke-DeliverOnHost {
+    param(
+        [string]$Repository,
+        [string]$Sha,
+        [string]$TestCommand,
+        [int]$TimeoutSec
+    )
+    $wt = $null
+    try {
+        $wt = New-TempWorktree -Repository $Repository -Commitish $Sha
+        $hostResult = Invoke-TaskTestCommand -WorktreePath $wt -TestCommand $TestCommand -TimeoutSec $TimeoutSec
+    } finally {
+        if ($wt) { Remove-TempWorktree -Repository $Repository -Path $wt }
+    }
+    $tail = [string]$hostResult.tail
+    $timedOut = ($hostResult.exitCode -eq -1) -and ($tail -match 'timed out after')
+    if ($hostResult.passed -and -not $timedOut) {
+        return @{ passed = $true; status = 'ran'; tail = $tail; proposal = $null }
+    }
+    $status = if ($timedOut) { 'timeout' } else { 'failed' }
+    return @{ passed = $false; status = $status; tail = $tail; proposal = $null }
+}
+
+function Get-DeliverUnadoptedPaths {
+    param([string]$Repository, [string]$BaseName)
+    $raw = Get-DocClaims -Repository $Repository -Base $BaseName
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in @($raw)) {
+        if ($item -isnot [string] -or [string]::IsNullOrWhiteSpace($item)) { continue }
+        $list.Add($item)
+    }
+    return ,$list.ToArray()
+}
+
+function Get-DeliverInProgressNames {
+    param([string]$Repository, [string]$BaseName)
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($row in @(Get-FeatureList -Repository $Repository)) {
+        if ($null -eq $row) { continue }
+        if ([string]$row.base -cne $BaseName) { continue }
+        $stage = [string]$row.stage
+        if ($stage -eq 'done' -or $stage -eq 'abandoned' -or $stage -eq 'base-missing') { continue }
+        $names.Add([string]$row.name)
+    }
+    return ,$names.ToArray()
+}
+
+function Invoke-DeliverFeature {
+    param([string]$Repository)
+
+    if ($OnHost) {
+        if ([string]::IsNullOrWhiteSpace($Quote)) { throw '-OnHost needs -Quote' }
+        Assert-OneLine 'Quote' $Quote
+    } elseif (-not [string]::IsNullOrWhiteSpace($Quote)) {
+        throw '-Quote needs -OnHost'
+    }
+
+    $baseName = [string]$Base
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    $deliverTimeout = 3600
+    $sha = $null
+    $mainSha = $null
+    $testCommand = $null
+
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $checkout = Get-StatusCheckout $Repository
+        if ($checkout -cne 'main') { throw 'deliver needs main checked out' }
+        if (Test-DeliverMergeInProgress $Repository) { throw 'a merge is in progress; finish or abort it first' }
+        if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
+        if (-not (Test-LocalBranchRefExists $Repository $baseName)) {
+            throw "base branch $baseName not found locally"
+        }
+        if (-not (Test-DeliverRecordedBase $Repository $baseName)) {
+            throw "not a recorded base branch: $baseName"
+        }
+        if (-not (Test-CommitIsAncestor -Repository $Repository -Ancestor 'main' -Descendant $baseName)) {
+            throw "merge main into $baseName first"
+        }
+        $aheadLines = @(Invoke-GitRepo $Repository 'rev-list' '--count' "main..$baseName")
+        $ahead = 0
+        if (-not [int]::TryParse("$($aheadLines[0])".Trim(), [ref]$ahead)) {
+            throw "git rev-list --count main..$baseName"
+        }
+        if ($ahead -eq 0) { throw 'nothing to deliver' }
+        $open = @(Get-OpenCycles -Repository $Repository)
+        if ($open.Count -gt 0 -and $null -ne $open[0]) {
+            throw "a light cycle is open: $($open[0].name) ($($open[0].phase))"
+        }
+
+        $testCommand = [string]$Command
+        if ([string]::IsNullOrWhiteSpace($testCommand)) {
+            if (Test-GitTreePath $Repository $baseName 'scripts/test.ps1') {
+                $testCommand = 'pwsh -NoProfile -File scripts/test.ps1'
+            } else {
+                throw 'pass -Command'
+            }
+        }
+        $sha = Get-DeliverRev $Repository $baseName
+        $mainSha = Get-DeliverRev $Repository 'main'
+        if ([string]::IsNullOrWhiteSpace($sha) -or [string]::IsNullOrWhiteSpace($mainSha)) {
+            throw "base branch $baseName not found locally"
+        }
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+
+    $where = 'sandbox'
+    if ($OnHost) {
+        $where = 'host'
+        $outcome = Invoke-DeliverOnHost -Repository $Repository -Sha $sha -TestCommand $testCommand -TimeoutSec $deliverTimeout
+    } else {
+        $delegatePath = Get-DeliverDelegateScript
+        $outcome = Invoke-DeliverSandboxRun -Repository $Repository -Sha $sha -TestCommand $testCommand `
+            -TimeoutSec $deliverTimeout -DelegateScript $delegatePath
+    }
+    if (-not $outcome.passed) {
+        $fail = @{
+            delivered = $false
+            status    = [string]$outcome.status
+            tail      = [string]$outcome.tail
+        }
+        if ([string]$outcome.status -eq 'environment-missing') { $fail.proposal = $outcome.proposal }
+        Out-FeatureOk $fail
+    }
+
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $checkout = Get-StatusCheckout $Repository
+        $mainNow = Get-DeliverRev $Repository 'main'
+        $baseNow = Get-DeliverRev $Repository $baseName
+        $still = ($checkout -ceq 'main') -and (Test-TreeClean $Repository) -and
+            ($mainNow -ceq $mainSha) -and ($baseNow -ceq $sha) -and
+            -not (Test-DeliverMergeInProgress $Repository)
+        if (-not $still) { throw "main or $baseName moved during the test; deliver again" }
+
+        # Snapshot before the merge: once the docs are on main they are no longer unadopted.
+        $unadopted = [string[]](Get-DeliverUnadoptedPaths -Repository $Repository -BaseName $baseName)
+
+        $trailer = "Xagent-Delivery: base=$baseName sha=$sha"
+        $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $sha -Message "deliver($baseName)" -Trailer $trailer
+        if (-not $m.ok) {
+            $conflictNames = [System.Collections.Generic.List[string]]::new()
+            foreach ($c in @($m.conflicts)) {
+                $text = "$c".Trim()
+                if ($text) { $conflictNames.Add($text) }
+            }
+            if ($conflictNames.Count -gt 0) {
+                throw ("merge conflict in " + ($conflictNames -join ', '))
+            }
+            throw "git merge failed: $($m.output)"
+        }
+
+        $mergeSha = "$($m.mergeSha)".Trim()
+        $parent2 = Get-DeliverRev $Repository 'HEAD^2'
+        if ([string]::IsNullOrWhiteSpace($mergeSha) -or $mergeSha -ceq $mainSha -or $parent2 -cne $sha) {
+            throw 'deliver merge second parent is not the tested commit'
+        }
+
+        $inProgress = [string[]](Get-DeliverInProgressNames -Repository $Repository -BaseName $baseName)
+        $hook = Install-PrePushHook -Repository $Repository
+        $result = @{
+            delivered  = $true
+            merge      = $mergeSha
+            sha        = $sha
+            command    = $testCommand
+            where      = $where
+            inProgress = $inProgress
+            unadopted  = $unadopted
+            hook       = [string]$hook
+        }
+        if ($OnHost) { $result.quote = [string]$Quote }
+        Out-FeatureOk $result
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+}
+
 try {
     if ($Subcommand -eq 'doctor') {
         Invoke-DoctorFeature
@@ -4147,6 +4469,9 @@ try {
         'finish' {
             $fname = Resolve-FeatureName $repoRoot
             Invoke-FinishFeature $repoRoot $fname
+        }
+        'deliver' {
+            Invoke-DeliverFeature $repoRoot
         }
         default { throw "unknown subcommand $Subcommand" }
     }
