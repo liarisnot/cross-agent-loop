@@ -399,25 +399,33 @@ function Get-UndeliveredBaseCommits {
     }
 
     # 4. Newest Xagent-Delivery whose base token is exactly this base. An unresolvable sha is not covered.
+    #    The delivery merge commit itself covers too, when the delivered sha resolves and is in its
+    #    history: after a delivery, "merge main into <b>" may fast-forward <b> onto that merge,
+    #    which puts it on <b>'s first-parent chain.
     $covered = $null
+    $deliveryCommit = $null
     $wantBase = "base=$Base"
-    $trailerLines = @(Invoke-GitRepo $Repository 'log' '--first-parent' '--format=%(trailers:key=Xagent-Delivery,valueonly)' $Target)
+    $trailerLines = @(Invoke-GitRepo $Repository 'log' '--first-parent' '--format=%H %(trailers:key=Xagent-Delivery,valueonly,separator=%x20)' $Target)
     foreach ($raw in $trailerLines) {
         if ($raw -isnot [string]) { continue }
-        $trailerLine = $raw.Trim()
-        if ([string]::IsNullOrWhiteSpace($trailerLine)) { continue }
+        $toks = @($raw.Trim() -split '\s+' | Where-Object { -not [string]::IsNullOrEmpty($_) })
+        if ($toks.Count -lt 2 -or $toks[0] -notmatch '^[0-9a-f]{40}$') { continue }
         $baseHit = $false
         $shaTok = $null
-        foreach ($tok in @($trailerLine -split '\s+')) {
-            if ([string]::IsNullOrEmpty($tok)) { continue }
+        foreach ($tok in @($toks | Select-Object -Skip 1)) {
             if ($tok -ceq $wantBase) { $baseHit = $true }
             elseif ($null -eq $shaTok -and $tok -cmatch '^sha=([0-9a-fA-F]{40})$') { $shaTok = $Matches[1] }
         }
         if (-not $baseHit) { continue }
-        if ($shaTok) { $covered = $shaTok }
+        if ($shaTok) { $covered = $shaTok; $deliveryCommit = $toks[0] }
         break
     }
     if ($covered -and (Test-CommitIsAncestor -Repository $Repository -Ancestor $k -Descendant $covered)) {
+        return $null
+    }
+    if ($deliveryCommit -and
+        (Test-CommitIsAncestor -Repository $Repository -Ancestor $covered -Descendant $deliveryCommit) -and
+        (Test-CommitIsAncestor -Repository $Repository -Ancestor $k -Descendant $deliveryCommit)) {
         return $null
     }
     return [pscustomobject]@{

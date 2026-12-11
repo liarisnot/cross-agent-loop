@@ -1648,6 +1648,23 @@ Describe 'WorkGuard undelivered' {
         Get-UndeliveredBaseCommits -Repository $feature -Base 'auto-reviewer' | Should -BeNullOrEmpty
     }
 
+    It 'does not flag main fast-forwarded into the base after a delivery' {
+        $repo = New-BaseBranchRepo -FinishedFeature -Delivered
+        Invoke-GitRepo $repo 'switch' 'auto-reviewer' | Out-Null
+        Invoke-GitRepo $repo 'merge' '--ff-only' 'main' | Out-Null
+        @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0] | Should -Be @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+
+        Invoke-GitRepo $repo 'commit' '--allow-empty' '-m' 'later own commit' | Out-Null
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Invoke-GitRepo $repo 'merge' '--ff-only' 'auto-reviewer' | Out-Null
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.base | Should -Be 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+    }
+
     It 'reports the newer tip when a delivery does not cover later own commits' {
         $repo = New-BaseBranchRepo -BriefOnly
         $deliveredSha = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
