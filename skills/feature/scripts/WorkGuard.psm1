@@ -170,6 +170,98 @@ function Get-RecordedBaseBranches {
     Write-Output $arr -NoEnumerate
 }
 
+function Test-BriefHasBaseClaimLine {
+    param([object[]]$Lines)
+    foreach ($raw in $Lines) {
+        if ($raw -isnot [string]) { continue }
+        $line = $raw.TrimEnd("`r")
+        if ($line -cmatch '^Base:') { return $true }
+    }
+    return $false
+}
+
+function Get-SourcePathsFromBriefLines {
+    param([object[]]$Lines)
+    $targets = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($raw in $Lines) {
+        if ($raw -isnot [string]) { continue }
+        $line = $raw.TrimEnd("`r")
+        if ($line -cmatch '^Source: (.+)$') {
+            $val = $Matches[1].Trim()
+            if (-not [string]::IsNullOrWhiteSpace($val)) { [void]$targets.Add($val) }
+        }
+    }
+    return $targets
+}
+
+function Get-ClaimedDesignDocPaths {
+    param([string]$Repository, [string]$Base)
+    $claimed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($featureName in @(Get-FeatureJsonNames $Repository $Base)) {
+        $feat = Get-FeatureJsonFromRef $Repository $Base $featureName
+        if ($null -eq $feat) { continue }
+        $prop = $feat.PSObject.Properties['designDoc']
+        if ($null -eq $prop -or $prop.Value -isnot [string]) { continue }
+        $doc = $prop.Value.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($doc)) { [void]$claimed.Add($doc) }
+    }
+    foreach ($featureName in @(Get-FeatureBranchNames $Repository)) {
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
+        if ($null -eq $feat) { continue }
+        $prop = $feat.PSObject.Properties['designDoc']
+        if ($null -eq $prop -or $prop.Value -isnot [string]) { continue }
+        $doc = $prop.Value.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($doc)) { [void]$claimed.Add($doc) }
+    }
+    return [string[]]@($claimed)
+}
+
+function Get-DocClaims {
+    param(
+        [string]$Repository,
+        [string]$Base
+    )
+
+    $allPaths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $Base '--' 'docs/designs' 'docs/briefs')
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $allPaths) {
+        if ($path -isnot [string] -or [string]::IsNullOrWhiteSpace($path)) { continue }
+        if ($path -cmatch '^docs/(designs|briefs)/[^/]+\.md$') { [void]$candidates.Add($path) }
+    }
+
+    $hasMain = Test-HeadRefExists $Repository 'main'
+    $pool = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $candidates) {
+        if ($hasMain -and (Test-GitRefPathExists $Repository 'main' $path)) { continue }
+        [void]$pool.Add($path)
+    }
+
+    $designDocs = @(Get-ClaimedDesignDocPaths -Repository $Repository -Base $Base)
+    $sourceClaimed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($briefPath in $allPaths) {
+        if ($briefPath -isnot [string] -or [string]::IsNullOrWhiteSpace($briefPath)) { continue }
+        if ($briefPath -cnotmatch '^docs/briefs/[^/]+\.md$') { continue }
+        $lines = @(Invoke-GitRepo $Repository 'show' "${Base}:${briefPath}")
+        foreach ($t in @(Get-SourcePathsFromBriefLines -Lines $lines)) { [void]$sourceClaimed.Add($t) }
+    }
+
+    $unadopted = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in $pool) {
+        $claimed = $false
+        if ($path -cmatch '^docs/briefs/') {
+            $lines = @(Invoke-GitRepo $Repository 'show' "${Base}:${path}")
+            if (Test-BriefHasBaseClaimLine -Lines $lines) { $claimed = $true }
+        }
+        if ($designDocs -contains $path) { $claimed = $true }
+        if ($sourceClaimed.Contains($path)) { $claimed = $true }
+        if (-not $claimed) { [void]$unadopted.Add($path) }
+    }
+
+    $arr = [string[]]@($unadopted)
+    [Array]::Sort($arr, [StringComparer]::Ordinal)
+    Write-Output $arr -NoEnumerate
+}
+
 # refs/heads only: a tag of the same name is not the branch.
 function Test-HeadRefExists {
     param([string]$Repository, [string]$BranchName)
@@ -1347,4 +1439,4 @@ function Add-FilesToBranch {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName, New-TempWorktree, Remove-TempWorktree, Add-FilesToBranch, Invoke-FeatureCommit
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Get-DocClaims, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName, New-TempWorktree, Remove-TempWorktree, Add-FilesToBranch, Invoke-FeatureCommit

@@ -1100,6 +1100,17 @@ Describe 'feature.ps1 stage and gate' {
 }
 
 Describe 'feature.ps1 commit-design and commit-records' {
+    function script:Add-TrackedReviewCandidate {
+        param([string]$Repo, [string]$RelPath, [string]$Body = 'review')
+        $full = Join-Path $Repo $RelPath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        New-Item -ItemType Directory -Force (Split-Path $full) | Out-Null
+        Set-Content -LiteralPath $full -Value $Body -NoNewline
+        & git -C $Repo add -- $RelPath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git add $RelPath failed" }
+        & git -C $Repo commit -m "add $RelPath" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git commit $RelPath failed" }
+    }
+
     It 'commit-design stages only the design doc' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'cd' -Stage 'design'
@@ -1128,6 +1139,97 @@ Describe 'feature.ps1 commit-design and commit-records' {
         $r = Invoke-Feature @('commit-records', '-Message', 'review: x', '-Repo', $repo, '-Name', 'cr') -WorkingDirectory $repo
         $names = @(& git -C $repo show --name-only --pretty=format: HEAD)
         $names | Should -Be @('docs/features/cr/reviews/raw/x.md')
+    }
+
+    It 'commit-records -AdoptReview moves two files in one commit and clears sources' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'ad' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'incoming/ad-review-a.md'
+        Add-TrackedReviewCandidate $repo 'notes/ad-review-b.md'
+        $r = Invoke-Feature @(
+            'commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'ad',
+            '-AdoptReview', 'incoming/ad-review-a.md', '-AdoptReview', 'notes/ad-review-b.md'
+        ) -WorkingDirectory $repo
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.adopted) | Should -Be @(
+            'docs/features/ad/reviews/adopted/ad-review-a.md',
+            'docs/features/ad/reviews/adopted/ad-review-b.md'
+        )
+        @( & git -C $repo status --porcelain ).Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo 'incoming/ad-review-a.md') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo 'notes/ad-review-b.md') | Should -BeFalse
+        $statusLines = @(& git -C $repo show --name-status --pretty=format: HEAD)
+        ($statusLines -join "`n") | Should -Match 'incoming/ad-review-a.md'
+        ($statusLines -join "`n") | Should -Match 'notes/ad-review-b.md'
+        ($statusLines -join "`n") | Should -Match 'docs/features/ad/reviews/adopted/ad-review-a.md'
+        ($statusLines -join "`n") | Should -Match 'docs/features/ad/reviews/adopted/ad-review-b.md'
+        @($statusLines | Where-Object { $_ -match '^R' }).Count | Should -Be 2
+        @(& git -C $repo rev-list --count HEAD~1..HEAD)[0] | Should -Be '1'
+    }
+
+    It 'commit-records -AdoptReview refuses an untracked path' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'au' -Stage 'design'
+        $path = Join-Path $repo 'scratch/review.md'
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        Set-Content -LiteralPath $path -Value 'x' -NoNewline
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'au', '-AdoptReview', 'scratch/review.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt scratch/review.md: untracked'
+    }
+
+    It 'commit-records -AdoptReview refuses a modified path' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'am' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'reviews/am-review.md'
+        Set-Content -LiteralPath (Join-Path $repo 'reviews/am-review.md') -Value 'changed' -NoNewline
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'am', '-AdoptReview', 'reviews/am-review.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt reviews/am-review.md: modified'
+    }
+
+    It 'commit-records -AdoptReview refuses a path outside the repo' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'or' -Stage 'design'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'or', '-AdoptReview', '../outside.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt ../outside.md: outside the repo'
+    }
+
+    It 'commit-records -AdoptReview refuses a path inside docs/features' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'if' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'docs/features/if/extra.md'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'if', '-AdoptReview', 'docs/features/if/extra.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt docs/features/if/extra.md: inside docs/features/'
+    }
+
+    It 'commit-records -AdoptReview refuses duplicate basenames' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'dup' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'a/same.md'
+        Add-TrackedReviewCandidate $repo 'b/same.md'
+        $r = Invoke-Feature @(
+            'commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'dup',
+            '-AdoptReview', 'a/same.md', '-AdoptReview', 'b/same.md'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt b/same.md: duplicate name same.md'
+    }
+
+    It 'commit-records -AdoptReview refuses when the basename is already adopted' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'ex' -Stage 'design'
+        $adopted = Join-Path $repo 'docs/features/ex/reviews/adopted/exists.md'
+        New-Item -ItemType Directory -Force (Split-Path $adopted) | Out-Null
+        Set-Content -LiteralPath $adopted -Value 'old' -NoNewline
+        & git -C $repo add -- docs/features/ex/reviews/adopted/exists.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'seed adopted' 2>&1 | Out-Null
+        Add-TrackedReviewCandidate $repo 'incoming/exists.md'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'ex', '-AdoptReview', 'incoming/exists.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt incoming/exists.md: already adopted exists.md'
     }
 }
 

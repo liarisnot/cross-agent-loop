@@ -113,6 +113,7 @@ Describe 'WorkGuard repository' {
             'Get-FeatureList'
             'Get-InProgressFeatures'
             'Get-RecordedBaseBranches'
+            'Get-DocClaims'
             'Resolve-BaseBranch'
             'Resolve-MergeTarget'
             'Test-FeatureName'
@@ -758,6 +759,108 @@ Describe 'WorkGuard base recorded' {
         $thrown = $null
         try { Get-RecordedBaseBranches -Repository $repo } catch { $thrown = $_.Exception.Message }
         $thrown | Should -Be 'invalid base main'
+    }
+}
+
+Describe 'WorkGuard claims' {
+    function script:Add-BaseDoc {
+        param([string]$Repo, [string]$RelPath, [string]$Body)
+        $full = Join-Path $Repo $RelPath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        New-Item -ItemType Directory -Force (Split-Path $full) | Out-Null
+        [IO.File]::WriteAllText($full, $Body, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- $RelPath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git add $RelPath failed" }
+        & git -C $Repo commit -m "add $RelPath" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git commit $RelPath failed" }
+    }
+
+    It 'lists unadopted top-level design and brief files on the base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/orphan.md' "# orphan`n"
+        Add-BaseDoc $repo 'docs/briefs/orphan.md' "Name: orphan`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @('docs/briefs/orphan.md', 'docs/designs/orphan.md')
+    }
+
+    It 'drops paths that exist on main' {
+        $repo = New-TestRepo
+        & git -C $repo branch auto-reviewer main 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/shared.md' "main`n"
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/shared.md' "base`n"
+        Add-BaseDoc $repo 'docs/designs/only-base.md' "base only`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @('docs/designs/only-base.md')
+    }
+
+    It 'does not drop paths when main is missing' {
+        $repo = New-TestRepo
+        & git -C $repo branch auto-reviewer main 2>&1 | Out-Null
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/no-main-ref.md' "body`n"
+        & git -C $repo branch -D main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @('docs/designs/no-main-ref.md')
+    }
+
+    It 'claims a brief that has a Base line' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/unclaimed.md' "x`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @('docs/designs/unclaimed.md')
+    }
+
+    It 'claims a design named in feature.json on the base branch' {
+        $repo = New-BaseBranchRepo -FinishedFeature
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @()
+    }
+
+    It 'claims a design named in feature.json on a feature branch tip' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/live.md' "# live`n"
+        & git -C $repo switch -c feature/live 2>&1 | Out-Null
+        $featDir = Join-Path $repo 'docs/features/live'
+        New-Item -ItemType Directory -Force -Path $featDir | Out-Null
+        $feature = [pscustomobject]@{
+            name      = 'live'
+            stage     = 'design'
+            checkin   = 'on-problems'
+            designDoc = 'docs/designs/live.md'
+        }
+        $featPath = Join-Path $featDir 'feature.json'
+        Write-FeatureJsonFileLocal -Path $featPath -Feature $feature
+        & git -C $repo add -- docs/features/live/feature.json 2>&1 | Out-Null
+        & git -C $repo commit -m 'feature(live): start' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @()
+    }
+
+    It 'claims a path named in a brief Source line on the base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/sourced.md' "design`n"
+        Add-BaseDoc $repo 'docs/briefs/pointer.md' "Source: docs/designs/sourced.md`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @('docs/briefs/pointer.md')
+    }
+
+    It 'ignores markdown in subfolders of docs/designs and docs/briefs' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/designs/sub/nested.md' "nested`n"
+        Add-BaseDoc $repo 'docs/briefs/sub/nested.md' "nested`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @()
+    }
+
+    It 'never lists review files under docs/features' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Add-BaseDoc $repo 'docs/features/queue/reviews/design-1.md' "review`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        @($(Get-DocClaims -Repository $repo -Base 'auto-reviewer')) | Should -Be @()
     }
 }
 
