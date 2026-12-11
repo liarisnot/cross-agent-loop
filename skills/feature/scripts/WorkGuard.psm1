@@ -987,4 +987,364 @@ function Test-CycleName([string]$Name) {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
+#region off-checkout commit
+
+function Invoke-FeatureCommit {
+    param(
+        [string]$Repository,
+        [string]$Message,
+        [string[]]$Paths
+    )
+    Invoke-GitRepo $Repository 'add' '--' @Paths | Out-Null
+    $msg = Limit-CommitMessage $Message
+    Invoke-GitRepo $Repository 'commit' '-m' $msg '--' @Paths | Out-Null
+    return @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
+}
+
+function Get-TempWorktreeRoot {
+    param([string]$Repository)
+    $full = [IO.Path]::GetFullPath($Repository).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $leaf = Split-Path $full -Leaf
+    $parent = Split-Path $full -Parent
+    return (Join-Path $parent "$leaf.xagent")
+}
+
+# git dies with '$GIT_DIR' too big when a worktree's git dir exceeds PATH_MAX-40
+# (220 on Windows). A drive alias of the same directory keeps the id under that limit.
+function Get-GitWorktreeSafeRepository {
+    param([string]$Repository)
+    $full = [IO.Path]::GetFullPath($Repository).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $nameLen = ("tmp-$PID-" + ('0' * 32)).Length
+    $overhead = '.git\worktrees\'.Length + $nameLen
+    if (($full.Length + 1 + $overhead) -le 220) { return $full }
+
+    $markerOut = @(& git -C $full rev-parse --path-format=absolute --git-common-dir 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $markerOut) { return $full }
+    $markerKey = "$($markerOut[0])".Trim().Replace('/', '\').TrimEnd('\').ToUpperInvariant()
+    $best = $full
+    $root = [IO.Path]::GetPathRoot($full)
+    $relative = $full.Substring($root.Length)
+    $parts = @($relative.Split('\', [StringSplitOptions]::RemoveEmptyEntries))
+    $drives = @()
+    try { $drives = @([IO.DriveInfo]::GetDrives()) } catch { return $full }
+    foreach ($drive in $drives) {
+        if (-not $drive.IsReady) { continue }
+        $driveRoot = $drive.Name.TrimEnd('\')
+        if ($driveRoot -eq $root.TrimEnd('\')) { continue }
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $suffix = [string]::Join('\', $parts[$i..($parts.Count - 1)])
+            $candidate = Join-Path $drive.Name $suffix
+            $candidate = $candidate.TrimEnd('\')
+            if ($candidate.Length -ge $best.Length) { continue }
+            if (($candidate.Length + 1 + $overhead) -gt 220) { continue }
+            if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+            $common = @(& git -C $candidate rev-parse --path-format=absolute --git-common-dir 2>$null)
+            if ($LASTEXITCODE -ne 0 -or -not $common) { continue }
+            $key = "$($common[0])".Trim().Replace('/', '\').TrimEnd('\').ToUpperInvariant()
+            if ($key -eq $markerKey) { $best = $candidate }
+        }
+    }
+    return $best
+}
+
+function Test-TempWorktreePidLive {
+    param([int]$ProcessId)
+    if ($ProcessId -le 0) { return $false }
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    return ($null -ne $proc)
+}
+
+function Remove-OneTempWorktree {
+    param(
+        [string]$Repository,
+        [string]$WorktreePath
+    )
+    if ([string]::IsNullOrWhiteSpace($WorktreePath)) { return }
+    & git -C $Repository worktree remove --force -- $WorktreePath 2>&1 | Out-Null
+    if (Test-Path -LiteralPath $WorktreePath) {
+        Remove-Item -LiteralPath $WorktreePath -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Clear-DeadTempWorktrees {
+    param([string]$Repository)
+    $root = Get-TempWorktreeRoot $Repository
+    if (Test-Path -LiteralPath $root) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'tmp-*' -ErrorAction SilentlyContinue)) {
+            if ($dir.Name -notmatch '^tmp-(\d+)-') { continue }
+            $procId = 0
+            if (-not [int]::TryParse($Matches[1], [ref]$procId)) { continue }
+            if (Test-TempWorktreePidLive $procId) { continue }
+            Remove-OneTempWorktree -Repository $Repository -WorktreePath $dir.FullName
+        }
+    }
+    & git -C $Repository worktree prune 2>&1 | Out-Null
+}
+
+function New-TempWorktree {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Commitish
+    )
+    $Repository = Get-GitWorktreeSafeRepository $Repository
+    Clear-DeadTempWorktrees -Repository $Repository
+    $root = Get-TempWorktreeRoot $Repository
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    $name = "tmp-$PID-" + [guid]::NewGuid().ToString('N')
+    $path = Join-Path $root $name
+    Invoke-GitRepo $Repository 'worktree' 'add' '--detach' '--' $path $Commitish | Out-Null
+    return $path
+}
+
+function Remove-TempWorktree {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Path
+    )
+    $Repository = Get-GitWorktreeSafeRepository $Repository
+    Remove-OneTempWorktree -Repository $Repository -WorktreePath $Path
+    & git -C $Repository worktree prune 2>&1 | Out-Null
+}
+
+function Assert-RepoRelativeCommitPath {
+    param([string]$RelativePath)
+    $bad = $false
+    if ([string]::IsNullOrEmpty($RelativePath)) {
+        $bad = $true
+    } elseif ($RelativePath.Contains('\')) {
+        $bad = $true
+    } elseif ($RelativePath -ceq '.git' -or $RelativePath.StartsWith('.git/', [StringComparison]::Ordinal)) {
+        $bad = $true
+    } elseif ([IO.Path]::IsPathRooted($RelativePath)) {
+        $bad = $true
+    } else {
+        foreach ($seg in $RelativePath.Split('/')) {
+            if ($seg -ceq '..') { $bad = $true; break }
+        }
+    }
+    if ($bad) { throw "invalid path: $RelativePath" }
+}
+
+function Test-BranchExists {
+    param([string]$Repository, [string]$Branch)
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$Branch" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-BranchEntryExists {
+    param([string]$Repository, [string]$Branch, [string]$RelativePath)
+    & git -C $Repository cat-file -e "${Branch}:${RelativePath}" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-BranchBlobMatchesFile {
+    param(
+        [string]$Repository,
+        [string]$Branch,
+        [string]$RelativePath,
+        [string]$SourceFile
+    )
+    $blobOut = @(& git -C $Repository rev-parse --verify --quiet "${Branch}:${RelativePath}" 2>&1)
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $blob = $null
+    foreach ($line in $blobOut) {
+        $text = "$line".Trim()
+        if ($text -match '^[0-9a-f]{40}$') { $blob = $text }
+    }
+    if (-not $blob) { return $false }
+    $hashOut = @(& git -C $Repository hash-object --no-filters -- $SourceFile 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw "git hash-object --no-filters: $hashOut" }
+    $fileHash = $null
+    foreach ($line in $hashOut) {
+        $text = "$line".Trim()
+        if ($text -match '^[0-9a-f]{40}$') { $fileHash = $text }
+    }
+    if (-not $fileHash) { throw "git hash-object --no-filters: $hashOut" }
+    return ($blob -ceq $fileHash)
+}
+
+function Test-PathHasUncommittedChanges {
+    param([string]$Repository, [string]$RelativePath)
+    & git -C $Repository diff --quiet -- $RelativePath 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 1) { return $true }
+    if ($LASTEXITCODE -ne 0) { throw "git diff --quiet -- ${RelativePath}" }
+    & git -C $Repository diff --cached --quiet -- $RelativePath 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 1) { return $true }
+    if ($LASTEXITCODE -ne 0) { throw "git diff --cached --quiet -- ${RelativePath}" }
+    return $false
+}
+
+function ConvertTo-WorktreeKey {
+    param([string]$PathText)
+    if ([string]::IsNullOrWhiteSpace($PathText)) { return '' }
+    $text = $PathText.Trim().TrimEnd("`r")
+    if ($text.Length -ge 2 -and $text.StartsWith('"') -and $text.EndsWith('"')) {
+        $text = $text.Substring(1, $text.Length - 2) -replace '\\(.)', '$1'
+    }
+    try {
+        $full = [IO.Path]::GetFullPath($text)
+    } catch {
+        $full = $text
+    }
+    return $full.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant()
+}
+
+function Get-OtherCheckoutPath {
+    param([string]$Repository, [string]$Branch)
+    $currentRaw = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--show-toplevel')[0])".Trim()
+    $current = ConvertTo-WorktreeKey $currentRaw
+    $wanted = "refs/heads/$Branch"
+    $lines = @(& git -C $Repository worktree list --porcelain 2>&1)
+    $wt = $null
+    $branchRef = $null
+    $saw = $false
+    foreach ($lineObj in $lines) {
+        $line = "$lineObj".TrimEnd("`r")
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreeKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $null
+            $branchRef = $null
+            $saw = $false
+            continue
+        }
+        if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreeKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $line.Substring(9).Trim()
+            $branchRef = $null
+            $saw = $true
+        } elseif ($line.StartsWith('branch ', [StringComparison]::Ordinal)) {
+            $branchRef = $line.Substring(7).Trim()
+        }
+    }
+    if ($saw -and $branchRef -ceq $wanted) {
+        if ((ConvertTo-WorktreeKey $wt) -cne $current) { return $wt }
+    }
+    return $null
+}
+
+function Copy-FileIntoTree {
+    param(
+        [string]$Root,
+        [string]$RelativePath,
+        [string]$SourceFile
+    )
+    if (-not (Test-Path -LiteralPath $SourceFile -PathType Leaf)) {
+        throw "source file not found: $SourceFile"
+    }
+    $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $relNative = $RelativePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+    $dest = [IO.Path]::GetFullPath((Join-Path $rootFull $relNative))
+    $rootPrefix = $rootFull + [IO.Path]::DirectorySeparatorChar
+    $inside = $dest.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+    if (-not $inside) { throw "invalid path: $RelativePath" }
+    $parent = [IO.Path]::GetDirectoryName($dest)
+    if (-not [string]::IsNullOrEmpty($parent) -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    [IO.File]::Copy($SourceFile, $dest, $true)
+}
+
+function Update-BranchCompareAndSwap {
+    param(
+        [string]$Repository,
+        [string]$Branch,
+        [string]$New,
+        [string]$Old,
+        [string]$Message
+    )
+    $out = @(& git -C $Repository update-ref -m $Message "refs/heads/$Branch" $New $Old 2>&1)
+    $code = $LASTEXITCODE
+    $text = ((@($out) | ForEach-Object { "$_" }) -join "`n").Trim()
+    $moved = ($code -ne 0 -and $text -match 'but expected')
+    return [pscustomobject]@{ Ok = ($code -eq 0); Moved = [bool]$moved; Output = $text }
+}
+
+function New-AddFilesResult {
+    param(
+        [string]$Branch,
+        [string]$Commit,
+        [string]$Checkout,
+        [bool]$Unchanged
+    )
+    return [pscustomobject]@{
+        branch    = $Branch
+        commit    = $Commit
+        checkout  = $Checkout
+        unchanged = $Unchanged
+    }
+}
+
+# BeforeUpdateRef is test-only. It is invoked once per attempt, immediately before
+# update-ref, so a test can move the branch and exercise the compare-and-swap retry.
+function Add-FilesToBranch {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Branch,
+        [string]$Path,
+        [Parameter(Mandatory)][string]$From,
+        [Parameter(Mandatory)][string]$Message,
+        [switch]$Replace,
+        [scriptblock]$BeforeUpdateRef
+    )
+    Assert-RepoRelativeCommitPath $Path
+    $Repository = Get-GitWorktreeSafeRepository $Repository
+    $sourceFull = [IO.Path]::GetFullPath($From)
+    $checkout = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0])".Trim()
+
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        if (-not (Test-BranchExists -Repository $Repository -Branch $Branch)) {
+            throw "no branch $Branch"
+        }
+        $exists = Test-BranchEntryExists -Repository $Repository -Branch $Branch -RelativePath $Path
+        if ($exists -and -not $Replace) {
+            throw "$Path already on $Branch"
+        }
+        if ($exists -and $Replace -and (Test-BranchBlobMatchesFile -Repository $Repository -Branch $Branch -RelativePath $Path -SourceFile $sourceFull)) {
+            $tip = "$(@(Invoke-GitRepo $Repository 'rev-parse' "refs/heads/$Branch")[0])".Trim()
+            return (New-AddFilesResult -Branch $Branch -Commit $tip -Checkout $checkout -Unchanged $true)
+        }
+        if ($checkout -ceq $Branch) {
+            if (Test-PathHasUncommittedChanges -Repository $Repository -RelativePath $Path) {
+                throw "$Path has uncommitted changes"
+            }
+            Copy-FileIntoTree -Root $Repository -RelativePath $Path -SourceFile $sourceFull
+            $sha = "$(Invoke-FeatureCommit -Repository $Repository -Message $Message -Paths @($Path))".Trim()
+            return (New-AddFilesResult -Branch $Branch -Commit $sha -Checkout $checkout -Unchanged $false)
+        }
+        $other = Get-OtherCheckoutPath -Repository $Repository -Branch $Branch
+        if ($other) {
+            throw "$Branch is checked out in another worktree: $other"
+        }
+
+        $old = "$(@(Invoke-GitRepo $Repository 'rev-parse' "refs/heads/$Branch")[0])".Trim()
+        $wtPath = $null
+        try {
+            $wtPath = New-TempWorktree -Repository $Repository -Commitish $old
+            Copy-FileIntoTree -Root $wtPath -RelativePath $Path -SourceFile $sourceFull
+            Invoke-GitRepo $wtPath 'add' '--' $Path | Out-Null
+            Invoke-GitRepo $wtPath 'commit' '-m' $Message '--' $Path | Out-Null
+            $new = "$(@(Invoke-GitRepo $wtPath 'rev-parse' 'HEAD')[0])".Trim()
+            if ($null -ne $BeforeUpdateRef) { & $BeforeUpdateRef }
+            $cas = Update-BranchCompareAndSwap -Repository $Repository -Branch $Branch -New $new -Old $old -Message $Message
+            if ($cas.Ok) {
+                return (New-AddFilesResult -Branch $Branch -Commit $new -Checkout $checkout -Unchanged $false)
+            }
+            if (-not $cas.Moved) {
+                throw "git update-ref refs/heads/${Branch}: $($cas.Output)"
+            }
+        } finally {
+            if (-not [string]::IsNullOrWhiteSpace($wtPath)) {
+                Remove-TempWorktree -Repository $Repository -Path $wtPath
+            }
+        }
+    }
+    throw "$Branch moved 3 times during the commit; try again"
+}
+
+#endregion
+
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName, New-TempWorktree, Remove-TempWorktree, Add-FilesToBranch, Invoke-FeatureCommit

@@ -4433,3 +4433,192 @@ Describe 'fixture' {
         }
     }
 }
+
+Describe 'feature.ps1 commit-file' {
+    BeforeAll {
+        function script:New-PayloadFile([string]$Text) {
+            $path = Join-Path $TestDrive ("payload-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText($path, $Text, [Text.UTF8Encoding]::new($false))
+            return $path
+        }
+
+        function script:Add-CallerDirt([string]$Repo) {
+            [IO.File]::WriteAllText((Join-Path $Repo 'untracked-caller.txt'), "untracked-body`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $Repo 'staged-caller.txt'), "staged-body`n", [Text.UTF8Encoding]::new($false))
+            & git -C $Repo add -- staged-caller.txt 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git add staged-caller failed' }
+        }
+
+        function script:Get-CallerSnapshot([string]$Repo) {
+            $status = (& git -C $Repo status --porcelain=v2 | Out-String).TrimEnd()
+            $diff = (& git -C $Repo diff --binary | Out-String).TrimEnd()
+            $cached = (& git -C $Repo diff --cached --binary | Out-String).TrimEnd()
+            return "{0}`n---`n{1}`n---`n{2}" -f $status, $diff, $cached
+        }
+    }
+
+    It 'commits onto another branch without -Name and leaves the checkout' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $main = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-PayloadFile "hello`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/hello.md',
+            '-From', $from, '-Message', 'add hello'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.branch | Should -Be 'topic'
+        $r.Json.checkout | Should -Be 'main'
+        $r.Json.unchanged | Should -BeFalse
+        $r.Json.commit | Should -Match '^[0-9a-f]{40}$'
+        @($r.Json.PSObject.Properties.Name | Sort-Object) -join ',' | Should -Be 'branch,checkout,commit,ok,unchanged'
+        $r.Json.commit | Should -Be "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $main
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        Test-Path -LiteralPath (Join-Path $repo 'docs/briefs/hello.md') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+        Get-CallerSnapshot $repo | Should -Be $before
+    }
+
+    It 'commits on the current checkout' {
+        $repo = New-TestRepo
+        $from = New-PayloadFile "here`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/here.md',
+            '-From', $from, '-Message', 'add here'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.checkout | Should -Be 'main'
+        $r.Json.unchanged | Should -BeFalse
+        $r.Json.commit | Should -Be "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns unchanged when -Replace bytes match' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "same bytes`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-PayloadFile "same bytes`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'again', '-Replace'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.unchanged | Should -BeTrue
+        $r.Json.commit | Should -Be $tip
+        $r.Json.checkout | Should -Be 'main'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+    }
+
+    It 'refuses an existing path without -Replace' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        & git -C $repo switch topic 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "there`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        $from = New-PayloadFile "other`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'again'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -Be 'docs/briefs/a.md already on topic'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'refuses a branch checked out in another worktree' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other topic 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'other worktree add failed' }
+        try {
+            $wanted = $null
+            foreach ($line in @(& git -C $repo worktree list --porcelain)) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wanted = $text.Substring(9).Trim() }
+                elseif ($text -eq 'branch refs/heads/topic') { break }
+            }
+            $from = New-PayloadFile "nope`n"
+            $r = Invoke-Feature @(
+                'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/a.md',
+                '-From', $from, '-Message', 'add a'
+            ) -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -Be "topic is checked out in another worktree: $wanted"
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'refuses an invalid path and a missing branch' {
+        $repo = New-TestRepo
+        $from = New-PayloadFile "x`n"
+        $bad = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'foo/../bar',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $bad.ExitCode | Should -Be 1
+        $bad.Json.error | Should -Be 'invalid path: foo/../bar'
+
+        $missing = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'nope', '-Path', 'docs/a.md',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $missing.ExitCode | Should -Be 1
+        $missing.Json.error | Should -Be 'no branch nope'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'refuses uncommitted changes on the current checkout' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "committed`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "dirty`n", [Text.UTF8Encoding]::new($false))
+        $from = New-PayloadFile "replacement`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'replace', '-Replace'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'docs/briefs/a.md has uncommitted changes'
+        [IO.File]::ReadAllText((Join-Path $dir 'a.md')) | Should -Be "dirty`n"
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'takes the repo lock' {
+        $repo = New-TestRepo
+        $lock = Join-Path $repo '.xagent/work.lock'
+        New-Item -ItemType Directory -Force -Path (Split-Path $lock -Parent) | Out-Null
+        $start = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+        $body = (@{ pid = $PID; startTime = $start } | ConvertTo-Json -Compress)
+        [IO.File]::WriteAllText($lock, $body, [Text.UTF8Encoding]::new($false))
+        $from = New-PayloadFile "x`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/a.md',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'another session is working in this repo'
+        Test-Path -LiteralPath $lock | Should -BeTrue
+    }
+}
