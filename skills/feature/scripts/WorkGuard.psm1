@@ -15,6 +15,149 @@ function Invoke-GitRepo {
     return $out
 }
 
+# One cat-file --batch process per repository. A scope keeps it alive across a batch of reads.
+$script:GitCatFileSessions = @{}
+$script:GitCatFileDepth = 0
+
+function Enter-GitCatFileScope {
+    $script:GitCatFileDepth++
+}
+
+function Close-GitCatFileSessions {
+    foreach ($key in @($script:GitCatFileSessions.Keys)) {
+        $session = $script:GitCatFileSessions[$key]
+        $script:GitCatFileSessions.Remove($key)
+        try {
+            if ($null -ne $session.Process -and -not $session.Process.HasExited) {
+                try { $session.Input.Close() } catch { }
+                $session.Process.Kill()
+                [void]$session.Process.WaitForExit(2000)
+            }
+        } catch { }
+        try { $session.Process.Dispose() } catch { }
+    }
+}
+
+function Exit-GitCatFileScope {
+    $script:GitCatFileDepth--
+    if ($script:GitCatFileDepth -le 0) {
+        $script:GitCatFileDepth = 0
+        Close-GitCatFileSessions
+    }
+}
+
+function Remove-GitCatFileSession {
+    param([string]$Repository)
+    $key = [IO.Path]::GetFullPath($Repository)
+    if (-not $script:GitCatFileSessions.ContainsKey($key)) { return }
+    $session = $script:GitCatFileSessions[$key]
+    $script:GitCatFileSessions.Remove($key)
+    try {
+        if ($null -ne $session.Process -and -not $session.Process.HasExited) {
+            $session.Process.Kill()
+            [void]$session.Process.WaitForExit(2000)
+        }
+    } catch { }
+}
+
+function Get-GitCatFileSession {
+    param([string]$Repository)
+    $key = [IO.Path]::GetFullPath($Repository)
+    if ($script:GitCatFileSessions.ContainsKey($key)) {
+        $existing = $script:GitCatFileSessions[$key]
+        if ($null -ne $existing.Process -and -not $existing.Process.HasExited) { return $existing }
+        Remove-GitCatFileSession $Repository
+    }
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    [void]$psi.ArgumentList.Add('-C')
+    [void]$psi.ArgumentList.Add($key)
+    [void]$psi.ArgumentList.Add('cat-file')
+    [void]$psi.ArgumentList.Add('--batch')
+    $proc = [Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.NewLine = "`n"
+    $session = @{
+        Process = $proc
+        Input   = $proc.StandardInput
+        Stream  = $proc.StandardOutput.BaseStream
+    }
+    $script:GitCatFileSessions[$key] = $session
+    return $session
+}
+
+function Read-GitCatFileLine {
+    param($Stream)
+    $buf = [System.Collections.Generic.List[byte]]::new()
+    while ($true) {
+        $b = $Stream.ReadByte()
+        if ($b -lt 0) { throw 'git cat-file closed' }
+        if ($b -eq 10) { break }
+        if ($b -ne 13) { [void]$buf.Add([byte]$b) }
+    }
+    return [Text.Encoding]::UTF8.GetString($buf.ToArray())
+}
+
+function Read-GitCatFileTextOnce {
+    param([string]$Repository, [string]$Object)
+    $session = Get-GitCatFileSession $Repository
+    $session.Input.WriteLine($Object)
+    $session.Input.Flush()
+    $header = Read-GitCatFileLine $session.Stream
+    if ($header.EndsWith(' missing')) { return $null }
+    if ($header -notmatch '^[0-9a-f]+ (blob|commit|tree|tag) (\d+)$') {
+        throw "git cat-file --batch: $header"
+    }
+    $size = [int]$Matches[2]
+    $buf = [byte[]]::new($size)
+    $off = 0
+    while ($off -lt $size) {
+        $n = $session.Stream.Read($buf, $off, $size - $off)
+        if ($n -le 0) { throw 'git cat-file truncated' }
+        $off += $n
+    }
+    $lf = $session.Stream.ReadByte()
+    if ($lf -ne 10 -and $lf -ge 0) { throw 'git cat-file missing trailer' }
+    return [Text.Encoding]::UTF8.GetString($buf)
+}
+
+function Read-GitCatFileText {
+    param([string]$Repository, [string]$Object)
+    $single = ($script:GitCatFileDepth -eq 0)
+    if ($single) { $script:GitCatFileDepth = 1 }
+    try {
+        try {
+            return Read-GitCatFileTextOnce -Repository $Repository -Object $Object
+        } catch {
+            Remove-GitCatFileSession $Repository
+            return Read-GitCatFileTextOnce -Repository $Repository -Object $Object
+        }
+    } finally {
+        if ($single) {
+            $script:GitCatFileDepth = 0
+            Close-GitCatFileSessions
+        }
+    }
+}
+
+function Get-GitObjectLines {
+    param([string]$Repository, [string]$Object)
+    $text = Read-GitCatFileText -Repository $Repository -Object $Object
+    if ([string]::IsNullOrEmpty($text)) { return @() }
+    # String.Split, not -split with a negative count: a negative max-substring
+    # count returns the text unchanged, so a trailing newline stayed on the line.
+    $parts = @($text.Split([char]10))
+    if ($parts.Length -gt 0 -and $parts[-1] -eq '') {
+        if ($parts.Length -eq 1) { return @() }
+        $parts = $parts[0..($parts.Length - 2)]
+    }
+    return @($parts)
+}
+
 function Resolve-Repository {
     param(
         [string]$Repo,
@@ -94,7 +237,8 @@ function Get-FeatureJsonFromRef {
     param([string]$Repository, [string]$Ref, [string]$FeatureName)
     $path = "docs/features/$FeatureName/feature.json"
     try {
-        $text = (Invoke-GitRepo $Repository 'show' "${Ref}:$path") -join "`n"
+        $text = Read-GitCatFileText -Repository $Repository -Object "${Ref}:$path"
+        if ([string]::IsNullOrEmpty($text)) { return $null }
         return $text | ConvertFrom-Json
     } catch {
         return $null
@@ -118,6 +262,8 @@ function Get-FeatureBase {
 function Get-RecordedBaseBranches {
     param([string]$Repository)
 
+    Enter-GitCatFileScope
+    try {
     $headNames = @(Invoke-GitRepo $Repository 'for-each-ref' '--format=%(refname:short)' 'refs/heads/')
     $candidateSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $hasMain = $false
@@ -152,7 +298,7 @@ function Get-RecordedBaseBranches {
                 $baseName = Get-FeatureBase -Feature $feat
                 if ($candidateSet.Contains($baseName)) { [void]$recorded.Add($baseName) }
             } elseif ($path -cmatch '^docs/briefs/[^/]+\.md$') {
-                $briefLines = @(Invoke-GitRepo $Repository 'show' "${ref}:${path}")
+                $briefLines = @(Get-GitObjectLines -Repository $Repository -Object "${ref}:${path}")
                 foreach ($briefLine in $briefLines) {
                     if ($briefLine -isnot [string]) { continue }
                     $line = $briefLine.TrimEnd("`r")
@@ -168,6 +314,9 @@ function Get-RecordedBaseBranches {
     $arr = [string[]] @($recorded)
     [Array]::Sort($arr, [StringComparer]::Ordinal)
     Write-Output $arr -NoEnumerate
+    } finally {
+        Exit-GitCatFileScope
+    }
 }
 
 function Test-BriefHasBaseClaimLine {
@@ -222,6 +371,8 @@ function Get-DocClaims {
         [string]$Base
     )
 
+    Enter-GitCatFileScope
+    try {
     $allPaths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $Base '--' 'docs/designs' 'docs/briefs')
     $candidates = [System.Collections.Generic.List[string]]::new()
     foreach ($path in $allPaths) {
@@ -241,7 +392,7 @@ function Get-DocClaims {
     foreach ($briefPath in $allPaths) {
         if ($briefPath -isnot [string] -or [string]::IsNullOrWhiteSpace($briefPath)) { continue }
         if ($briefPath -cnotmatch '^docs/briefs/[^/]+\.md$') { continue }
-        $lines = @(Invoke-GitRepo $Repository 'show' "${Base}:${briefPath}")
+        $lines = @(Get-GitObjectLines -Repository $Repository -Object "${Base}:${briefPath}")
         foreach ($t in @(Get-SourcePathsFromBriefLines -Lines $lines)) { [void]$sourceClaimed.Add($t) }
     }
 
@@ -249,7 +400,7 @@ function Get-DocClaims {
     foreach ($path in $pool) {
         $claimed = $false
         if ($path -cmatch '^docs/briefs/') {
-            $lines = @(Invoke-GitRepo $Repository 'show' "${Base}:${path}")
+            $lines = @(Get-GitObjectLines -Repository $Repository -Object "${Base}:${path}")
             if (Test-BriefHasBaseClaimLine -Lines $lines) { $claimed = $true }
         }
         if ($designDocs -contains $path) { $claimed = $true }
@@ -260,6 +411,9 @@ function Get-DocClaims {
     $arr = [string[]]@($unadopted)
     [Array]::Sort($arr, [StringComparer]::Ordinal)
     Write-Output $arr -NoEnumerate
+    } finally {
+        Exit-GitCatFileScope
+    }
 }
 
 # refs/heads only: a tag of the same name is not the branch.
@@ -267,6 +421,51 @@ function Test-HeadRefExists {
     param([string]$Repository, [string]$BranchName)
     & git -C $Repository show-ref --verify --quiet "refs/heads/$BranchName" 2>&1 | Out-Null
     return ($LASTEXITCODE -eq 0)
+}
+
+function Get-HeadNameSet {
+    param([string]$Repository)
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $lines = @(Invoke-GitRepo $Repository 'for-each-ref' '--format=%(refname:short)' 'refs/heads/')
+    foreach ($line in $lines) {
+        if ($line -is [string] -and -not [string]::IsNullOrWhiteSpace($line)) { [void]$set.Add($line) }
+    }
+    return $set
+}
+
+function Get-ReachableCommitSet {
+    param([string]$Repository, [string]$Rev)
+    $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    & git -C $Repository rev-parse --verify --quiet "$Rev^{commit}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $set }
+    $lines = @(Invoke-GitRepo $Repository 'rev-list' $Rev)
+    foreach ($line in $lines) {
+        if ($line -is [string] -and $line -match '^[0-9a-fA-F]{40}$') { [void]$set.Add($line) }
+    }
+    return $set
+}
+
+function Test-ListedHead {
+    param(
+        [string]$Repository,
+        [string]$Name,
+        $HeadNames
+    )
+    if ($null -ne $HeadNames) { return $HeadNames.Contains([string]$Name) }
+    return (Test-HeadRefExists $Repository $Name)
+}
+
+function Test-ListedAncestor {
+    param(
+        [string]$Repository,
+        [string]$Ancestor,
+        [string]$Descendant,
+        $MainCommits
+    )
+    if ($Descendant -ceq 'main' -and $null -ne $MainCommits) {
+        return $MainCommits.Contains([string]$Ancestor)
+    }
+    return (Test-CommitIsAncestor -Repository $Repository -Ancestor $Ancestor -Descendant $Descendant)
 }
 
 function Test-GitRefPathExists {
@@ -323,7 +522,7 @@ function Get-ResolveBaseBranchBriefVotes {
     $checkout = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
     if ($checkout -is [string] -and $checkout -ne 'HEAD') {
         if (Test-GitRefPathExists $Repository $checkout $briefPath) {
-            $lines = @(Invoke-GitRepo $Repository 'show' "${checkout}:$briefPath")
+            $lines = @(Get-GitObjectLines -Repository $Repository -Object "${checkout}:$briefPath")
             $vote = Get-BriefBaseVoteFromLines -Lines $lines
             if ($null -ne $vote) {
                 [void]$votes.Add([pscustomobject]@{ value = $vote; place = $checkout })
@@ -333,7 +532,7 @@ function Get-ResolveBaseBranchBriefVotes {
 
     if (Test-HeadRefExists $Repository 'main') {
         if (Test-GitRefPathExists $Repository 'main' $briefPath) {
-            $lines = @(Invoke-GitRepo $Repository 'show' "main:$briefPath")
+            $lines = @(Get-GitObjectLines -Repository $Repository -Object "main:$briefPath")
             $vote = Get-BriefBaseVoteFromLines -Lines $lines
             if ($null -ne $vote) {
                 [void]$votes.Add([pscustomobject]@{ value = $vote; place = 'main' })
@@ -345,7 +544,7 @@ function Get-ResolveBaseBranchBriefVotes {
     foreach ($baseBranch in @($recordedBases)) {
         if ($baseBranch -isnot [string] -or [string]::IsNullOrWhiteSpace($baseBranch)) { continue }
         if (Test-GitRefPathExists $Repository $baseBranch $briefPath) {
-            $lines = @(Invoke-GitRepo $Repository 'show' "${baseBranch}:$briefPath")
+            $lines = @(Get-GitObjectLines -Repository $Repository -Object "${baseBranch}:$briefPath")
             $vote = Get-BriefBaseVoteFromLines -Lines $lines
             if ($null -ne $vote) {
                 [void]$votes.Add([pscustomobject]@{ value = $vote; place = $baseBranch })
@@ -502,20 +701,22 @@ function New-FeatureListRow {
         [string]$Repository,
         [string]$Name,
         [object]$Feature,
-        [string]$Stage
+        [string]$Stage,
+        $HeadNames = $null,
+        $MainCommits = $null
     )
     $base = Get-FeatureBase -Feature $Feature
     $shippedToMain = $false
     $sha = Get-SignedOffSha $Feature
     if ($null -ne $sha) {
-        $shippedToMain = Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main'
+        $shippedToMain = Test-ListedAncestor -Repository $Repository -Ancestor $sha -Descendant 'main' -MainCommits $MainCommits
     }
     return [pscustomobject]@{
         name          = $Name
         stage         = $Stage
         base          = $base
         shippedToMain = [bool]$shippedToMain
-        baseExists    = [bool](Test-HeadRefExists $Repository $base)
+        baseExists    = [bool](Test-ListedHead $Repository $base $HeadNames)
     }
 }
 
@@ -523,23 +724,25 @@ function Get-EffectiveStage {
     param(
         [string]$Repository,
         [string]$BranchName,
-        [object]$Feature
+        [object]$Feature,
+        $HeadNames = $null,
+        $MainCommits = $null
     )
     if (-not $Feature) { return $null }
     $stored = [string]$Feature.stage
     if ($stored -eq 'abandoned') { return 'abandoned' }
     $base = Get-FeatureBase -Feature $Feature
     # A feature based on main cannot be done until refs/heads/main exists.
-    if ($base -ceq 'main' -and -not (Test-HeadRefExists $Repository 'main')) { return $stored }
+    if ($base -ceq 'main' -and -not (Test-ListedHead $Repository 'main' $HeadNames)) { return $stored }
     $signed = Test-FeatureSignedOff $Feature
-    if (-not (Test-HeadRefExists $Repository "feature/$BranchName")) {
+    if (-not (Test-ListedHead $Repository "feature/$BranchName" $HeadNames)) {
         if ($signed) { return 'done' }
         return $null
     }
-    if (-not (Test-HeadRefExists $Repository $base)) {
+    if (-not (Test-ListedHead $Repository $base $HeadNames)) {
         if ($signed) {
             $sha = Get-SignedOffSha $Feature
-            if ($null -ne $sha -and (Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main')) {
+            if ($null -ne $sha -and (Test-ListedAncestor -Repository $Repository -Ancestor $sha -Descendant 'main' -MainCommits $MainCommits)) {
                 return 'done'
             }
             return 'base-missing'
@@ -552,22 +755,34 @@ function Get-EffectiveStage {
     return $stored
 }
 
-function Get-FeatureList([string]$Repository) {
+function Get-FeatureList {
+    param(
+        [string]$Repository,
+        [string[]]$RecordedBases
+    )
+    Enter-GitCatFileScope
+    try {
     $result = [System.Collections.Generic.List[object]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $headNames = Get-HeadNameSet $Repository
+    $mainCommits = Get-ReachableCommitSet $Repository 'main'
 
     foreach ($n in @(Get-FeatureBranchNames $Repository)) {
         if ($n -isnot [string] -or [string]::IsNullOrWhiteSpace($n)) { continue }
         $feat = Get-FeatureJsonFromRef $Repository "feature/$n" $n
         if (-not $feat) { continue }
-        $eff = Get-EffectiveStage $Repository $n $feat
+        $eff = Get-EffectiveStage $Repository $n $feat $headNames $mainCommits
         if ($null -eq $eff) { continue }
-        [void]$result.Add((New-FeatureListRow $Repository $n $feat $eff))
+        [void]$result.Add((New-FeatureListRow $Repository $n $feat $eff $headNames $mainCommits))
         [void]$seen.Add($n)
     }
 
     # -NoEnumerate returns the name array as one object; assign before unwrapping.
-    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    if ($PSBoundParameters.ContainsKey('RecordedBases')) {
+        $recordedBases = $RecordedBases
+    } else {
+        $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    }
     foreach ($baseName in @($recordedBases)) {
         if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
         $fromBase = [System.Collections.Generic.List[object]]::new()
@@ -580,9 +795,9 @@ function Get-FeatureList([string]$Repository) {
             if ($recordBase -cne $baseName) { continue }
             if ([string]$feat.stage -ceq 'abandoned') { continue }
             if (-not (Test-FeatureSignedOff $feat)) { continue }
-            $eff = Get-EffectiveStage $Repository $n $feat
+            $eff = Get-EffectiveStage $Repository $n $feat $headNames $mainCommits
             if ($null -eq $eff) { continue }
-            [void]$fromBase.Add((New-FeatureListRow $Repository $n $feat $eff))
+            [void]$fromBase.Add((New-FeatureListRow $Repository $n $feat $eff $headNames $mainCommits))
             [void]$seen.Add($n)
         }
         foreach ($row in @($fromBase | Sort-Object { $_.name })) {
@@ -591,7 +806,7 @@ function Get-FeatureList([string]$Repository) {
         }
     }
 
-    if (Test-HeadRefExists $Repository 'main') {
+    if (Test-ListedHead $Repository 'main' $headNames) {
         $fromMain = [System.Collections.Generic.List[object]]::new()
         foreach ($n in @(Get-FeatureJsonNames $Repository 'main')) {
             if ($n -isnot [string] -or -not (Test-FeatureName $n)) { continue }
@@ -602,9 +817,9 @@ function Get-FeatureList([string]$Repository) {
             if (-not $feat.PSObject.Properties['gates']) { continue }
             if ([string]$feat.stage -eq 'abandoned') { continue }
             if (-not $feat.gates.PSObject.Properties['signed-off']) { continue }
-            $eff = Get-EffectiveStage $Repository $n $feat
+            $eff = Get-EffectiveStage $Repository $n $feat $headNames $mainCommits
             if ($null -eq $eff) { continue }
-            [void]$fromMain.Add((New-FeatureListRow $Repository $n $feat $eff))
+            [void]$fromMain.Add((New-FeatureListRow $Repository $n $feat $eff $headNames $mainCommits))
             [void]$seen.Add($n)
         }
         foreach ($row in @($fromMain | Sort-Object { $_.name })) {
@@ -614,6 +829,9 @@ function Get-FeatureList([string]$Repository) {
     }
 
     return $result.ToArray()
+    } finally {
+        Exit-GitCatFileScope
+    }
 }
 
 function Get-InProgressFeatures([string]$Repository) {

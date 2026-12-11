@@ -1190,6 +1190,20 @@ Describe 'WorkGuard base list' {
     }
 }
 
+Describe 'WorkGuard cat-file reader' {
+    It 'reads feature.json through one cat-file batch and reports a missing path as null' {
+        $repo = New-TestRepo
+        $sha = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Add-WorkGuardFeatureCommit -Repo $repo -Name 'batch' -Stage 'signoff' -SignedOffSha $sha
+        $first = Get-FeatureJsonFromRef $repo 'main' 'batch'
+        $second = Get-FeatureJsonFromRef $repo 'main' 'batch'
+        $first.name | Should -Be 'batch'
+        $second.stage | Should -Be 'signoff'
+        $second.gates.'signed-off'.sha | Should -Be $sha
+        Get-FeatureJsonFromRef $repo 'main' 'missing' | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'WorkGuard temp worktrees' {
     BeforeAll {
         function script:Get-UnusedPid {

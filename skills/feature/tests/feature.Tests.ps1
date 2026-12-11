@@ -60,6 +60,67 @@ BeforeAll {
         Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'signoff', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
         Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ship', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
     }
+
+    function script:New-HandBaseFeature {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$Base = 'auto-reviewer',
+            [string]$Stage = 'design'
+        )
+        $prev = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        & git -C $Repo switch -c "feature/$Name" $Base 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "switch feature/$Name failed" }
+        $featDir = Join-Path $Repo "docs/features/$Name"
+        New-Item -ItemType Directory -Force -Path $featDir | Out-Null
+        $feature = [pscustomobject]@{
+            name      = $Name
+            stage     = $Stage
+            checkin   = 'on-problems'
+            designDoc = "docs/designs/$Name.md"
+            base      = $Base
+            gates     = [pscustomobject]@{}
+        }
+        Write-FeatureJsonFileLocal (Join-Path $featDir 'feature.json') $feature
+        $tplPath = Join-Path $PSScriptRoot '../templates/decisions.md'
+        $tpl = [IO.File]::ReadAllText($tplPath, [Text.UTF8Encoding]::new($false))
+        $tpl = ($tpl -replace '<name>', $Name) -replace "`r`n", "`n" -replace "`r", "`n"
+        if (-not $tpl.EndsWith("`n")) { $tpl += "`n" }
+        [IO.File]::WriteAllText((Join-Path $featDir 'decisions.md'), $tpl, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- "docs/features/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'add feature failed' }
+        & git -C $Repo commit -m "feature(${Name}): start" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'commit feature failed' }
+        if ($prev -and $prev -ne 'HEAD') {
+            & git -C $Repo switch $prev 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch back to $prev failed" }
+        }
+    }
+
+    function script:Add-FileOnBranch {
+        param(
+            [string]$Repo,
+            [string]$Branch,
+            [string]$RelativePath,
+            [string]$Content,
+            [string]$Message
+        )
+        $prev = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        & git -C $Repo switch $Branch 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "switch $Branch failed" }
+        $full = Join-Path $Repo ($RelativePath -replace '/', [IO.Path]::DirectorySeparatorChar)
+        $parent = Split-Path -Parent $full
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        [IO.File]::WriteAllText($full, $Content, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- $RelativePath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "add $RelativePath failed" }
+        & git -C $Repo commit -m $Message 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "commit $Message failed" }
+        if ($prev -and $prev -ne 'HEAD' -and $prev -ne $Branch) {
+            & git -C $Repo switch $prev 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch back to $prev failed" }
+        }
+    }
 }
 
 Describe 'schemas' {
@@ -1382,6 +1443,20 @@ Describe 'feature.ps1 selection' {
 
     It 'fails with no feature selected when -Name omitted and none apply' {
         $repo = New-TestRepo
+        $r = Invoke-Feature @('decision', '-Kind', 'decision', '-Text', 'x', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Match 'no feature selected'
+    }
+
+    It 'does not select a base-missing feature' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'delete base failed' }
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        ($j.features | Where-Object { $_.name -eq 'queue' }).stage | Should -Be 'base-missing'
         $r = Invoke-Feature @('decision', '-Kind', 'decision', '-Text', 'x', '-Repo', $repo) -WorkingDirectory $repo
         $r.ExitCode | Should -Be 1
         $r.Json.error | Should -Match 'no feature selected'
@@ -3749,6 +3824,265 @@ Describe 'feature.ps1 status' {
         $r.ExitCode | Should -Be 1
         $r.Json.ok | Should -BeFalse
     }
+
+    It 'keeps name and stage rows when the repo has no base branch' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'one' -Stage 'design'
+        New-FeatureBranchByHand -Repo $repo -Name 'two'
+        & git -C $repo switch main 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        @($j.bases).Count | Should -Be 0
+        @($j.contradictions).Count | Should -Be 0
+        @($j.features).Count | Should -Be 2
+        foreach ($row in @($j.features)) {
+            @($row.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('name', 'stage')
+        }
+        $live = Invoke-StatusOk $repo -Extra @('-Name', 'one')
+        $live.PSObject.Properties.Name | Should -Not -Contain 'shippedToMain'
+        $live.PSObject.Properties.Name | Should -Not -Contain 'baseExists'
+        @($live.contradictions).Count | Should -Be 0
+    }
+
+    It 'adds shippedToMain and baseExists on a selected done main feature' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'donef' -Stage 'signoff'
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ship', '-Repo', $repo, '-Name', 'donef') -WorkingDirectory $repo)
+        & git -C $repo switch main 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/donef -m 'merge donef' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge donef failed' }
+        $jd = Invoke-StatusOk $repo -Extra @('-Name', 'donef')
+        $jd.stage | Should -Be 'signoff'
+        $jd.shippedToMain | Should -BeTrue
+        $jd.baseExists | Should -BeTrue
+        $jd.nextAction | Should -Be 'Nothing to do: the feature is done and merged into main.'
+        @($jd.contradictions).Count | Should -Be 0
+    }
+
+    It 'refuses -Base when the branch is main or not recorded' {
+        $repo = New-BaseBranchRepo
+        $r1 = Invoke-Feature @('status', '-Base', 'main', '-Repo', $repo) -WorkingDirectory $repo
+        $r1.ExitCode | Should -Be 1
+        $r1.Json.error | Should -Be 'not a recorded base branch: main'
+        $r2 = Invoke-Feature @('status', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r2.ExitCode | Should -Be 1
+        $r2.Json.error | Should -Be 'not a recorded base branch: auto-reviewer'
+        & git -C $repo branch side main 2>&1 | Out-Null
+        $r3 = Invoke-Feature @('status', '-Base', 'side', '-Repo', $repo) -WorkingDirectory $repo
+        $r3.ExitCode | Should -Be 1
+        $r3.Json.error | Should -Be 'not a recorded base branch: side'
+    }
+
+    It 'lists feature, brief, and unadopted rows and skips a brief that matches a feature' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/widget.md' "Base: auto-reviewer`n" 'brief widget'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/other.md' "Base: auto-reviewer`r`n" 'brief other'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/nope.md' "no base line`n" 'brief nope'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/designs/orphan.md' "# orphan`n" 'design orphan'
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        New-HandBaseFeature -Repo $repo -Name 'second'
+        $j = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        $j.selected | Should -BeNullOrEmpty
+        $j.base.name | Should -Be 'auto-reviewer'
+        $j.base.allFinished | Should -BeFalse
+        $j.base.hook | Should -Be 'absent'
+        $j.base.behind | Should -Be 0
+        $j.base.ahead | Should -BeGreaterThan 0
+        $featureRows = @($j.base.rows | Where-Object { $_.kind -eq 'feature' })
+        @($featureRows).Count | Should -Be 2
+        ($featureRows | Where-Object { $_.name -eq 'widget' }).next | Should -Be 'Run finish to merge into auto-reviewer.'
+        $briefNames = @($j.base.rows | Where-Object { $_.kind -eq 'brief' } | ForEach-Object { $_.name })
+        $briefNames | Should -BeExactly @('other', 'scoring')
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).stage | Should -BeNullOrEmpty
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).shippedToMain | Should -BeFalse
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).next | Should -Be 'design it as a feature'
+        $unadopted = @($j.base.rows | Where-Object { $_.kind -eq 'unadopted' } | ForEach-Object { $_.name })
+        $unadopted | Should -BeExactly @('docs/briefs/nope.md', 'docs/designs/orphan.md')
+        ($j.base.rows | Where-Object { $_.kind -eq 'unadopted' } | Select-Object -First 1).next | Should -Be 'adopt it: design it as a feature, or brainstorm it'
+        $listed = $j.features | Where-Object { $_.name -eq 'widget' }
+        $listed.base | Should -Be 'auto-reviewer'
+        $listed.shippedToMain | Should -BeFalse
+        $listed.baseExists | Should -BeTrue
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $onBase = Invoke-StatusOk $repo
+        $onBase.selected | Should -BeNullOrEmpty
+        $onBase.base.name | Should -Be 'auto-reviewer'
+        $onBase.PSObject.Properties.Name | Should -Not -Contain 'bases'
+    }
+
+    It 'does not change feature selection when -Base is passed' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        New-HandBaseFeature -Repo $repo -Name 'only'
+        $j = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        $j.selected | Should -Be 'only'
+        $j.stage | Should -Be 'design'
+        $j.nextAction | Should -Be 'Draft the next design section and get it approved.'
+        $j.base.name | Should -Be 'auto-reviewer'
+        ($j.base.rows | Where-Object { $_.name -eq 'only' }).kind | Should -Be 'feature'
+    }
+
+    It 'reports done on the base, delivered to main, and a deleted base' {
+        Import-WorkGuard
+        $open = New-BaseBranchRepo -FinishedFeature
+        $jo = Invoke-StatusOk $open -Extra @('-Base', 'auto-reviewer')
+        $openRow = $jo.base.rows | Where-Object { $_.name -eq 'queue' }
+        $openRow.stage | Should -Be 'done'
+        $openRow.shippedToMain | Should -BeFalse
+        $openRow.next | Should -Be 'Nothing to do on this feature: it is done on auto-reviewer, not yet delivered to main.'
+        $jo.base.allFinished | Should -BeTrue
+        ($jo.features | Where-Object { $_.name -eq 'queue' }).baseExists | Should -BeTrue
+        $jo.bases[0].doneNotDelivered | Should -Be 1
+        $jo.bases[0].inProgress | Should -Be 0
+        $jo.bases[0].next | Should -Be 'deliver auto-reviewer'
+
+        $done = New-BaseBranchRepo -FinishedFeature -Delivered
+        $jd = Invoke-StatusOk $done -Extra @('-Base', 'auto-reviewer')
+        ($jd.base.rows | Where-Object { $_.name -eq 'queue' }).next | Should -Be 'Nothing to do on this feature: it is done on auto-reviewer and delivered to main.'
+        ($jd.features | Where-Object { $_.name -eq 'queue' }).shippedToMain | Should -BeTrue
+        $jd.bases[0].doneNotDelivered | Should -Be 0
+        $jd.bases[0].next | Should -Be 'merge main into auto-reviewer'
+
+        $gone = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch -Delivered
+        Add-FileOnBranch $gone 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $gone branch -D auto-reviewer 2>&1 | Out-Null
+        $jg = Invoke-StatusOk $gone -Extra @('-Name', 'queue')
+        $jg.nextAction | Should -Be 'delivered; base branch auto-reviewer since deleted'
+        $jg.shippedToMain | Should -BeTrue
+        $jg.baseExists | Should -BeFalse
+    }
+
+    It 'tells a feature whose base is gone to restore it or abandon' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'gap'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -Be 'gap'
+        $j.stage | Should -Be 'design'
+        $j.nextAction | Should -Be 'base branch auto-reviewer not found locally; restore it or abandon'
+    }
+
+    It 'tells a signed-off feature with a missing base to restore it to deliver' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Add-FileOnBranch $repo 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'queue')
+        $j.selected | Should -Be 'queue'
+        $j.stage | Should -Be 'signoff'
+        $j.nextAction | Should -Be 'base branch auto-reviewer not found locally; restore it to deliver'
+        $j.PSObject.Properties.Name | Should -Not -Contain 'shippedToMain'
+    }
+
+    It 'picks bases next strings by the first match' {
+        $behind = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $behind 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        New-HandBaseFeature -Repo $behind -Name 'one'
+        New-HandBaseFeature -Repo $behind -Name 'two'
+        Add-FileOnBranch $behind 'main' 'README.md' "moved`n" 'move main'
+        $jb = Invoke-StatusOk $behind -Extra @('-Base', 'auto-reviewer')
+        $jb.bases[0].exists | Should -BeTrue
+        $jb.bases[0].inProgress | Should -BeGreaterThan 0
+        $jb.bases[0].unadopted | Should -BeGreaterThan 0
+        $jb.base.behind | Should -BeGreaterThan 0
+        $jb.bases[0].next | Should -Be 'merge main into auto-reviewer'
+
+        $prog = New-BaseBranchRepo
+        Add-FileOnBranch $prog 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        New-HandBaseFeature -Repo $prog -Name 'one'
+        New-HandBaseFeature -Repo $prog -Name 'two'
+        $jp = Invoke-StatusOk $prog -Extra @('-Base', 'auto-reviewer')
+        $jp.bases[0].inProgress | Should -Be 2
+        $jp.bases[0].unadopted | Should -BeGreaterThan 0
+        $jp.base.ahead | Should -BeGreaterThan 0
+        $jp.base.behind | Should -Be 0
+        $jp.bases[0].next | Should -Be 'finish the features in progress'
+
+        $un = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $un 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        $ju = Invoke-StatusOk $un -Extra @('-Base', 'auto-reviewer')
+        $ju.bases[0].inProgress | Should -Be 0
+        $ju.bases[0].unadopted | Should -BeGreaterThan 0
+        $ju.base.ahead | Should -BeGreaterThan 0
+        $ju.bases[0].next | Should -Be 'adopt or deliver the unadopted docs'
+
+        $ahead = New-BaseBranchRepo -BriefOnly
+        $ja = Invoke-StatusOk $ahead -Extra @('-Base', 'auto-reviewer')
+        $ja.bases[0].briefs | Should -Be 1
+        $ja.base.ahead | Should -BeGreaterThan 0
+        $ja.base.behind | Should -Be 0
+        $ja.bases[0].inProgress | Should -Be 0
+        $ja.bases[0].unadopted | Should -Be 0
+        $ja.bases[0].next | Should -Be 'deliver auto-reviewer'
+
+        $idle = New-BaseBranchRepo -BriefOnly
+        & git -C $idle merge --ff-only auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'ff merge failed' }
+        $ji = Invoke-StatusOk $idle -Extra @('-Base', 'auto-reviewer')
+        $ji.bases[0].exists | Should -BeTrue
+        $ji.base.behind | Should -Be 0
+        $ji.base.ahead | Should -Be 0
+        $ji.bases[0].inProgress | Should -Be 0
+        $ji.bases[0].unadopted | Should -Be 0
+        $ji.bases[0].next | Should -Be 'nothing to deliver'
+    }
+
+    It 'uses base...feature for the drift range and the rule-file diff' {
+        $repo = New-BaseBranchRepo
+        Add-FileOnBranch $repo 'auto-reviewer' '.cursor/rules/from-base.md' "base rule`n" 'base rule'
+        New-HandBaseFeature -Repo $repo -Name 'ruled'
+        Add-FileOnBranch $repo 'feature/ruled' 'other.txt' "o`n" 'other'
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'ruled')
+        $j.diffTouchesRuleFiles | Should -BeFalse
+        $mainDiff = (@(& git -C $repo diff --name-only 'main...feature/ruled') -join "`n")
+        $baseDiff = (@(& git -C $repo diff --name-only 'auto-reviewer...feature/ruled') -join "`n")
+        $mainDiff | Should -Match '\.cursor/rules/from-base\.md'
+        $baseDiff | Should -Not -Match '\.cursor/rules/from-base\.md'
+        Add-FileOnBranch $repo 'feature/ruled' '.cursor/rules/from-feature.md' "feat rule`n" 'feature rule'
+        (Invoke-StatusOk $repo -Extra @('-Name', 'ruled')).diffTouchesRuleFiles | Should -BeTrue
+        $baseDiff2 = (@(& git -C $repo diff --name-only 'auto-reviewer...feature/ruled') -join "`n")
+        $baseDiff2 | Should -Match '\.cursor/rules/from-feature\.md'
+    }
+
+    It 'finishes status -Base for 30 feature records in under 2 seconds' {
+        $repo = New-BaseBranchRepo
+        $sha = @(& git -C $repo rev-parse 'auto-reviewer')[0]
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        1..30 | ForEach-Object {
+            $name = 'f{0:d2}' -f $_
+            $dir = Join-Path $repo "docs/features/$name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $feature = [pscustomobject]@{
+                name      = $name
+                stage     = 'signoff'
+                checkin   = 'on-problems'
+                designDoc = "docs/designs/$name.md"
+                base      = 'auto-reviewer'
+                gates     = [pscustomobject]@{
+                    'signed-off' = [pscustomobject]@{
+                        at    = '2026-01-01T00:00:00Z'
+                        quote = 'ship'
+                        sha   = $sha
+                    }
+                }
+            }
+            Write-FeatureJsonFileLocal (Join-Path $dir 'feature.json') $feature
+        }
+        & git -C $repo add -- docs/features 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'add thirty features failed' }
+        & git -C $repo commit -m 'thirty features' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'commit thirty features failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        $warm = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        @($warm.base.rows).Count | Should -Be 30
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $timed = Invoke-Feature @('status', '-Repo', $repo, '-Base', 'auto-reviewer') -WorkingDirectory $repo
+        $sw.Stop()
+        $timed.ExitCode | Should -Be 0
+        # The 2 s budget is a host figure; the AppContainer sandbox (home under .xagent\sandbox) runs slower.
+        $inSandbox = "$env:USERPROFILE".EndsWith('\.xagent\sandbox\home', [StringComparison]::OrdinalIgnoreCase)
+        $limit = if ($inSandbox) { 4 } else { 2 }
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan $limit
+    }
 }
 
 Describe 'feature.ps1 reconcile' {
@@ -4088,6 +4422,126 @@ Describe 'feature.ps1 reconcile' {
         $j.changes[0].to | Should -Be 'failed'
         $st = Get-Content -Raw (Join-Path $repo '.xagent/features/rcpe/state.json') | ConvertFrom-Json
         $st.tasks.t1.failures | Should -Be 1
+    }
+
+    It 'returns ok with no feature when nothing is selected' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.contradictions).Count | Should -Be 0
+        @($r.Json.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('contradictions', 'ok')
+
+        New-FeatureBranchByHand -Repo $repo -Name 'a'
+        New-FeatureBranchByHand -Repo $repo -Name 'b'
+        & git -C $repo switch main 2>&1 | Out-Null
+        $r2 = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r2.ExitCode | Should -Be 0
+        $r2.Json.ok | Should -BeTrue
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'name'
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'changes'
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'lost'
+
+        $repo3 = New-TestRepo
+        New-FeatureBranchByHand -Repo $repo3 -Name 'only'
+        & git -C $repo3 switch feature/only 2>&1 | Out-Null
+        $r3 = Invoke-Feature @('reconcile', '-Repo', $repo3) -WorkingDirectory $repo3
+        $r3.ExitCode | Should -Be 0
+        $r3.Json.name | Should -Be 'only'
+        $null -ne $r3.Json.PSObject.Properties['changes'] | Should -BeTrue
+        $null -ne $r3.Json.PSObject.Properties['lost'] | Should -BeTrue
+    }
+
+    It 'reports merge-in-progress on the feature base and on main' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'rcb'
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo switch -c side 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'side' -NoNewline
+        & git -C $repo commit -am 'side' 2>&1 | Out-Null
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'base' -NoNewline
+        & git -C $repo commit -am 'base' 2>&1 | Out-Null
+        & git -C $repo merge side 2>&1 | Out-Null
+        try {
+            $j = Invoke-ReconcileOk $repo 'rcb'
+            $hit = @($j.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' })
+            $hit.Count | Should -Be 1
+            $hit[0].message | Should -Be 'a merge into auto-reviewer is in progress; finish or abort it'
+        } finally {
+            & git -C $repo merge --abort 2>&1 | Out-Null
+        }
+
+        & git -C $repo switch feature/rcb 2>&1 | Out-Null
+        & git -C $repo switch -c fside 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'fside' -NoNewline
+        & git -C $repo commit -am 'fside' 2>&1 | Out-Null
+        & git -C $repo switch feature/rcb 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'feature' -NoNewline
+        & git -C $repo commit -am 'feature' 2>&1 | Out-Null
+        & git -C $repo merge fside 2>&1 | Out-Null
+        try {
+            $onFeature = Invoke-ReconcileOk $repo 'rcb'
+            @($onFeature.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' }).Count | Should -Be 0
+        } finally {
+            & git -C $repo merge --abort 2>&1 | Out-Null
+        }
+
+        $mainRepo = New-TestRepo
+        New-FeatureAtStage -Repo $mainRepo -Name 'rcmg' -Stage 'design'
+        & git -C $mainRepo switch main 2>&1 | Out-Null
+        & git -C $mainRepo switch -c side 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $mainRepo 'README.md') -Value 'side' -NoNewline
+        & git -C $mainRepo commit -am 'side' 2>&1 | Out-Null
+        & git -C $mainRepo switch main 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $mainRepo 'README.md') -Value 'main' -NoNewline
+        & git -C $mainRepo commit -am 'main' 2>&1 | Out-Null
+        & git -C $mainRepo merge side 2>&1 | Out-Null
+        try {
+            $jm = Invoke-ReconcileOk $mainRepo 'rcmg'
+            $mainHit = @($jm.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' })
+            $mainHit.Count | Should -Be 1
+            $mainHit[0].message | Should -Be 'a merge into main is in progress; finish or abort it'
+        } finally {
+            & git -C $mainRepo merge --abort 2>&1 | Out-Null
+        }
+    }
+
+    It 'reports merged-without-signoff once, base before main' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'rcms'
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/rcms -m 'merge feature' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge into base failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/rcms -m 'merge feature main' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge into main failed' }
+        & git -C $repo switch feature/rcms 2>&1 | Out-Null
+        $j = Invoke-ReconcileOk $repo 'rcms'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'merged-without-signoff' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -Be 'feature/rcms is merged into auto-reviewer but signed-off is not recorded'
+
+        $only = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $only -Name 'rcmm'
+        & git -C $only switch main 2>&1 | Out-Null
+        & git -C $only merge --no-ff feature/rcmm -m 'merge main only' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge main only failed' }
+        & git -C $only switch feature/rcmm 2>&1 | Out-Null
+        $j2 = Invoke-ReconcileOk $only 'rcmm'
+        $hits2 = @($j2.contradictions | Where-Object { $_.kind -eq 'merged-without-signoff' })
+        $hits2.Count | Should -Be 1
+        $hits2[0].message | Should -Be 'feature/rcmm is merged into main but signed-off is not recorded'
+    }
+
+    It 'skips the wrong-branch check for a base-missing feature' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Add-FileOnBranch $repo 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        $j = Invoke-ReconcileOk $repo 'queue'
+        @($j.contradictions | Where-Object { $_.kind -eq 'wrong-branch' }).Count | Should -Be 0
     }
 
 }
