@@ -1588,6 +1588,10 @@ function Test-PathHasUncommittedChanges {
     & git -C $Repository diff --cached --quiet -- $RelativePath 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 1) { return $true }
     if ($LASTEXITCODE -ne 0) { throw "git diff --cached --quiet -- ${RelativePath}" }
+    # An untracked (or ignored) file at the path is the user's work too: never overwrite it.
+    $extra = @(& git -C $Repository status --porcelain --ignored --untracked-files=all -- $RelativePath 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "git status --porcelain -- ${RelativePath}" }
+    if (@($extra | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }).Count -gt 0) { return $true }
     return $false
 }
 

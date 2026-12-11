@@ -1410,6 +1410,19 @@ Describe 'WorkGuard add files' {
         @(& git -C $repo diff --cached --name-only) | Should -Contain 'docs/briefs/a.md'
     }
 
+    It 'refuses an untracked file at the path on the current checkout' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'b.md'), "mine`n", [Text.UTF8Encoding]::new($false))
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-Payload "brief`n"
+        $err = Get-ThrownMessage { Add-FilesToBranch -Repository $repo -Branch 'main' -Path 'docs/briefs/b.md' -From $from -Message 'add b' }
+        $err | Should -Be 'docs/briefs/b.md has uncommitted changes'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+        [IO.File]::ReadAllText((Join-Path $dir 'b.md')) | Should -Be "mine`n"
+    }
+
     It 'refuses when the branch is checked out in another worktree' {
         $repo = New-TestRepo
         & git -C $repo branch topic 2>&1 | Out-Null

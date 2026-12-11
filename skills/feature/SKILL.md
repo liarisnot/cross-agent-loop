@@ -187,7 +187,7 @@ After steps 1–4, handle these rows here. The others load the stage file in ste
 Check these in order:
 
 1. The feature named in the request. Pass it as `-Name` on `feature.ps1 status`. The name matches `^[a-z0-9][a-z0-9-]{0,30}$`.
-2. The feature whose branch is checked out in the session's current folder, unless that feature is `done` or `abandoned`. `feature.ps1 status` applies this when `-Name` is omitted and `-Cwd` is the session's folder.
+2. The feature whose branch is checked out in the session's current folder, unless that feature is `done`, `abandoned` or `base-missing`. `feature.ps1 status` applies this when `-Name` is omitted and `-Cwd` is the session's folder.
 3. The only feature in progress, if there is exactly one. `feature.ps1 status` applies this when `-Name` is omitted. A feature is in progress unless it is `done`, `abandoned` or `base-missing`. `done` is derived (**signed-off** is recorded and `feature/<name>` is an ancestor of its base branch; `main` when the record has no `base`) and is never stored.
 4. Otherwise, ask the user.
 

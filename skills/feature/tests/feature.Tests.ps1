@@ -1105,6 +1105,16 @@ Describe 'feature.ps1 hook install' {
         $text.Contains($skillDir) | Should -BeTrue
     }
 
+    It 'status reports an older marker as absent, not foreign' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $path = Get-TestPrePushPath $repo
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+        [IO.File]::WriteAllText($path, "#!/bin/sh`n# xagent-pre-push v0`n", [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Feature @('status', '-Repo', $repo, '-Base', 'auto-reviewer') -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base.hook | Should -Be 'absent'
+    }
+
     It 'does not replace a foreign hook' {
         $repo = New-BaseBranchRepo
         $path = Get-TestPrePushPath $repo

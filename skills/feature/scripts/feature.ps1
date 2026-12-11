@@ -1329,8 +1329,7 @@ function Test-OtherFeatureNamesBase {
         if ($featureName -isnot [string] -or [string]::IsNullOrWhiteSpace($featureName)) { continue }
         $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
         if ($null -eq $feat) { continue }
-        $prop = $feat.PSObject.Properties['base']
-        if ($null -ne $prop -and [string]$prop.Value -ceq $BaseName) { return $true }
+        if ((Get-FeatureBase -Feature $feat) -ceq $BaseName) { return $true }
     }
     $recordedBases = Get-RecordedBaseBranches -Repository $Repository
     foreach ($ref in @($recordedBases)) {
@@ -1340,8 +1339,7 @@ function Test-OtherFeatureNamesBase {
             if ($path -isnot [string] -or $path -notmatch '^docs/features/([^/]+)/feature\.json$') { continue }
             $feat = Get-FeatureJsonFromRef $Repository $ref $Matches[1]
             if ($null -eq $feat) { continue }
-            $prop = $feat.PSObject.Properties['base']
-            if ($null -ne $prop -and [string]$prop.Value -ceq $BaseName) { return $true }
+            if ((Get-FeatureBase -Feature $feat) -ceq $BaseName) { return $true }
         }
     }
     return $false
@@ -1404,7 +1402,8 @@ function Get-PrePushHookKind {
 function Get-PrePushHookState {
     param([string]$Repository)
     $kind = Get-PrePushHookKind $Repository
-    if ($kind -eq 'older') { return 'foreign' }
+    # An older xagent marker is replaced on the next install, so it reads as absent, not foreign.
+    if ($kind -eq 'older') { return 'absent' }
     return $kind
 }
 
