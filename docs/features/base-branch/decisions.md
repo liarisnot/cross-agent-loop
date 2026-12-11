@@ -55,3 +55,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-11T08:27:32Z [decision] full suite: reused phase 5 sandbox run at ee50008 (feature and light-cycle, 779 passed; only feature records changed since) plus the delegate suite on the host at 9d6e9d0 (341 passed) and hooks.Tests.ps1 on the host (6 passed)
 - 2026-12-11T08:32:15Z [fix-up] sign-off drift: 3 files, 12 lines - commit-file refuses an untracked file at the path; older hook marker reads absent; Test-OtherFeatureNamesBase uses Get-FeatureBase; SKILL.md rule 2 skips base-missing; plus 2 tests. Kept as built: BeforeUpdateRef test hook, AdoptReview's direct git commit, brainstorm gap-check wording
 - 2026-12-11T09:06:50Z [decision] full suite after drift fixes: feature and light-cycle in the sandbox at 5c5d734, 781 passed; hooks.Tests.ps1 on the host 6 passed; delegate suite unchanged since its host run (341 passed)
+- 2026-12-11T09:33:44Z [gate] signed-off: "yes, sign off"
