@@ -38,6 +38,7 @@ Describe 'routing fire' {
         @{ Phrase = 'light cycle for X'; Owner = 'light-cycle' }
         @{ Phrase = 'design a feature for X'; Owner = 'feature' }
         @{ Phrase = "let's brainstorm X"; Owner = 'brainstorm' }
+        @{ Phrase = 'deliver <branch>'; Owner = 'feature' }
     )
 
     It 'has non-empty descriptions for fire index checks' {
@@ -64,6 +65,7 @@ Describe 'routing exclusions' {
         @{ Phrase = 'light cycle for X'; Owner = 'light-cycle' }
         @{ Phrase = 'design a feature for X'; Owner = 'feature' }
         @{ Phrase = "let's brainstorm X"; Owner = 'brainstorm' }
+        @{ Phrase = 'deliver <branch>'; Owner = 'feature' }
     )
 
     $exclusionCases = @(
@@ -167,8 +169,8 @@ Describe 'light-cycle texts' {
         }
     }
 
-    It 'SKILL.md documents checklist review on main' {
-        $script:SkillText | Should -Match '-Base main'
+    It 'SKILL.md documents checklist review on target' {
+        $script:SkillText | Should -Match '-Base <target>'
     }
 
     It 'SKILL.md documents worker and diff review on fix branch' {
