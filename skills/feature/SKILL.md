@@ -1,6 +1,6 @@
 ---
 name: feature
-description: "Use when the user asks to design, review, plan, build, continue, test, sign off, abandon or check the status of a feature in this repo. Examples: 'design a feature for X', 'let's design X', 'review the design', 'lock the design', 'plan it', 'plan the feature', 'approve the plan', 'build it', 'continue', 'check in every phase', 'test and sign off', 'sign off', 'where are we?', 'status', 'get a second opinion', 'convene a council', 'go back to the design', 'abandon this feature'. A sentence only mentioning a feature is not a request. 'plan it' for a feature never means Claude Code's plan mode. Do not fire on 'this feature is slow', 'what features does X have?', or 'add a feature flag'. Do not fire on 'let's brainstorm X' or 'brainstorm an idea for X' (that is the brainstorm skill), or on 'small fix: X' (that is the light-cycle skill)."
+description: "Use when the user asks to design, review, plan, build, continue, test, sign off, abandon, deliver, or check the status of a feature in this repo. Examples: 'design a feature for X', 'let's design X', 'review the design', 'lock the design', 'plan it', 'plan the feature', 'approve the plan', 'build it', 'continue', 'check in every phase', 'test and sign off', 'sign off', 'deliver <branch>', 'status on <branch>', 'adopt <file>', 'where are we?', 'status', 'get a second opinion', 'convene a council', 'go back to the design', 'abandon this feature'. A sentence only mentioning a feature is not a request. 'plan it' for a feature never means Claude Code's plan mode. Do not fire on 'this feature is slow', 'what features does X have?', or 'add a feature flag'. Do not fire on 'let's brainstorm X' or 'brainstorm an idea for X' (that is the brainstorm skill), or on 'small fix: X' (that is the light-cycle skill)."
 ---
 
 # feature
@@ -57,17 +57,27 @@ Run:
 feature.ps1 status -Repo <repo> -Cwd <current folder>
 ```
 
-If the user named a feature, pass that name too: `-Name <that name>`. Read `ok`, `selected`, `features`, `openCycles` (open light cycles: `name`, `phase`, `branch`), `warnings`, and, when a feature is selected, `stage`, `phase`, `checkin`, `branch`, `treeClean`, `tasks`, `waitingOn`, `reviewRuns`, `diffTouchesRuleFiles`, `tokens`, `lastDecisions` and `nextAction`. This call applies [Active feature selection](#active-feature-selection). If it fails, show `error` and stop.
+If the user named a feature, pass that name too: `-Name <that name>`. When the user asked for status on a base branch, also pass `-Base <that branch>`. Read `ok`, `selected`, `features`, `openCycles` (open light cycles: `name`, `phase`, `branch`), `warnings`, `contradictions`, `bases`, `base`, and, when a feature is selected, `stage`, `phase`, `checkin`, `branch`, `treeClean`, `tasks`, `waitingOn`, `reviewRuns`, `diffTouchesRuleFiles`, `tokens`, `lastDecisions`, `nextAction`, `shippedToMain` and `baseExists` when present. This call applies [Active feature selection](#active-feature-selection). If it fails, show `error` and stop.
 
 ### 3. Reconcile, or no feature
 
-If `selected` is `null`, skip `feature.ps1 reconcile`, then take the first match:
+If `selected` is `null`, run:
+
+```text
+feature.ps1 reconcile -Repo <repo>
+```
+
+Read `contradictions`. If `contradictions` is not empty, show them and stop. Contradictions change nothing. If the call fails, show `error` and stop.
+
+Then take the first match:
 
 0. If the request is to design a feature and `openCycles` is not empty, a light cycle blocks `new`: report each open cycle as the "a light cycle is open" rule in [Rules for every stage](#rules-for-every-stage) says, and stop. Ask nothing about the new feature first.
-1. If the request is to design a feature, read `stages/design.md` and follow it. It starts with `new`.
-2. If the request is only a status question, read `stages/status.md` and follow it.
-3. If `features` lists any feature whose stage is not `done` or `abandoned`, ask which one (by name, in plain words). Then run `feature.ps1 status -Repo <repo> -Name <that name>` and continue from this step.
-4. If none are in progress, say there is no feature in progress and offer to design one. Stop.
+1. If the request is to deliver a base branch, read `stages/deliver.md` and follow it.
+2. If the request is to design a feature, read `stages/design.md` and follow it. It starts with `new`.
+3. If the request is only a status question, read `stages/status.md` and follow it.
+4. If the request is to adopt a doc the user names, read `stages/design.md` ([Adopting an unadopted doc](stages/design.md#adopting-an-unadopted-doc)) and follow it.
+5. If `features` lists any feature whose stage is not `done`, `abandoned` or `base-missing`, ask which one (by name, in plain words). Then run `feature.ps1 status -Repo <repo> -Name <that name>` and continue from this step.
+6. If none are in progress, say there is no feature in progress and offer to design one. Stop.
 
 Otherwise run:
 
@@ -77,7 +87,7 @@ feature.ps1 reconcile -Repo <repo> -Name <name>
 
 Read `changes`, `contradictions` and `lost`. If `contradictions` is not empty, show them and stop. Contradictions change nothing. Do not guess the stage. If the call fails, show `error` and stop.
 
-A contradiction is: the feature branch is missing while the stage is not `done` or `abandoned`; local state says a task is merged but `feature/<name>` has no merge commit with the trailer `Xagent-Task: <id>`; or `feature/<name>` is an ancestor of `main` without **signed-off** recorded. These asks also stop you, and nothing changes: another branch is checked out while the feature is active (ask the user to switch back to `feature/<name>`); a merge is in progress on `main` (ask the user to finish or abort it).
+A contradiction is: the feature branch is missing while the stage is not `done`, `abandoned` or `base-missing`; local state says a task is merged but `feature/<name>` has no merge commit with the trailer `Xagent-Task: <id>`; or `feature/<name>` is an ancestor of its base branch without **signed-off** recorded (for a `main` feature, that base branch is `main`); or a recorded base branch has commits on `main` that no delivery covers (`undelivered-base`). These asks also stop you, and nothing changes: another branch is checked out while the feature is active (ask the user to switch back to `feature/<name>`); a merge is in progress on `main` or on the feature's base branch (ask the user to finish or abort it).
 
 If `lost` is not empty, report it. Those session ids were local only. The affected tasks resume from their last committed state.
 
@@ -100,11 +110,12 @@ Handle [Rows this router handles](#rows-this-router-handles) here. Otherwise rea
 | `plan` | `stages/plan.md` |
 | `build` | `stages/build.md` |
 | `signoff` | `stages/signoff.md` |
-| "where are we?", "status" | `stages/status.md` |
+| deliver a base branch | `stages/deliver.md` |
+| "where are we?", "status", status on a base branch | `stages/status.md` |
 
 ## Routing rules
 
-- Invoke this skill when the user asks to design, review, plan, build, continue, test, sign off or abandon a feature, or asks where a feature stands. A sentence that only mentions a feature is not a request. The "Must not fire" row of the entry-point table is not a request: stop, and do not start a feature.
+- Invoke this skill when the user asks to design, review, plan, build, continue, test, sign off, abandon or deliver a feature or base branch, adopt an unadopted doc, or asks where a feature or base branch stands. A sentence that only mentions a feature is not a request. The "Must not fire" row of the entry-point table is not a request: stop, and do not start a feature.
 - "Plan it" is not plan mode. It means this skill's plan stage. Do not call `EnterPlanMode` for it. If the user is already in plan mode, ask them to leave it (Shift+Tab) before any stage that writes files.
 - Move forward only when the user asks for the next stage, or says "continue" while the current stage is finished. Forward moves are one step at a time. A gate is required only where the stage table lists a gate to leave the current stage. If the request does not match the stage, say what stage the feature is in and what is needed first. Do not skip a stage.
 - Pass a gate only by an explicit approval of that gate. An unclear reply ("ok", "looks fine I guess") gets one confirming question that names the gate. Record the gate only after a clear yes.
@@ -124,11 +135,11 @@ build (phase 1..n) --> signoff --[GATE signed-off]--> done
 | `design-review` | goldfish findings resolved | **design-locked** |
 | `plan` | the plan imported and readiness-checked | **plan-approved** (also records the check-in mode) |
 | `build` | every task merged into `feature/<name>` and each phase's test passes | none (opt-in phase check-ins and problem stops pause it) |
-| `signoff` | full tests pass and the final check is shown | **signed-off**, followed by the merge into `main` |
+| `signoff` | full tests pass and the final check is shown | **signed-off**, followed by **finish** (merge into the feature's base branch) |
 
 Going back is allowed. Moving back to stage S clears S's own exit gate and every gate after it, so the next forward move needs that gate again. The `stage` command logs the move. Merged tasks stay merged and keep their ids. Rework after going back is new tasks with new ids. Removing merged code is itself a task, or a hand edit by the user.
 
-Abandoning is allowed from any stage. The branch and records are kept until the user deletes them. The checkout switches back to `main` only when the tree is clean.
+Abandoning is allowed from any stage. The branch and records are kept until the user deletes them. The checkout switches back to the feature's base branch when it exists locally and the tree is clean; otherwise it switches to `main` when the tree is clean, as today.
 
 ## Entry-point table
 
@@ -144,11 +155,14 @@ The phrases are examples. Also accept close paraphrases.
 | "build it", "continue" | `build` (`stages/build.md`), or resumes the current stage | — |
 | "check in every phase" / "stop checking in" | changes the check-in mode | — |
 | "test and sign off" | `signoff` (`stages/signoff.md`) | asks for **signed-off** |
-| "sign off" | records **signed-off**, then merges into `main` | — |
+| "sign off" | records **signed-off**, then **finish** merges into the feature's base branch | — |
+| "deliver <branch>" | `deliver` (`stages/deliver.md`) | — |
+| "status on <branch>" | `status` with `-Base` (`stages/status.md`, read-only) | — |
+| "adopt <file>" | adopt an unadopted doc (`stages/design.md`) | — |
 | "where are we?", "status" | `status` (`stages/status.md`, read-only) | — |
 | "get a second opinion on …", "convene a council" | council | — |
 | "go back to the design / plan" | moves back a stage | — |
-| "abandon this feature" | `abandoned`, switch back to `main` if clean | — |
+| "abandon this feature" | `abandoned`, switch to the feature's base branch when clean | — |
 | **Must not fire:** "this feature is slow", "what features does X have?", "add a feature flag", "let's brainstorm X", "brainstorm an idea for X" (that is the brainstorm skill), "small fix: X" (that is the light-cycle skill) | nothing | — |
 
 ### Rows this router handles
@@ -163,7 +177,7 @@ After steps 1–4, handle these rows here. The others load the stage file in ste
 | "check in every phase" / "stop checking in" | Run `feature.ps1 checkin -Repo <repo> -Name <name> -Mode every-phase`, or `-Mode on-problems`. Read `mode`. Confirm in one line. Any stage. |
 | "go back to the design" | Run `feature.ps1 stage -Repo <repo> -Name <name> -To design-review -Reason "<user words>"`. Read `from` and `to`. Then follow `stages/design-review.md`. |
 | "go back to the plan" | Run `feature.ps1 stage -Repo <repo> -Name <name> -To plan -Reason "<user words>"`. Read `from` and `to`. Then follow `stages/plan.md` (re-plan rules). |
-| "abandon this feature" | Confirm once, in plain words, that the feature will be abandoned (the branch and records are kept). On a clear yes, run `feature.ps1 stage -Repo <repo> -Name <name> -To abandoned -Reason "<user words>"`. Read `from` and `to`. Then run `git -C <repo> branch --show-current` and report whether the checkout switched to `main`. |
+| "abandon this feature" | Confirm once, in plain words, that the feature will be abandoned (the branch and records are kept). On a clear yes, run `feature.ps1 stage -Repo <repo> -Name <name> -To abandoned -Reason "<user words>"`. Read `from`, `to` and `checkout`. Report which branch the checkout is on (`checkout`). |
 | "get a second opinion on …", "convene a council" | In stage `build`, about a task: the build council in `stages/build.md`. Otherwise: [On-request and design/plan councils](#on-request-and-designplan-councils). |
 
 "build it" and "continue" resume the current stage file. Follow `stages/build.md` when the stage is `build`. Do not skip stages.
@@ -174,10 +188,12 @@ Check these in order:
 
 1. The feature named in the request. Pass it as `-Name` on `feature.ps1 status`. The name matches `^[a-z0-9][a-z0-9-]{0,30}$`.
 2. The feature whose branch is checked out in the session's current folder, unless that feature is `done` or `abandoned`. `feature.ps1 status` applies this when `-Name` is omitted and `-Cwd` is the session's folder.
-3. The only feature in progress, if there is exactly one. `feature.ps1 status` applies this when `-Name` is omitted. A feature is in progress unless it is `done` or `abandoned`. `done` is derived (the branch is an ancestor of `main` and **signed-off** is recorded) and is never stored.
+3. The only feature in progress, if there is exactly one. `feature.ps1 status` applies this when `-Name` is omitted. A feature is in progress unless it is `done`, `abandoned` or `base-missing`. `done` is derived (**signed-off** is recorded and `feature/<name>` is an ancestor of its base branch; `main` when the record has no `base`) and is never stored.
 4. Otherwise, ask the user.
 
-One feature is active, in the user's checkout. Local state is `<repo>/.xagent/features/<name>/`. Lasting records are committed on `feature/<name>` under `docs/features/<name>/`. The design doc is `<design doc>`. Workers are launched with `-Repo <repo> -Base feature/<name>`, and you merge their branches in `<repo>` while `feature/<name>` is checked out. Side work happens outside this skill. The checkout must be back on `feature/<name>` before you continue. Reconcile asks the user to switch back when it is not. `main` is merged into the feature only when the user asks, at a phase boundary, as `stages/build.md` describes.
+One feature is active, in the user's checkout. Local state is `<repo>/.xagent/features/<name>/`. Lasting records are committed on `feature/<name>` under `docs/features/<name>/`. The design doc is `<design doc>`. Workers are launched with `-Repo <repo> -Base feature/<name>`, and you merge their branches in `<repo>` while `feature/<name>` is checked out. Side work happens outside this skill. The checkout must be back on `feature/<name>` before you continue. Reconcile asks the user to switch back when it is not. The feature's base branch is merged into `feature/<name>` only when the user asks, at a phase boundary, as `stages/build.md` describes — never `main` directly when the feature's base is another branch.
+
+**Finish** merges a signed-off feature into its base branch. **Deliver** merges a recorded base branch into `main` after a green test run (`stages/deliver.md`). A feature **shipped to `main`** is done on its base and its signed-off commit is an ancestor of `main` (usually after delivery).
 
 `feature.ps1` is the only writer of `feature.json`. Do not hand-edit `feature.json`, `plan.md` or `decisions.md`. `plan.md` is generated for the user to read.
 
@@ -221,7 +237,7 @@ A failed seat (`ok: false` or `timedOut: true`): read `stderrTail` and the logs 
 
 ## Rules for every stage
 
-- Never merge `feature/<name>` into `main` without **signed-off**. Only `feature.ps1 finish` does that merge, and only from `stages/signoff.md`.
+- Never merge `feature/<name>` into its base branch without **signed-off**. Only `feature.ps1 finish` does that merge, and only from `stages/signoff.md`. Never merge a base branch into `main` except through `feature.ps1 deliver` (`stages/deliver.md`).
 - Call the scripts through `<skill dir>` and `<delegate dir>` as above. Do not put an absolute path in a command.
 - Never use a Claude model for a worker or a goldfish. Do not pass a Claude model or `auto` as `-Model`.
 - **Gemini through `agy`.** Under the 2026-12-01 Antigravity terms, `delegate.ps1` may run the unmodified `agy` harness in the sandbox with only the documented flags; the harness never patches `agy`, never parses the login token, and never calls Google except through `agy`. **`agy` is only for read-only roles** (`review`, `council`); workers stay on Cursor (P7).

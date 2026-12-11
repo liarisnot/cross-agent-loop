@@ -173,9 +173,9 @@ When all tasks of a phase are merged:
 2. If phase check-ins are on (`status.checkin` is `every-phase`), report and stop. The user turns check-ins on, at plan approval or with "check in every phase". You never turn them on yourself.
 3. Otherwise, continue to the next phase.
 
-## Merging main in
+## Merging the base branch in
 
-At a phase boundary, when the user asks: run `git -C <repo> merge --no-ff main`. Never rebase. Log `feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "merged main into feature/<name>"`, then run the phase test the same way as [Phase end](#phase-end) step 1 (`-SandboxEnv` and `-SandboxRun`). On a conflict, run `git -C <repo> merge --abort`, show the files, and stop for the user. Otherwise the branch diverges until sign-off.
+At a phase boundary, when the user asks to bring upstream changes in: merge the feature's base branch into `feature/<name>`, never `main` directly. Its base branch is `main` unless the feature record names another (`status` and `feature.json` carry it after `new`). Run `git -C <repo> merge --no-ff <base>` where `<base>` is that branch. Never rebase. Log `feature.ps1 decision -Repo <repo> -Name <name> -Kind decision -Text "merged <base> into feature/<name>"`, then run the phase test the same way as [Phase end](#phase-end) step 1 (`-SandboxEnv` and `-SandboxRun`). On a conflict, run `git -C <repo> merge --abort`, show the files, and stop for the user. Otherwise the branch diverges until sign-off. On a feature whose base is `main`, this is the same merge as before.
 
 ## End of build
 
