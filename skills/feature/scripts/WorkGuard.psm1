@@ -400,8 +400,8 @@ function Get-UndeliveredBaseCommits {
 
     # 4. Newest Xagent-Delivery whose base token is exactly this base. An unresolvable sha is not covered.
     #    The delivery merge commit itself covers too, when the delivered sha resolves and is in its
-    #    history: after a delivery, "merge main into <b>" may fast-forward <b> onto that merge,
-    #    which puts it on <b>'s first-parent chain.
+    #    history: after a delivery, merging the target back into <b> may fast-forward <b> onto
+    #    that merge, which puts it on <b>'s first-parent chain.
     $covered = $null
     $deliveryCommit = $null
     $wantBase = "base=$Base"
