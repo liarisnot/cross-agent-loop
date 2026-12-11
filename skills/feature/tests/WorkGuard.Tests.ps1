@@ -113,6 +113,7 @@ Describe 'WorkGuard repository' {
             'Get-FeatureList'
             'Get-InProgressFeatures'
             'Get-RecordedBaseBranches'
+            'Get-UndeliveredBaseCommits'
             'Get-DocClaims'
             'Resolve-BaseBranch'
             'Resolve-MergeTarget'
@@ -1599,5 +1600,135 @@ Describe 'WorkGuard add files' {
         $err | Should -Not -BeNullOrEmpty
         "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim() | Should -Be $old
         @(Get-TempLeafNames $repo) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'WorkGuard undelivered' {
+    It 'flags a fast-forward of a base recorded by feature.json' {
+        $repo = New-BaseBranchRepo -FinishedFeature -HandMerged
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $main | Should -Be $tip
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.base | Should -Be 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+        $hit.sha | Should -Match '^[0-9a-f]{40}$'
+    }
+
+    It 'flags a --no-ff hand merge of a brief base' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged -NoFf
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $main | Should -Not -Be $tip
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.base | Should -Be 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+    }
+
+    It 'does not flag a delivered base' {
+        $brief = New-BaseBranchRepo -BriefOnly -Delivered
+        Get-UndeliveredBaseCommits -Repository $brief -Base 'auto-reviewer' | Should -BeNullOrEmpty
+        Invoke-GitRepo $brief 'commit' '--allow-empty' '-m' 'after delivery' | Out-Null
+        Get-UndeliveredBaseCommits -Repository $brief -Base 'auto-reviewer' | Should -BeNullOrEmpty
+
+        $feature = New-BaseBranchRepo -FinishedFeature -Delivered
+        Get-UndeliveredBaseCommits -Repository $feature -Base 'auto-reviewer' | Should -BeNullOrEmpty
+    }
+
+    It 'reports the newer tip when a delivery does not cover later own commits' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $deliveredSha = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $first = Invoke-MergeNoFfOrAbort -Repository $repo -Branch $deliveredSha -Message 'deliver(auto-reviewer)' -Trailer "Xagent-Delivery: base=auto-reviewer sha=$deliveredSha"
+        if (-not $first.ok) { throw $first.output }
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+
+        Invoke-GitRepo $repo 'switch' 'auto-reviewer' | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'docs/briefs/scoring.md'), "Base: auto-reviewer`nlater`n", [Text.UTF8Encoding]::new($false))
+        Invoke-GitRepo $repo 'add' '--' 'docs/briefs/scoring.md' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'later own commit' | Out-Null
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'HEAD')[0]
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        Invoke-GitRepo $repo 'merge' '--no-ff' '-m' 'merge auto-reviewer' 'auto-reviewer' | Out-Null
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.base | Should -Be 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+        $hit.sha | Should -Not -Be $deliveredSha
+    }
+
+    It 'reports the base tip when n is 0' {
+        $ahead = New-BaseBranchRepo -BriefOnly
+        $aheadTip = @(Invoke-GitRepo $ahead 'rev-parse' 'auto-reviewer')[0]
+        Get-UndeliveredBaseCommits -Repository $ahead -Base 'auto-reviewer' | Should -BeNullOrEmpty
+        $asTarget = Get-UndeliveredBaseCommits -Repository $ahead -Base 'auto-reviewer' -Target $aheadTip
+        $asTarget.sha | Should -Be $aheadTip
+
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        Invoke-GitRepo $repo 'commit' '--allow-empty' '-m' 'later on main' | Out-Null
+        $main = @(Invoke-GitRepo $repo 'rev-parse' 'main')[0]
+        $main | Should -Not -Be $tip
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+    }
+
+    It 'does not flag finish or cycle merges into main' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Invoke-GitRepo $repo 'switch' '-c' 'feature/queue' 'main' | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'finish.txt'), "finish`n", [Text.UTF8Encoding]::new($false))
+        Invoke-GitRepo $repo 'add' '--' 'finish.txt' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'feature(queue): work' | Out-Null
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        $finish = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'feature/queue' -Message 'feature(queue): finish'
+        if (-not $finish.ok) { throw $finish.output }
+
+        Invoke-GitRepo $repo 'switch' '-c' 'fix/typo' 'main' | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'cycle.txt'), "cycle`n", [Text.UTF8Encoding]::new($false))
+        Invoke-GitRepo $repo 'add' '--' 'cycle.txt' | Out-Null
+        Invoke-GitRepo $repo 'commit' '-m' 'fix(typo): cycle' | Out-Null
+        Invoke-GitRepo $repo 'switch' 'main' | Out-Null
+        $cycle = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'fix/typo' -Message 'fix(typo): merge'
+        if (-not $cycle.ok) { throw $cycle.output }
+
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+    }
+
+    It 'does not check a base branch with no record' {
+        $repo = New-BaseBranchRepo -HandMerged
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        @(Invoke-GitRepo $repo 'rev-parse' 'main')[0] | Should -Be $tip
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+    }
+
+    It 'counts an unresolvable delivery sha as not covered' {
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' | Should -BeNullOrEmpty
+        $bogus = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+        & git -C $repo rev-parse --verify --quiet "$bogus^{commit}" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        Invoke-GitRepo $repo 'commit' '--allow-empty' '-m' 'bad delivery' '-m' "Xagent-Delivery: base=auto-reviewer sha=$bogus" | Out-Null
+        $hit = Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer'
+        $hit.base | Should -Be 'auto-reviewer'
+        $hit.sha | Should -Be $tip
+    }
+
+    It 'matches only an exact base token' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $tip = @(Invoke-GitRepo $repo 'rev-parse' 'auto-reviewer')[0]
+        $merged = Invoke-MergeNoFfOrAbort -Repository $repo -Branch 'auto-reviewer' -Message 'deliver(auto-reviewer)' -Trailer "Xagent-Delivery: base=auto-reviewer-extra sha=$tip"
+        if (-not $merged.ok) { throw $merged.output }
+        (Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer').sha | Should -Be $tip
+
+        $repo2 = New-BaseBranchRepo -BriefOnly
+        $tip2 = @(Invoke-GitRepo $repo2 'rev-parse' 'auto-reviewer')[0]
+        $covered = Invoke-MergeNoFfOrAbort -Repository $repo2 -Branch 'auto-reviewer' -Message 'deliver(auto-reviewer)' -Trailer "Xagent-Delivery: sha=$tip2 base=auto-reviewer"
+        if (-not $covered.ok) { throw $covered.output }
+        Get-UndeliveredBaseCommits -Repository $repo2 -Base 'auto-reviewer' | Should -BeNullOrEmpty
+    }
+
+    It 'returns null when the base ref or the target does not resolve' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'missing' | Should -BeNullOrEmpty
+        Get-UndeliveredBaseCommits -Repository $repo -Base 'auto-reviewer' -Target 'missing' | Should -BeNullOrEmpty
     }
 }

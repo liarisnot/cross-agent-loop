@@ -319,6 +319,113 @@ function Get-RecordedBaseBranches {
     }
 }
 
+# A commit tree names <b> when a brief line is exactly "Base: <b>" or a feature.json base is <b>.
+$script:TestCommitTreeNamesBase = {
+    param([string]$CommitRepository, [string]$Sha, [string]$BaseName)
+    $paths = @(Invoke-GitRepo $CommitRepository 'ls-tree' '-r' '--name-only' $Sha '--' 'docs/briefs' 'docs/features')
+    foreach ($path in $paths) {
+        if ($path -isnot [string] -or [string]::IsNullOrWhiteSpace($path)) { continue }
+        if ($path -cmatch '^docs/features/([^/]+)/feature\.json$') {
+            $featureName = $Matches[1]
+            $feat = Get-FeatureJsonFromRef $CommitRepository $Sha $featureName
+            if ($null -eq $feat) { continue }
+            if ((Get-FeatureBase -Feature $feat) -ceq $BaseName) { return $true }
+        } elseif ($path -cmatch '^docs/briefs/[^/]+\.md$') {
+            $briefLines = @(Get-GitObjectLines -Repository $CommitRepository -Object "${Sha}:${path}")
+            foreach ($briefLine in $briefLines) {
+                if ($briefLine -isnot [string]) { continue }
+                $briefText = $briefLine.TrimEnd("`r")
+                if ($briefText -cmatch '^Base: ([^ ]+)$' -and $Matches[1] -ceq $BaseName) { return $true }
+            }
+        }
+    }
+    return $false
+}
+
+function Get-UndeliveredBaseCommits {
+    param(
+        [string]$Repository,
+        [string]$Base,
+        [string]$Target = 'main'
+    )
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$Base" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    & git -C $Repository rev-parse --verify --quiet "$Target^{commit}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $null }
+
+    # 1. Oldest first-parent commit whose tree holds a record naming this base.
+    $start = $null
+    $logLines = @(Invoke-GitRepo $Repository 'log' '--first-parent' '--reverse' '--format=%H' $Base '--' 'docs/briefs' 'docs/features')
+    Enter-GitCatFileScope
+    try {
+        foreach ($line in $logLines) {
+            if ($line -isnot [string]) { continue }
+            $sha = $line.Trim()
+            if ($sha -notmatch '^[0-9a-f]{40}$') { continue }
+            if (& $script:TestCommitTreeNamesBase $Repository $sha $Base) {
+                $start = $sha
+                break
+            }
+        }
+    } finally {
+        Exit-GitCatFileScope
+    }
+    if ([string]::IsNullOrEmpty($start)) { return $null }
+
+    # 2. K is the newest first-parent commit of <b> that <target> already has.
+    #    n = 0 means the whole chain is in <target>, so K is the tip.
+    $countLines = @(Invoke-GitRepo $Repository 'rev-list' '--count' '--first-parent' $Base "^$Target")
+    $n = -1
+    foreach ($line in $countLines) {
+        if ($line -is [string] -and $line.Trim() -match '^\d+$') {
+            $n = [int]$line.Trim()
+            break
+        }
+    }
+    if ($n -lt 0) { throw "git rev-list --count --first-parent $Base ^$Target" }
+    $kLines = @(Invoke-GitRepo $Repository 'rev-list' '--first-parent' "--skip=$n" '-n' '1' $Base)
+    $k = $null
+    foreach ($line in $kLines) {
+        if ($line -is [string] -and $line.Trim() -match '^[0-9a-f]{40}$') {
+            $k = $line.Trim()
+            break
+        }
+    }
+    if ([string]::IsNullOrEmpty($k)) { return $null }
+
+    # 3. Only pre-base history is in <target>.
+    if (-not (Test-CommitIsAncestor -Repository $Repository -Ancestor $start -Descendant $k)) {
+        return $null
+    }
+
+    # 4. Newest Xagent-Delivery whose base token is exactly this base. An unresolvable sha is not covered.
+    $covered = $null
+    $wantBase = "base=$Base"
+    $trailerLines = @(Invoke-GitRepo $Repository 'log' '--first-parent' '--format=%(trailers:key=Xagent-Delivery,valueonly)' $Target)
+    foreach ($raw in $trailerLines) {
+        if ($raw -isnot [string]) { continue }
+        $trailerLine = $raw.Trim()
+        if ([string]::IsNullOrWhiteSpace($trailerLine)) { continue }
+        $baseHit = $false
+        $shaTok = $null
+        foreach ($tok in @($trailerLine -split '\s+')) {
+            if ([string]::IsNullOrEmpty($tok)) { continue }
+            if ($tok -ceq $wantBase) { $baseHit = $true }
+            elseif ($null -eq $shaTok -and $tok -cmatch '^sha=([0-9a-fA-F]{40})$') { $shaTok = $Matches[1] }
+        }
+        if (-not $baseHit) { continue }
+        if ($shaTok) { $covered = $shaTok }
+        break
+    }
+    if ($covered -and (Test-CommitIsAncestor -Repository $Repository -Ancestor $k -Descendant $covered)) {
+        return $null
+    }
+    return [pscustomobject]@{
+        base = $Base
+        sha  = $k
+    }
+}
+
 function Test-BriefHasBaseClaimLine {
     param([object[]]$Lines)
     foreach ($raw in $Lines) {
@@ -1657,4 +1764,4 @@ function Add-FilesToBranch {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Get-DocClaims, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName, New-TempWorktree, Remove-TempWorktree, Add-FilesToBranch, Invoke-FeatureCommit
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Get-UndeliveredBaseCommits, Get-DocClaims, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName, New-TempWorktree, Remove-TempWorktree, Add-FilesToBranch, Invoke-FeatureCommit

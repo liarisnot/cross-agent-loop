@@ -4083,6 +4083,64 @@ Describe 'feature.ps1 status' {
         $limit = if ($inSandbox) { 4 } else { 2 }
         $sw.Elapsed.TotalSeconds | Should -BeLessThan $limit
     }
+
+    It 'reports a hand-merged base in contradictions' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'reports a hand-merged base when a feature is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'widget')
+        $j.selected | Should -Be 'widget'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'does not report a delivered base' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $j = Invoke-StatusOk $repo
+        @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' }).Count | Should -Be 0
+    }
+
+    It 'reports every hand-merged base in ordinal order' {
+        $repo = New-TestRepo
+        & git -C $repo branch alpha main 2>&1 | Out-Null
+        & git -C $repo branch zeta main 2>&1 | Out-Null
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo switch $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch $name failed" }
+            $dir = Join-Path $repo 'docs/briefs'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir "$name.md"), "Base: $name`n", [Text.UTF8Encoding]::new($false))
+            & git -C $repo add -- "docs/briefs/$name.md" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "add $name brief failed" }
+            & git -C $repo commit -m "brief $name" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "commit $name brief failed" }
+        }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'switch main failed' }
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo merge --no-ff -m "merge $name" $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "merge $name failed" }
+        }
+        $alpha = "$(@(& git -C $repo rev-parse 'alpha')[0])".Trim()
+        $zeta = "$(@(& git -C $repo rev-parse 'zeta')[0])".Trim()
+        $j = Invoke-StatusOk $repo
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 2
+        $hits[0].message | Should -BeExactly "main contains alpha commits up to $alpha that no delivery covers; run deliver, or reset main"
+        $hits[1].message | Should -BeExactly "main contains zeta commits up to $zeta that no delivery covers; run deliver, or reset main"
+    }
 }
 
 Describe 'feature.ps1 reconcile' {
@@ -4542,6 +4600,37 @@ Describe 'feature.ps1 reconcile' {
         & git -C $repo switch main 2>&1 | Out-Null
         $j = Invoke-ReconcileOk $repo 'queue'
         @($j.contradictions | Where-Object { $_.kind -eq 'wrong-branch' }).Count | Should -Be 0
+    }
+
+    It 'reports a hand-merged base when nothing is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('contradictions', 'ok')
+        $hits = @($r.Json.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'does not report a delivered base from reconcile' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.contradictions | Where-Object { $_.kind -eq 'undelivered-base' }).Count | Should -Be 0
+    }
+
+    It 'appends undelivered-base when a feature is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-ReconcileOk $repo 'widget'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
     }
 
 }
