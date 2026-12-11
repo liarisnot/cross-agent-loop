@@ -44,6 +44,22 @@ BeforeAll {
     $script:CycleSchemaFile = (Resolve-Path -LiteralPath (
             Join-Path $PSScriptRoot '../../light-cycle/schemas/cycle.schema.json'
         )).Path
+
+    function script:Set-BaseFeatureSignedOff {
+        param([string]$Repo, [string]$Name)
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', $Name, '-Base', 'auto-reviewer', '-Repo', $Repo) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'design-review', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        $designPath = Join-Path $Repo "docs/designs/$Name.md"
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        Set-Content -LiteralPath $designPath -Value '# design' -NoNewline
+        Assert-FeatureOk (Invoke-FeatureInProcess @('commit-design', '-Section', 'intro', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'design-locked', '-Quote', 'lock', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'plan', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'plan-approved', '-Quote', 'ok', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'build', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'signoff', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ship', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+    }
 }
 
 Describe 'schemas' {
@@ -1042,13 +1058,15 @@ Describe 'feature.ps1 stage and gate' {
     It 'abandoned switches to main when clean and stays when dirty' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'ab1' -Stage 'design'
-        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab1') -WorkingDirectory $repo)
+        $r1 = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab1') -WorkingDirectory $repo)
+        $r1.checkout | Should -Be 'main'
         & git -C $repo rev-parse --abbrev-ref HEAD | Should -Be 'main'
 
         New-FeatureAtStage -Repo $repo -Name 'ab2' -Stage 'design'
         Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty'
         $r = Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab2') -WorkingDirectory $repo
         $r.Json.ok | Should -BeTrue
+        $r.Json.checkout | Should -Be 'feature/ab2'
         & git -C $repo rev-parse --abbrev-ref HEAD | Should -Be 'feature/ab2'
     }
 
@@ -4119,6 +4137,112 @@ Describe 'feature.ps1 finish' {
         & git -C $repo commit -m 'ghost' 2>&1 | Out-Null
         $jn = Invoke-StatusOk $repo
         $jn.features | Where-Object { $_.name -eq 'ghost' } | Should -BeNullOrEmpty
+    }
+
+    It 'ignores sibling task trailers brought in by a base-branch merge' {
+        Import-WorkGuard
+        . (Get-FeatureFunctionScript -Name @('Get-XagentMergedTaskIds'))
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'own', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo commit --allow-empty -m 'sibling task merge' -m 'Xagent-Task: sibling-task' 2>&1 | Out-Null
+        & git -C $repo switch feature/own 2>&1 | Out-Null
+        & git -C $repo merge --no-ff -q -m 'merge auto-reviewer into feature/own' auto-reviewer 2>&1 | Out-Null
+        @(Get-XagentMergedTaskIds $repo 'own') | Should -Not -Contain 'sibling-task'
+    }
+}
+
+Describe 'feature.ps1 finish base' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
+    It 'merges a signed-off feature into its base branch' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fmerge'
+        $r = Assert-FeatureOk (Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fmerge') -WorkingDirectory $repo)
+        $r.base | Should -Be 'auto-reviewer'
+    }
+
+    It 'refuses finish before any switch when the base is checked out in another worktree' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fwt'
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worktree add failed' }
+        try {
+            $wanted = $null
+            foreach ($line in @(& git -C $repo worktree list --porcelain)) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wanted = $text.Substring(9).Trim() }
+                elseif ($text -eq 'branch refs/heads/auto-reviewer') { break }
+            }
+            $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fwt') -WorkingDirectory $repo
+            $r.Json.error | Should -Be "base branch auto-reviewer is checked out in another worktree: $wanted"
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'refuses finish when the recorded base branch is missing locally' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fmiss'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fmiss') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'base branch auto-reviewer not found locally'
+    }
+}
+
+Describe 'feature.ps1 stage and gate abandon base' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
+    It 'switches to the base branch after abandon when the tree is clean' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abaw', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abaw') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'auto-reviewer'
+    }
+
+    It 'still switches a main feature to main after abandon' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'abmain' -Stage 'design'
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abmain') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'main'
+    }
+
+    It 'does not switch after abandon when the working tree is dirty' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abdirty', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty' -NoNewline
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abdirty') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'feature/abdirty'
+    }
+
+    It 'falls back to main when the base branch is missing' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abfb', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abfb') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'main'
+    }
+
+    It 'does not switch when the base is checked out in another worktree' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'ablocked', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worktree add failed' }
+        try {
+            $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ablocked') -WorkingDirectory $repo)
+            $r.checkout | Should -Be 'feature/ablocked'
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 
