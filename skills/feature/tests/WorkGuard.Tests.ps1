@@ -113,6 +113,8 @@ Describe 'WorkGuard repository' {
             'Get-FeatureList'
             'Get-InProgressFeatures'
             'Get-RecordedBaseBranches'
+            'Resolve-BaseBranch'
+            'Resolve-MergeTarget'
             'Test-FeatureName'
             'Normalize-ScopePath'
             'Convert-ScopeGlobToRegex'
@@ -481,6 +483,180 @@ Describe 'WorkGuard base helpers' {
     It 'is false when neither side resolves' {
         $repo = New-TestRepo
         Test-CommitIsAncestor -Repository $repo -Ancestor 'no-such-ancestor' -Descendant 'no-such-descendant' | Should -BeFalse
+    }
+}
+
+Describe 'WorkGuard resolver' {
+    BeforeAll {
+        function script:Set-BriefOnRef {
+        param(
+            [string]$Repo,
+            [string]$Ref,
+            [string]$BriefName,
+            [string]$Body
+        )
+        & git -C $Repo switch $Ref 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git switch $Ref failed" }
+        $dir = Join-Path $Repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir "$BriefName.md"), $Body, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- "docs/briefs/$BriefName.md" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add brief failed' }
+        & git -C $Repo commit -m "brief $BriefName on $Ref" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit brief failed' }
+        }
+    }
+
+    It 'resolves main as default on main with no brief' {
+        $repo = New-BaseBranchRepo
+        $got = Resolve-BaseBranch -Repository $repo -Name 'novel'
+        $got.base | Should -Be 'main'
+        $got.baseFrom | Should -Be 'default'
+    }
+
+    It 'resolves the checked-out base branch when there is no brief' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'novel'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'checkout'
+    }
+
+    It 'resolves the feature record base when checked out on the feature branch' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'novel'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'feature'
+    }
+
+    It 'reads a brief vote from the brainstorm copy under .xagent' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/policy'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: auto-reviewer`n", [Text.UTF8Encoding]::new($false))
+        $got = Resolve-BaseBranch -Repository $repo -Name 'policy'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'brief'
+    }
+
+    It 'reads a brief vote from the recorded base branch tree' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $got = Resolve-BaseBranch -Repository $repo -Name 'scoring'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'brief'
+    }
+
+    It 'reads a brief vote from the checkout branch tree' {
+        $repo = New-BaseBranchRepo
+        Set-BriefOnRef -Repo $repo -Ref 'auto-reviewer' -BriefName 'checkout-vote' -Body "Base: auto-reviewer`n"
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'checkout-vote'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'brief'
+    }
+
+    It 'reads a brief vote from main' {
+        $repo = New-BaseBranchRepo
+        Set-BriefOnRef -Repo $repo -Ref 'main' -BriefName 'main-only' -Body "Base: main`n"
+        & git -C $repo switch main 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'main-only'
+        $got.base | Should -Be 'main'
+        $got.baseFrom | Should -Be 'brief'
+    }
+
+    It 'ignores a brief copy without a Base line' {
+        $repo = New-BaseBranchRepo
+        Set-BriefOnRef -Repo $repo -Ref 'auto-reviewer' -BriefName 'silent' -Body "Status: draft`n"
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'silent'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'checkout'
+    }
+
+    It 'refuses two conflicting brief votes' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $dir = Join-Path $repo '.xagent/brainstorm/scoring'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        { Resolve-BaseBranch -Repository $repo -Name 'scoring' } | Should -Throw 'brief scoring says main on .xagent and auto-reviewer on auto-reviewer'
+    }
+
+    It 'refuses when a brief vote disagrees with the checkout base branch' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/split'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        { Resolve-BaseBranch -Repository $repo -Name 'split' } | Should -Throw 'brief says main, checkout says auto-reviewer; pass -Base'
+    }
+
+    It 'refuses when a brief vote disagrees with a checked-out feature base' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $dir = Join-Path $repo '.xagent/brainstorm/worker'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        { Resolve-BaseBranch -Repository $repo -Name 'worker' } | Should -Throw 'brief says main, checkout says auto-reviewer; pass -Base'
+    }
+
+    It 'lets -Base override every other signal' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $got = Resolve-BaseBranch -Repository $repo -Name 'scoring' -Base 'auto-reviewer'
+        $got.base | Should -Be 'auto-reviewer'
+        $got.baseFrom | Should -Be 'flag'
+    }
+
+    It 'accepts -Base main' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $got = Resolve-BaseBranch -Repository $repo -Name 'scoring' -Base 'main'
+        $got.base | Should -Be 'main'
+        $got.baseFrom | Should -Be 'flag'
+    }
+
+    It 'falls back to main on a detached HEAD with no brief' {
+        $repo = New-BaseBranchRepo
+        $sha = @(& git -C $repo rev-parse 'main')[0]
+        & git -C $repo checkout --detach $sha 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git checkout --detach failed' }
+        $got = Resolve-BaseBranch -Repository $repo -Name 'novel'
+        $got.base | Should -Be 'main'
+        $got.baseFrom | Should -Be 'default'
+    }
+
+    It 'returns a feature merge target from the feature record' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Resolve-MergeTarget -Repository $repo -Name 'queue' | Should -Be 'auto-reviewer'
+    }
+
+    It 'returns main as merge target on main' {
+        $repo = New-BaseBranchRepo
+        Resolve-MergeTarget -Repository $repo | Should -Be 'main'
+    }
+
+    It 'returns a recorded base branch as merge target when checked out' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Resolve-MergeTarget -Repository $repo | Should -Be 'auto-reviewer'
+    }
+
+    It 'refuses merge target on a feature branch' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        { Resolve-MergeTarget -Repository $repo } | Should -Throw 'not on main or a base branch: feature/queue'
+    }
+
+    It 'refuses merge target on a detached HEAD' {
+        $repo = New-BaseBranchRepo
+        $sha = @(& git -C $repo rev-parse 'main')[0]
+        & git -C $repo checkout --detach $sha 2>&1 | Out-Null
+        { Resolve-MergeTarget -Repository $repo } | Should -Throw 'not on main or a base branch: HEAD'
+    }
+
+    It 'refuses merge target when the feature record is missing' {
+        $repo = New-BaseBranchRepo
+        { Resolve-MergeTarget -Repository $repo -Name 'missing' } | Should -Throw 'no feature record for missing'
     }
 }
 

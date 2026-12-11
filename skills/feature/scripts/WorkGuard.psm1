@@ -177,6 +177,199 @@ function Test-HeadRefExists {
     return ($LASTEXITCODE -eq 0)
 }
 
+function Test-GitRefPathExists {
+    param([string]$Repository, [string]$Ref, [string]$Path)
+    & git -C $Repository cat-file -e "${Ref}:${Path}" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Get-BriefBaseVoteFromLines {
+    param([object[]]$Lines)
+    foreach ($raw in $Lines) {
+        if ($raw -isnot [string]) { continue }
+        $line = $raw.TrimEnd("`r")
+        if ($line -cmatch '^Base: (.+)$') { return $Matches[1] }
+    }
+    return $null
+}
+
+function Assert-BriefBaseVoteValue {
+    param([string]$Repository, [string]$BriefName, [string]$Value)
+    if ($Value -ceq 'main') { return }
+    if ($Value -isnot [string] -or -not [regex]::IsMatch($Value, $script:FeatureBasePattern)) {
+        throw "brief $BriefName names an unusable base: $Value"
+    }
+    if (-not (Test-HeadRefExists $Repository $Value)) {
+        throw "brief $BriefName names an unusable base: $Value"
+    }
+}
+
+function Assert-UsableBaseBranch {
+    param([string]$Repository, [string]$BranchName)
+    if ($BranchName -ceq 'main') { return }
+    if ($BranchName -isnot [string] -or -not [regex]::IsMatch($BranchName, $script:FeatureBasePattern)) {
+        throw "not a usable base branch: $BranchName"
+    }
+    if (-not (Test-HeadRefExists $Repository $BranchName)) {
+        throw "not a usable base branch: $BranchName"
+    }
+}
+
+function Get-ResolveBaseBranchBriefVotes {
+    param([string]$Repository, [string]$Name)
+    $briefPath = "docs/briefs/$Name.md"
+    $votes = [System.Collections.Generic.List[object]]::new()
+
+    $brainstormPath = Join-Path $Repository ".xagent/brainstorm/$Name/concepts_brief.md"
+    if (Test-Path -LiteralPath $brainstormPath) {
+        $vote = Get-BriefBaseVoteFromLines -Lines @(Get-Content -LiteralPath $brainstormPath)
+        if ($null -ne $vote) {
+            [void]$votes.Add([pscustomobject]@{ value = $vote; place = '.xagent' })
+        }
+    }
+
+    $checkout = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
+    if ($checkout -is [string] -and $checkout -ne 'HEAD') {
+        if (Test-GitRefPathExists $Repository $checkout $briefPath) {
+            $lines = @(Invoke-GitRepo $Repository 'show' "${checkout}:$briefPath")
+            $vote = Get-BriefBaseVoteFromLines -Lines $lines
+            if ($null -ne $vote) {
+                [void]$votes.Add([pscustomobject]@{ value = $vote; place = $checkout })
+            }
+        }
+    }
+
+    if (Test-HeadRefExists $Repository 'main') {
+        if (Test-GitRefPathExists $Repository 'main' $briefPath) {
+            $lines = @(Invoke-GitRepo $Repository 'show' "main:$briefPath")
+            $vote = Get-BriefBaseVoteFromLines -Lines $lines
+            if ($null -ne $vote) {
+                [void]$votes.Add([pscustomobject]@{ value = $vote; place = 'main' })
+            }
+        }
+    }
+
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseBranch in @($recordedBases)) {
+        if ($baseBranch -isnot [string] -or [string]::IsNullOrWhiteSpace($baseBranch)) { continue }
+        if (Test-GitRefPathExists $Repository $baseBranch $briefPath) {
+            $lines = @(Invoke-GitRepo $Repository 'show' "${baseBranch}:$briefPath")
+            $vote = Get-BriefBaseVoteFromLines -Lines $lines
+            if ($null -ne $vote) {
+                [void]$votes.Add([pscustomobject]@{ value = $vote; place = $baseBranch })
+            }
+        }
+    }
+
+    return $votes.ToArray()
+}
+
+function Get-ResolveBaseBranchSituation {
+    param([string]$Repository)
+    $checkout = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
+    if ($checkout -eq 'HEAD') { return $null }
+    if ($checkout -cmatch '^feature/(.+)$') {
+        $featureName = $Matches[1]
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
+        if ($null -ne $feat) {
+            return [pscustomobject]@{
+                base     = (Get-FeatureBase -Feature $feat)
+                baseFrom = 'feature'
+            }
+        }
+    }
+    if ($checkout -cne 'main' -and -not $checkout.StartsWith('feature/', [StringComparison]::Ordinal) -and -not $checkout.StartsWith('fix/', [StringComparison]::Ordinal)) {
+        Assert-UsableBaseBranch -Repository $Repository -BranchName $checkout
+        return [pscustomobject]@{
+            base     = $checkout
+            baseFrom = 'checkout'
+        }
+    }
+    return $null
+}
+
+function Resolve-BaseBranch {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Repository,
+        [Parameter(Mandatory)]
+        [string]$Name,
+        [string]$Base
+    )
+
+    if ($PSBoundParameters.ContainsKey('Base')) {
+        Assert-UsableBaseBranch -Repository $Repository -BranchName $Base
+        return [pscustomobject]@{
+            base     = $Base
+            baseFrom = 'flag'
+        }
+    }
+
+    $voteList = @(Get-ResolveBaseBranchBriefVotes -Repository $Repository -Name $Name)
+    $briefVote = $null
+    if (@($voteList).Count -gt 0) {
+        $firstVote = $voteList[0]
+        Assert-BriefBaseVoteValue -Repository $Repository -BriefName $Name -Value $firstVote.value
+        $briefVote = $firstVote.value
+        for ($i = 1; $i -lt $voteList.Count; $i++) {
+            $entry = $voteList[$i]
+            Assert-BriefBaseVoteValue -Repository $Repository -BriefName $Name -Value $entry.value
+            if ($entry.value -cne $briefVote) {
+                throw "brief $Name says $briefVote on $($firstVote.place) and $($entry.value) on $($entry.place)"
+            }
+        }
+    }
+
+    $situation = Get-ResolveBaseBranchSituation -Repository $Repository
+
+    if ($null -ne $briefVote -and $null -ne $situation) {
+        if ($briefVote -cne $situation.base) {
+            throw "brief says $briefVote, checkout says $($situation.base); pass -Base"
+        }
+        return [pscustomobject]@{
+            base     = $briefVote
+            baseFrom = 'brief'
+        }
+    }
+    if ($null -ne $briefVote) {
+        return [pscustomobject]@{
+            base     = $briefVote
+            baseFrom = 'brief'
+        }
+    }
+    if ($null -ne $situation) {
+        return [pscustomobject]@{
+            base     = $situation.base
+            baseFrom = $situation.baseFrom
+        }
+    }
+    return [pscustomobject]@{
+        base     = 'main'
+        baseFrom = 'default'
+    }
+}
+
+function Resolve-MergeTarget {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Repository,
+        [string]$Name
+    )
+
+    if ($PSBoundParameters.ContainsKey('Name') -and -not [string]::IsNullOrWhiteSpace($Name)) {
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$Name" $Name
+        if ($null -eq $feat) { throw "no feature record for $Name" }
+        return (Get-FeatureBase -Feature $feat)
+    }
+
+    $checkout = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
+    if ($checkout -eq 'HEAD') { throw 'not on main or a base branch: HEAD' }
+    if ($checkout -ceq 'main') { return 'main' }
+    $recorded = Get-RecordedBaseBranches -Repository $Repository
+    if (@($recorded) -ccontains $checkout) { return $checkout }
+    throw "not on main or a base branch: $checkout"
+}
+
 function Test-FeatureSignedOff {
     param([object]$Feature)
     if ($null -eq $Feature) { return $false }
@@ -794,4 +987,4 @@ function Test-CycleName([string]$Name) {
 
 #endregion
 
-Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
+Export-ModuleMember -Function Invoke-GitRepo, Ensure-XagentExclude, Test-TreeClean, Get-FeatureBranchNames, Get-FeatureJsonFromRef, Get-FeatureBase, Test-MergeBaseIsAncestor, Test-CommitIsAncestor, Get-EffectiveStage, Get-FeatureList, Get-InProgressFeatures, Get-RecordedBaseBranches, Resolve-BaseBranch, Resolve-MergeTarget, Test-FeatureName, Normalize-ScopePath, Convert-ScopeGlobToRegex, Test-PathInScope, Test-MergeBlockingPorcelainLine, Test-CachePath, Limit-CommitMessage, New-TaskTestWrapper, Get-VerifySandboxProcessStartInfo, Get-DelegateSandboxJsonFromStdout, ConvertFrom-DelegateSandboxResult, Resolve-Repository, Enter-WorkLock, Exit-WorkLock, Get-OpenCycles, Invoke-MergeNoFfOrAbort, Test-CycleName
