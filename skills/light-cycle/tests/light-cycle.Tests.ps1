@@ -66,6 +66,25 @@ BeforeAll {
     $script:Hex40 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     $script:Hex64 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
+    function script:Register-RecordedBaseBranch {
+        param(
+            [Parameter(Mandatory)][string]$Repo,
+            [string]$BranchName = 'auto-reviewer'
+        )
+        & git -C $Repo branch $BranchName main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "branch $BranchName failed" }
+        & git -C $Repo switch $BranchName 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "switch $BranchName failed" }
+        $briefDir = Join-Path $Repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $briefDir | Out-Null
+        $briefText = "# lc base`n`nStatus: approved`n`nBase: $BranchName`n"
+        [IO.File]::WriteAllText((Join-Path $briefDir 'lc-base.md'), $briefText, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- docs/briefs/lc-base.md 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git add brief failed' }
+        & git -C $Repo commit -m 'record base branch' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'git commit brief failed' }
+    }
+
     function script:New-CycleBase {
         return @{
             name           = 'status-last-task'
@@ -843,6 +862,7 @@ Describe 'light-cycle start' {
         $r.Json.branch | Should -Be 'fix/status-last-task'
         $mainSha = @(& git -C $repo rev-parse main)[0]
         $r.Json.baseSha | Should -Be $mainSha
+        $r.Json.target | Should -Be 'main'
         & git -C $repo show-ref --verify --quiet 'refs/heads/fix/status-last-task' 2>&1 | Out-Null
         $LASTEXITCODE | Should -Be 0
         $fixTip = @(& git -C $repo rev-parse fix/status-last-task)[0]
@@ -852,6 +872,28 @@ Describe 'light-cycle start' {
         Test-Path -LiteralPath $cyclePath | Should -BeTrue
         $cycleJson = Get-Content -Raw -LiteralPath $cyclePath
         Test-Json -Json $cycleJson -SchemaFile $script:CycleSchema | Should -BeTrue
+        ($cycleJson | ConvertFrom-Json).PSObject.Properties.Name | Should -Not -Contain 'target'
+    }
+
+    It 'starts a cycle on a recorded base branch' {
+        $repo = New-TestRepo
+        Register-RecordedBaseBranch -Repo $repo
+        [IO.File]::WriteAllText((Join-Path $repo 'README.md'), "base tip`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'base advance' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'base commit failed' }
+        $baseTip = @(& git -C $repo rev-parse auto-reviewer)[0]
+        $mainSha = @(& git -C $repo rev-parse main)[0]
+        $baseTip | Should -Not -Be $mainSha
+        $r = Invoke-LightCycle @('start', '-Repo', $repo, '-Name', 'basefix') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.target | Should -Be 'auto-reviewer'
+        $r.Json.baseSha | Should -Be $baseTip
+        @(& git -C $repo rev-parse fix/basefix)[0] | Should -Be $baseTip
+        @(& git -C $repo rev-parse --abbrev-ref HEAD)[0] | Should -Be 'auto-reviewer'
+        $cycle = Get-Content -Raw (Join-Path $repo '.xagent/light-cycle/basefix/cycle.json') | ConvertFrom-Json
+        $cycle.target | Should -Be 'auto-reviewer'
+        $cycle.baseSha | Should -Be $baseTip
     }
 
     It 'refuses dirty working tree' {
@@ -972,6 +1014,20 @@ Describe 'light-cycle status' {
         $r.Json.cycles[0].phase | Should -Be 'checklist'
         $r.Json.cycles[1].name | Should -Be 'beta'
         $r.Json.cycles[1].phase | Should -Be 'stopped'
+    }
+
+    It 'reports target main for a cycle.json without target' {
+        $repo = New-TestRepo
+        $obj = New-CycleBase
+        $obj.name = 'legacy'
+        $obj.branch = 'fix/legacy'
+        $obj.baseSha = (@(& git -C $repo rev-parse main)[0]).Trim().ToLowerInvariant()
+        Write-CycleFixture -Repo $repo -CycleName 'legacy' -Cycle $obj
+        & git -C $repo branch fix/legacy main 2>&1 | Out-Null
+        $r = Invoke-LightCycle @('status', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.cycles[0].target | Should -Be 'main'
+        $r.Json.cycles[0].name | Should -Be 'legacy'
     }
 
     It 'reports unreadable cycle.json' {
@@ -2303,6 +2359,70 @@ Describe 'light-cycle merge' {
         if ($LASTEXITCODE -ne 0) { throw "commit failed: $($out.Trim())" }
     }
 
+    function script:Initialize-MergeReadyOnBase {
+        param(
+            [Parameter(Mandatory)][string]$Repo,
+            [Parameter(Mandatory)][string]$Name,
+            [Parameter(Mandatory)][string]$FilesJson,
+            [string]$Target = 'auto-reviewer',
+            [scriptblock]$Change,
+            [scriptblock]$EditCycle
+        )
+        Register-RecordedBaseBranch -Repo $Repo -BranchName $Target
+        $on = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        if ($on -cne $Target) { throw "expected $Target, on $on" }
+        $base = (@(& git -C $Repo rev-parse $Target)[0]).Trim().ToLowerInvariant()
+        & git -C $Repo branch "fix/$Name" $Target 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "branch fix/$Name failed" }
+        $work = Join-Path $Repo ".xagent/light-cycle/$Name"
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        $checklist = "# Fix the status line`n"
+        [IO.File]::WriteAllText((Join-Path $work 'checklist.md'), $checklist, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $work 'files.json'), $FilesJson, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo checkout "fix/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "checkout fix/$Name failed" }
+        try {
+            if ($Change) {
+                & $Change $Repo
+            } else {
+                Add-WorktreeCommit -Worktree $Repo | Out-Null
+            }
+        } finally {
+            & git -C $Repo checkout $Target 2>&1 | Out-Null
+        }
+        if ($LASTEXITCODE -ne 0) { throw "checkout $Target failed" }
+        $tip = (@(& git -C $Repo rev-parse "fix/$Name")[0]).Trim().ToLowerInvariant()
+        & git -C $Repo branch "xagent/lc-$Name-w" "fix/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worker branch failed' }
+        $cycle = New-CycleBase
+        $cycle.name = $Name
+        $cycle.branch = "fix/$Name"
+        $cycle.baseSha = $base
+        $cycle.target = $Target
+        $cycle.phase = 'diff-review'
+        $cycle.title = 'Fix the status line'
+        $cycle.approved = @{
+            checklistHash = (Get-FileHash -LiteralPath (Join-Path $work 'checklist.md') -Algorithm SHA256).Hash.ToLowerInvariant()
+            filesHash     = (Get-FileHash -LiteralPath (Join-Path $work 'files.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+            quote         = 'yes'
+            at            = '2026-12-09T22:00:00Z'
+        }
+        $cycle.counters = @{ checklistReviews = 1; workerRuns = 1; diffReviews = 1; tests = 1 }
+        $cycle.runs = @(
+            (New-MergeRun -Step 'worker' -RunId "lc-$Name-w" -Family 'composer' -Commit $tip -Verdict $null)
+            (New-MergeRun -Step 'diff-review' -RunId "lc-$Name-d1" -Family 'deepseek' -Commit $tip -Verdict 'clean')
+        )
+        $cycle.tests = @(@{
+            commit   = $tip
+            status   = 'ran'
+            exitCode = 0
+            at       = '2026-12-09T22:00:00Z'
+        })
+        if ($EditCycle) { & $EditCycle $cycle }
+        Write-CycleFixture -Repo $Repo -CycleName $Name -Cycle $cycle
+        return [pscustomobject]@{ Tip = $tip; Base = $base; Work = $work; Target = $Target }
+    }
+
     function script:Initialize-MergeReady {
         param(
             [Parameter(Mandatory)][string]$Repo,
@@ -2429,6 +2549,25 @@ Describe 'light-cycle merge' {
         if ($LASTEXITCODE -ne 0) { throw 'checkout side failed' }
         $r = Invoke-MergeCommand $repo $name
         Assert-MergeStopped $r $repo $name 'merge check 1: not on main'
+    }
+
+    It 'refuses when not on the base target for a base-branch cycle' {
+        $repo = New-TestRepo
+        $name = 'm-baset'
+        Initialize-MergeReadyOnBase -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'switch main failed' }
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeStopped $r $repo $name 'merge check 1: not on auto-reviewer: main'
+    }
+
+    It 'merges on the recorded base branch when checkout matches target' {
+        $repo = New-TestRepo
+        $name = 'm-baseok'
+        Initialize-MergeReadyOnBase -Repo $repo -Name $name -FilesJson (New-MergeFilesJson @('change.txt')) | Out-Null
+        @(& git -C $repo rev-parse --abbrev-ref HEAD)[0] | Should -Be 'auto-reviewer'
+        $r = Invoke-MergeCommand $repo $name
+        Assert-MergeSucceeded $r $repo $name
     }
 
     It 'refuses when a merge is in progress' {

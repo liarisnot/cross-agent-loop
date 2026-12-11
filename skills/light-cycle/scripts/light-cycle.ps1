@@ -241,6 +241,15 @@ function Read-Cycle {
     }
 }
 
+function Get-CycleMergeTarget {
+    param([Parameter(Mandatory)][object]$Cycle)
+    $prop = $Cycle.PSObject.Properties['target']
+    if ($null -ne $prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.Value)) {
+        return ([string]$prop.Value).Trim()
+    }
+    return 'main'
+}
+
 function Write-Cycle {
     param(
         [Parameter(Mandatory)][string]$Repository,
@@ -268,8 +277,15 @@ function Invoke-StartCycle {
   Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
     try {
         if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
-        $branch = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
-        if ($branch -cne 'main') { throw 'not on main' }
+        try {
+            $target = Resolve-MergeTarget -Repository $Repository
+        } catch {
+            $msg = $_.Exception.Message
+            if ($msg -cmatch '^not on main or a base branch: ') {
+                throw 'not on main'
+            }
+            throw
+        }
 
         $fixBranch = "fix/$Name"
         & git -C $Repository show-ref --verify --quiet "refs/heads/$fixBranch" 2>&1 | Out-Null
@@ -304,28 +320,50 @@ function Invoke-StartCycle {
             $cycleLock = Join-Path $work '.lock'
             Enter-WorkLock -Path $cycleLock -Busy 'another session is working on this cycle'
             try {
-                $mainSha = @(Invoke-GitRepo $Repository 'rev-parse' 'main')[0]
-                & git -C $Repository branch $fixBranch main 2>&1 | Out-Null
+                $baseSha = @(Invoke-GitRepo $Repository 'rev-parse' $target)[0]
+                & git -C $Repository branch $fixBranch $target 2>&1 | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw 'git branch failed' }
                 $createdBranch = $true
 
-                $cycle = [ordered]@{
-                    name           = $Name
-                    branch         = $fixBranch
-                    baseSha        = $mainSha
-                    phase          = 'checklist'
-                    title          = $null
-                    workerWorktree = $null
-                    stop           = $null
-                    approved       = $null
-                    counters       = @{
-                        checklistReviews = 0
-                        workerRuns       = 0
-                        diffReviews      = 0
-                        tests            = 0
+                if ($target -ceq 'main') {
+                    $cycle = [ordered]@{
+                        name           = $Name
+                        branch         = $fixBranch
+                        baseSha        = $baseSha
+                        phase          = 'checklist'
+                        title          = $null
+                        workerWorktree = $null
+                        stop           = $null
+                        approved       = $null
+                        counters       = @{
+                            checklistReviews = 0
+                            workerRuns       = 0
+                            diffReviews      = 0
+                            tests            = 0
+                        }
+                        runs           = @()
+                        tests          = @()
                     }
-                    runs           = @()
-                    tests          = @()
+                } else {
+                    $cycle = [ordered]@{
+                        name           = $Name
+                        branch         = $fixBranch
+                        baseSha        = $baseSha
+                        target         = $target
+                        phase          = 'checklist'
+                        title          = $null
+                        workerWorktree = $null
+                        stop           = $null
+                        approved       = $null
+                        counters       = @{
+                            checklistReviews = 0
+                            workerRuns       = 0
+                            diffReviews      = 0
+                            tests            = 0
+                        }
+                        runs           = @()
+                        tests          = @()
+                    }
                 }
                 Write-Cycle -Repository $Repository -Name $Name -Cycle ([pscustomobject]$cycle)
             } finally {
@@ -336,7 +374,8 @@ function Invoke-StartCycle {
                 name    = $Name
                 phase   = 'checklist'
                 branch  = $fixBranch
-                baseSha = $mainSha
+                baseSha = $baseSha
+                target  = $target
             }
         } catch {
             if ($createdBranch) {
@@ -367,6 +406,7 @@ function New-StatusCycleItem {
         name           = $FolderName
         phase          = $Cycle.phase
         branch         = $Cycle.branch
+        target         = Get-CycleMergeTarget $Cycle
         fixSha         = $fixSha
         nextRunId      = Get-NextRunId -Cycle $Cycle -FixSha $fixSha
         counters       = $Cycle.counters
@@ -1280,9 +1320,14 @@ function Invoke-MergeCycle {
                 throw "merge check 1: phase is $phase"
             }
 
+            $expected = Get-CycleMergeTarget $cycle
             $head = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0]
-            if ([string]$head -cne 'main') {
-                Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 1: not on main'
+            if ([string]$head -cne $expected) {
+                if ($expected -ceq 'main') {
+                    Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message 'merge check 1: not on main'
+                } else {
+                    Stop-MergeCheck -Repository $Repository -Cycle $cycle -Message "merge check 1: not on ${expected}: $head"
+                }
             }
             & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
             if ($LASTEXITCODE -eq 0) {
