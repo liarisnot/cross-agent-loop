@@ -41,3 +41,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-10T23:03:26Z [fix-up] base-prims: 1 files, 8 lines — fixture commits a work commit on feature/queue before taking signed-off.sha, so the sha is not in main until delivery
 - 2026-12-11T00:16:18Z [fix-up] resolver: 1 files, 2 lines — case-sensitive recorded-base check in Resolve-MergeTarget; checkout branch validated against the base pattern
 - 2026-12-11T00:59:19Z [decision] commit-file: kept the worker's Get-GitWorktreeSafeRepository (uses a shorter drive alias of the repo when git's worktree git dir would pass PATH_MAX-40); engages only on long repo paths such as sandbox test repos; as-built note at sign-off
+- 2026-12-11T02:19:08Z [fix-up] doc-claims: 1 file, 8 lines - the worker took repeated -AdoptReview through a ValueFromRemainingArguments parameter; added a startup check so any other leftover argument fails with 'unknown argument'
