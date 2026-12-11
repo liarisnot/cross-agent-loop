@@ -3,6 +3,7 @@
 *   **Author:** Eugene Chin
 *   **Status:** Approved
 *   **Date:** 2026-12-10
+*   **Amended:** 2026-12-11, build findings folded in after sign-off, marked "(as built)"
 *   **Brief:** [`docs/briefs/base-branch.md`](../briefs/base-branch.md) (approved 2026-12-10, two lens rounds)
 
 --------------------------------------------------------------------------------
@@ -212,6 +213,8 @@ Every `main` site, its new reference, and what happens when `base` is absent (al
 | 17 | Test fixtures in `feature.Tests.ps1`, `WorkGuard.Tests.ps1`, `light-cycle.Tests.ps1` | unchanged, plus a parallel base-branch fixture set |
 | 18 | Prose: `SKILL.md` (10 on 9 lines), `stages/signoff.md` (6), `stages/build.md` (3), `stages/design.md`, `stages/status.md`, `skills/brainstorm/SKILL.md`, `skills/light-cycle/SKILL.md` (3, one of them the checklist review's `-Base main`) | the resolved target and the [vocabulary](#terms); the `main`-literal test in Risks fails on any hit outside its allow-list |
 
+**(as built)** Row 2: the refusal text is "base branch `<b>` is checked out in another worktree: `<path>`", the same wording as `commit-file`'s refusal; a missing `main` for a `main` feature keeps today's "no main branch". Row 7: the fallback to `main` applies only when the base branch is missing; when it exists but is checked out in another worktree, abandon does not switch, and `checkout` reports the feature branch. Rows 14 and 16: `start` on a branch that is neither `main` nor a recorded base branch keeps today's refusal text "not on main"; merge check 1 on a base-branch cycle refuses with "merge check 1: not on `<target>`: `<checkout>`", and a `main` cycle keeps "merge check 1: not on main".
+
 A **recorded base branch** is a local branch other than `main`, `feature/*` and `fix/*` that is named as a base by a record, where the records are read from these trees: every `feature/*` tip (its `feature.json` `base`), and every **candidate branch**, meaning every local branch (`refs/heads/*`) except `main`, `feature/*` and `fix/*` (the `Base:` lines of `docs/briefs/*.md` and the `base` of `docs/features/*/feature.json` in that branch's own tree). A candidate branch is recorded only when a record names it. So a branch whose only record is a brief committed onto it, or a feature whose branch was deleted after `finish`, still makes it a base branch. `main`'s tree is read too, so a base branch whose records were delivered stays recorded while it exists. `Get-RecordedBaseBranches` computes the set with `git ls-tree` and `git show <ref>:<path>` (as `Get-FeatureJsonFromRef` does); it is the only list status, reconcile, `light-cycle` and the hook read.
 
 ### Reading from the base branch
@@ -221,6 +224,8 @@ Reads that today use the working tree read the base branch's ref when the checko
 *   `new`'s design-doc checks in `Resolve-NewFeatureDesignDoc`: both the default-name collision and `designDocExists` read `git cat-file -e <base>:<path>`, and the working-tree check stays beside them, because `Test-TreeClean` ignores untracked files and an untracked `docs/designs/<name>.md` would otherwise be overwritten after `switch -c`. A file found without `-DesignDoc` keeps today's error: "design doc docs/designs/<name>.md already exists; pass -DesignDoc to adopt it, or choose another name".
 *   `new`'s name check: the name is taken when `refs/heads/feature/<name>` exists or `docs/features/<name>/feature.json` is in `main`'s tree, a recorded base branch's tree or a `feature/*` tip; the error is "feature `<name>` already exists on `<place>`". A brief of the same name is not a collision.
 *   Brief discovery in `stages/design.md`: `docs/briefs/<name>.md` is read with `git show <base>:docs/briefs/<name>.md`. The copy step (from `.xagent/brainstorm/` into `docs/briefs/`) runs only when the brief is not yet on the base branch, which after this change means a brief approved before it.
+
+**(as built)** The batch reader was built in the status task rather than held back until the speed budget was missed. `WorkGuard.psm1` reads objects through one `git cat-file --batch` process per repository (`Read-GitCatFileText`, `Get-GitObjectLines`, opened and closed by `Enter-GitCatFileScope` / `Exit-GitCatFileScope`), and `Get-FeatureList` lists branch heads and `main`'s commits once per call. Measured on the host: 1.96 s for the whole `feature.ps1 status -Base` process on a base branch with 30 feature records (about 28 git calls), most of it PowerShell start-up. The speed test keeps 2 s on the host and allows 4 s inside the AppContainer sandbox, which ran the same test in 2.2 s.
 
 ### The off-checkout commit
 
@@ -235,6 +240,10 @@ New subcommand `feature.ps1 commit-file -Repo <repo> -Branch <b> -Path <repo pat
 7.  Every `-Path` must be repo-relative, inside the repo, and outside `.git/`; anything else is refused before any change.
 
 It prints `{ok, branch, commit, checkout, unchanged}`, which the lead turns into "Committed `<path>` to `<b>` at `<short sha>`; your checkout stays on `<checkout>`." It never merges.
+
+**(as built)** Step 3's clean check also refuses an untracked or ignored file at the path, which `git diff` alone does not see, so a user's file is never overwritten.
+
+**(as built)** Git refuses to add a worktree whose administrative folder path (`.git/worktrees/<name>`) would pass its path limit (PATH_MAX − 40, 220 characters on Windows), which long sandbox test paths reach. `New-TempWorktree`, `Remove-TempWorktree` and `Add-FilesToBranch` first look for a shorter path to the same repository (another drive letter that maps to it, checked by comparing `--git-common-dir`) and use it when the plain path is too long. Ordinary repo paths are unchanged.
 
 ### Base-scoped status
 
@@ -279,6 +288,8 @@ Every other remaining path is an unadopted row; the row names the file only. The
 Because a delivered doc is in `main`'s tree, it stops being a row after the delivery. `deliver` therefore lists the unadopted docs it is about to carry into `main` in its result, and the lead shows them before reporting the delivery done; adopting them first is the user's call.
 
 **Moving review files at adoption.** At adoption through `feature new -DesignDoc`, the lead lists the candidates, `git diff --name-only --diff-filter=A main...<base>` outside `docs/designs/` and `docs/briefs/` whose path contains the design file's stem, and asks which are its reviews. The existing `feature.ps1 commit-records` gains `-AdoptReview <path>` (repeatable): it refuses a path that is untracked, modified, outside the repo, inside `docs/features/`, or whose basename repeats another `-AdoptReview` or already exists in `reviews/adopted/`; then it creates `docs/features/<name>/reviews/adopted/`, runs `git mv`, and passes both `docs/features/<name>` and the removed source paths to `Invoke-FeatureCommit`, so the removals and additions land in one commit and the tree stays clean. `stages/design.md` has the lead pass `-Message "adopt reviews"`. `Get-ReviewNumber` counts only `reviews/design-*.md` and `reviews/plan-*.md`, so the subfolder does not change review numbering.
+
+**(as built)** `-AdoptReview` is repeatable through a catch-all parameter (`ValueFromRemainingArguments`), because a script run with `pwsh -File` cannot bind a `[string[]]` parameter given twice. To keep mistyped options from being swallowed, `feature.ps1` refuses any leftover argument that is not an `-AdoptReview <path>` pair on `commit-records`, with "unknown argument: <arg>". The rename is staged and committed with `git add` and `git commit` directly rather than through `Invoke-FeatureCommit`; the result is the same single commit.
 
 ### Deliver
 
@@ -696,10 +707,14 @@ Each phase ends with `pwsh -NoProfile -File scripts/test.ps1` green on the host,
 4.  **Delivery and detection.** `deliver`, `Invoke-DeliverSandboxRun`, `Get-UndeliveredBaseCommits`, `check-push`; tests in 16, 17 and 21.
 5.  **Prose and docs.** Files 8–15 and 20, then 22–25.
 
+**(as built)** The planned task `base-readers` was split into `base-prims` (helpers, recorded-base discovery, the fixture) and `base-stage` (`Get-EffectiveStage`, `Get-FeatureList`, the in-progress list). The `main`-literal test moved to phase 5, after the prose it scans; `hooks.Tests.ps1` landed in phase 4 with `check-push`. Phase tests ran through the sandbox, not on the host (see the Verification Plan).
+
 ### Verification Plan
 
 *   **Automated.** `pwsh -NoProfile -File scripts/test.ps1` passes on the host, with the new tests in files 16–21. Two existing tests change, and no other: the exact export list in `WorkGuard.Tests.ps1` ("exports exactly the shared functions") gains the new functions, and `Routing.Tests.ps1`'s `-Base main` assertion on the light-cycle checklist review becomes `-Base <target>`. The sandbox run follows the existing host-run rules for tests that need `D:\`.
 *   **Live trials** (recorded in `docs/test-plan.md`): CUJ 1 in a scratch repo; CUJ 2 with a real build in progress; CUJ 3 on a real base branch; CUJ 4 with a fast-forward hand merge and `git push` to a local bare remote; CUJ 5 by deleting a scratch base branch; CUJ 6 with a real light cycle.
 *   **Compatibility check.** Status, reconcile and `new` on this repo before and after the change produce the same output for the six features already on `main` (apart from new empty fields).
+
+*   **(as built) Where the tests run.** Git for Windows' `sh` cannot start inside the AppContainer sandbox (`NtCreateDirectoryObject` access denied), so `hooks.Tests.ps1` skips there and runs on the host. One sandboxed run is capped at 3600 s and the full suite does not fit, so the feature and light-cycle suites ran in the sandbox (781 passed at sign-off) and the delegate suite, which this feature does not change, ran on the host (341 passed).
 
 *Drafted with the `feature` skill from [cross-agent-loop](https://github.com/liarisnot/cross-agent-loop), which builds on Google's [Elephant-Goldfish Model (EGM)](https://github.com/google/elephant-goldfish-model).*
