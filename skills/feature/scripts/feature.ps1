@@ -966,6 +966,21 @@ function Resolve-StatusBaseScope {
     return $null
 }
 
+function Get-RepoWideContradictions {
+    param([string]$Repository)
+    # -NoEnumerate returns the name array as one object; assign before unwrapping.
+    $recorded = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseName in @($recorded)) {
+        if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
+        $hit = Get-UndeliveredBaseCommits -Repository $Repository -Base $baseName
+        if ($null -eq $hit) { continue }
+        @{
+            kind    = 'undelivered-base'
+            message = "main contains $($hit.base) commits up to $($hit.sha) that no delivery covers; run deliver, or reset main"
+        }
+    }
+}
+
 function Invoke-StatusFeature {
     param([string]$Repository)
     $recordedNames = Get-StatusRecordedBaseNames $Repository
@@ -995,7 +1010,7 @@ function Invoke-StatusFeature {
             selected       = $null
             features       = $features.ToArray()
             openCycles     = $openCycles
-            contradictions = @()
+            contradictions = @(Get-RepoWideContradictions -Repository $Repository)
         }
         $checkout = Get-StatusCheckout $Repository
         $scope = Resolve-StatusBaseScope $Repository '' $null $recordedNames
@@ -1070,7 +1085,7 @@ function Invoke-StatusFeature {
         warnings              = [string[]]@($warnings)
         features              = @()
         openCycles            = $openCycles
-        contradictions        = @()
+        contradictions        = @(Get-RepoWideContradictions -Repository $Repository)
     }
     if ($isDone) {
         $sha = Get-StatusSignedOffSha $feat
@@ -2828,6 +2843,10 @@ function Invoke-ReconcileFeature {
             }
         }
 
+        foreach ($row in @(Get-RepoWideContradictions -Repository $Repository)) {
+            if ($row -is [hashtable]) { $contradictions.Add($row) | Out-Null }
+        }
+
         Out-FeatureOk @{
             name           = $FeatureName
             changes        = @($changes)
@@ -4121,7 +4140,7 @@ try {
         'reconcile' {
             $fname = Select-FeatureName $repoRoot
             if ($null -eq $fname) {
-                Out-FeatureOk @{ contradictions = @() }
+                Out-FeatureOk @{ contradictions = @(Get-RepoWideContradictions -Repository $repoRoot) }
             }
             Invoke-ReconcileFeature $repoRoot $fname
         }
