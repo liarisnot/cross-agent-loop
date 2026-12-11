@@ -402,6 +402,22 @@ Describe 'cache path (unit)' {
 Describe 'feature.ps1 new' {
     BeforeAll {
         Import-WorkGuard
+        function script:Get-NewFeatureJsonText {
+            param([string]$Repo, [string]$Name)
+            $path = Join-Path $Repo "docs/features/$Name/feature.json"
+            return [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($path))
+        }
+        function script:Get-ExpectedNewFeatureJson {
+            param([string]$Name, [string]$BaseName)
+            $baseLine = ''
+            if (-not [string]::IsNullOrEmpty($BaseName)) {
+                $baseLine = "`n  `"base`": `"$BaseName`","
+            }
+            return "{`n  `"name`": `"$Name`",`n  `"stage`": `"design`",`n  `"checkin`": `"on-problems`",`n  `"designDoc`": `"docs/designs/$Name.md`",$baseLine`n  `"gates`": {}`n}`n"
+        }
+        function script:Get-ResultKeyList($obj) {
+            return ((@($obj.PSObject.Properties.Name) | Sort-Object) -join ',')
+        }
     }
 
     It 'refuses a dirty tree' {
@@ -617,6 +633,349 @@ Describe 'feature.ps1 new' {
         $good = Invoke-FeatureInProcess @('new', '-Name', 'wlock', '-Repo', $repo) -WorkingDirectory $repo
         Assert-FeatureOk $good
         Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'keeps a main feature record byte-identical and reports base main' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'main'
+        $json.name | Should -Be 'alpha'
+        $json.branch | Should -Be 'feature/alpha'
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeFalse
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' $null)
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'main')[0]).Trim()
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
+    }
+
+    It 'cuts from -Base and records that base after designDoc' {
+        $repo = New-BaseBranchRepo
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeFalse
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'lets -Base main override the checkout' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'main', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'main'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' $null)
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'main')[0]).Trim()
+    }
+
+    It 'cuts from the checked-out base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'cuts from the brief vote and does not treat that brief as a name collision' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Feature @('new', '-Name', 'scoring', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.name | Should -Be 'scoring'
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'scoring') | Should -Be (Get-ExpectedNewFeatureJson 'scoring' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/scoring^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'cuts the next feature from the checked-out feature base' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'worker', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'worker') | Should -Be (Get-ExpectedNewFeatureJson 'worker' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/worker^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'refuses when the brief and the checkout disagree' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/split'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'split', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'brief says main, checkout says auto-reviewer; pass -Base'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/split 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'refuses when the feature branch already exists' {
+        $repo = New-TestRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'alpha') -WorkingDirectory $repo)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'feature alpha already exists on feature/alpha'
+    }
+
+    It 'refuses when the name is taken on a base branch' {
+        $repo = New-BaseBranchRepo -FinishedFeature
+        $r = Invoke-Feature @('new', '-Name', 'queue', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'feature queue already exists on auto-reviewer'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/queue 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $next = Invoke-Feature @('new', '-Name', 'worker', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $next
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+    }
+
+    It 'refuses when the default design doc exists on the base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/designs/alpha.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add design' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        & git -C $repo switch main 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        Test-Path -LiteralPath $designPath | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'design doc docs/designs/alpha.md already exists; pass -DesignDoc to adopt it, or choose another name'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/alpha 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        (@(& git -C $repo rev-parse --abbrev-ref HEAD)[0]).Trim() | Should -Be 'main'
+    }
+
+    It 'reports designDocExists when the adopted doc exists only on the base' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/designs/alpha.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add design' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        Test-Path -LiteralPath $designPath | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-DesignDoc', 'docs/designs/alpha.md', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeTrue
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+    }
+
+    It 'refuses an untracked default design doc when cutting from another base' {
+        $repo = New-BaseBranchRepo
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo cat-file -e 'auto-reviewer:docs/designs/alpha.md' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'design doc docs/designs/alpha.md already exists; pass -DesignDoc to adopt it, or choose another name'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/alpha 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/features/alpha') | Should -BeFalse
+    }
+}
+
+Describe 'feature.ps1 resolve-base' {
+    It 'reports main by default and does not write .git/info/exclude' {
+        $repo = New-TestRepo
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.base | Should -Be 'main'
+        $r.Json.baseFrom | Should -Be 'default'
+        ((@($r.Json.PSObject.Properties.Name) | Sort-Object) -join ',') | Should -Be 'base,baseFrom,ok'
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+
+    It 'reports -Base as flag' {
+        $repo = New-BaseBranchRepo
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'flag'
+    }
+
+    It 'reports the checked-out base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'checkout'
+    }
+
+    It 'reports a brief vote' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Feature @('resolve-base', '-Name', 'scoring', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'brief'
+    }
+
+    It 'reports the checked-out feature base while a feature is in progress' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'queue', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $r = Invoke-Feature @('resolve-base', '-Name', 'worker', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'feature'
+    }
+
+    It 'refuses when the brief and the checkout disagree' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/split'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('resolve-base', '-Name', 'split', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'brief says main, checkout says auto-reviewer; pass -Base'
+    }
+
+    It 'requires a feature name' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('resolve-base', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'feature name required'
+    }
+}
+
+Describe 'feature.ps1 hook install' {
+    BeforeAll {
+        function script:Get-TestPrePushPath {
+            param([string]$Repo)
+            $common = @(& git -C $Repo rev-parse --git-common-dir)[0]
+            if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $Repo $common }
+            return (Join-Path $common 'hooks/pre-push')
+        }
+        function script:Test-SameBytes {
+            param([byte[]]$Left, [byte[]]$Right)
+            if ($null -eq $Left -or $null -eq $Right) { return $false }
+            if ($Left.Length -ne $Right.Length) { return $false }
+            return [Linq.Enumerable]::SequenceEqual([byte[]]$Left, [byte[]]$Right)
+        }
+    }
+
+    It 'writes the hook when it is absent' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        Test-Path -LiteralPath $path | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        $json.base | Should -Be 'auto-reviewer'
+        Test-Path -LiteralPath $path | Should -BeTrue
+        $text = [IO.File]::ReadAllText($path)
+        $text | Should -Match '(?m)^#!/bin/sh$'
+        $text | Should -Match '(?m)^# xagent-pre-push v1$'
+        $text | Should -Not -Match '__PWSH__'
+        $text | Should -Not -Match '__SKILL_DIR__'
+        $text | Should -Not -Match "`r"
+        $pwsh = (Get-Process -Id $PID).Path -replace '\\', '/'
+        $skillDir = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) -replace '\\', '/'
+        $pwsh.Contains('\') | Should -BeFalse
+        $skillDir.Contains('\') | Should -BeFalse
+        $text.Contains($pwsh) | Should -BeTrue
+        $text.Contains($skillDir) | Should -BeTrue
+        $text | Should -Match 'check-push -Repo'
+        $text | Should -Match 'refs/heads/main'
+    }
+
+    It 'leaves an installed v1 hook unchanged' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# xagent-pre-push v1`n# sentinel-installed`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $before = [IO.File]::ReadAllBytes($path)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        (Test-SameBytes $before ([IO.File]::ReadAllBytes($path))) | Should -BeTrue
+    }
+
+    It 'replaces an older marker' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# xagent-pre-push v0`n# sentinel-old`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        $text = [IO.File]::ReadAllText($path)
+        $text | Should -Match '(?m)^# xagent-pre-push v1$'
+        $text | Should -Not -Match 'sentinel-old'
+        $text | Should -Not -Match '__PWSH__'
+        $text | Should -Not -Match '__SKILL_DIR__'
+        $pwsh = (Get-Process -Id $PID).Path -replace '\\', '/'
+        $skillDir = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) -replace '\\', '/'
+        $pwsh.Contains('\') | Should -BeFalse
+        $skillDir.Contains('\') | Should -BeFalse
+        $text.Contains($pwsh) | Should -BeTrue
+        $text.Contains($skillDir) | Should -BeTrue
+    }
+
+    It 'does not replace a foreign hook' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# foreign hook`necho no`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $before = [IO.File]::ReadAllBytes($path)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'foreign'
+        $json.base | Should -Be 'auto-reviewer'
+        (Test-SameBytes $before ([IO.File]::ReadAllBytes($path))) | Should -BeTrue
+    }
+
+    It 'does not write when core.hooksPath is set' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo config core.hooksPath .githooks 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $path = Get-TestPrePushPath $repo
+        Test-Path -LiteralPath $path | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'hooksPath'
+        $json.base | Should -Be 'auto-reviewer'
+        Test-Path -LiteralPath $path | Should -BeFalse
     }
 }
 

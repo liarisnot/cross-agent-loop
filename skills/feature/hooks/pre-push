@@ -1,0 +1,23 @@
+#!/bin/sh
+# xagent-pre-push v1
+# The command below is filled in at install with forward-slash paths.
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha remote_ref remote_sha
+do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$local_sha" != "$zero" ]
+  then
+    out=$("__PWSH__" -NoProfile -File "__SKILL_DIR__/scripts/feature.ps1" check-push -Repo "$(git rev-parse --show-toplevel)" -Target "$local_sha" 2>/dev/null)
+    code=$?
+    if [ "$code" -eq 3 ]
+    then
+      printf '%s\n' "$out"
+      exit 3
+    fi
+    if [ "$code" -ne 0 ]
+    then
+      echo "xagent pre-push: check-push exited $code; allowing the push" >&2
+    fi
+    exit 0
+  fi
+done
+exit 0
