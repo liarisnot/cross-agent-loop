@@ -27,6 +27,7 @@ param(
     [string]$BaseSha,
     [string]$TimeoutSec,
     [string]$DesignDoc,
+    [string]$Base,
     [string]$Branch,
     [string]$Path,
     [string]$From,
@@ -57,6 +58,7 @@ $null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../de
 $script:TemplateDecisions = Join-Path $script:SkillDir 'templates/decisions.md'
 $script:LockHeld = $false
 $script:LockPath = $null
+$script:BaseParameterPassed = $PSBoundParameters.ContainsKey('Base')
 
 function Out-FeatureOk([hashtable]$h) {
     $h['ok'] = $true
@@ -98,11 +100,29 @@ function Assert-RepoRelativeDesignDoc([string]$Normalized) {
     }
 }
 
+function Test-GitTreePath {
+    param([string]$Repository, [string]$Ref, [string]$Path)
+    & git -C $Repository cat-file -e "${Ref}:${Path}" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-NewFeatureDesignDocPresent {
+    param(
+        [string]$Repository,
+        [string]$Base,
+        [string]$RelativePath
+    )
+    $full = Join-Path $Repository $RelativePath
+    if (Test-Path -LiteralPath $full) { return $true }
+    return (Test-GitTreePath $Repository $Base $RelativePath)
+}
+
 function Resolve-NewFeatureDesignDoc {
     param(
         [string]$Repository,
         [string]$FeatureName,
-        [string]$DesignDocInput
+        [string]$DesignDocInput,
+        [string]$Base
     )
     if (Test-DesignDocGiven $DesignDocInput) {
         Assert-OneLine '-DesignDoc' $DesignDocInput
@@ -115,13 +135,11 @@ function Resolve-NewFeatureDesignDoc {
         }
     } else {
         $designDoc = "docs/designs/$FeatureName.md"
-        $defaultFull = Join-Path $Repository $designDoc
-        if (Test-Path -LiteralPath $defaultFull) {
-            throw "design doc docs/designs/$FeatureName.md already exists; pass -DesignDoc to adopt it, or choose another name"
-        }
     }
-    $designDocFull = Join-Path $Repository $designDoc
-    $designDocExists = Test-Path -LiteralPath $designDocFull
+    $designDocExists = Test-NewFeatureDesignDocPresent $Repository $Base $designDoc
+    if (-not (Test-DesignDocGiven $DesignDocInput) -and $designDocExists) {
+        throw "design doc docs/designs/$FeatureName.md already exists; pass -DesignDoc to adopt it, or choose another name"
+    }
     return @{ designDoc = $designDoc; designDocExists = $designDocExists }
 }
 
@@ -831,6 +849,144 @@ function Exit-FeatureLock {
     $script:LockPath = $null
 }
 
+function Assert-NewFeatureNameAvailable {
+    param([string]$Repository, [string]$FeatureName)
+    $branch = "feature/$FeatureName"
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$branch" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { throw "feature $FeatureName already exists on $branch" }
+
+    $rel = "docs/features/$FeatureName/feature.json"
+    & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0 -and (Test-GitTreePath $Repository 'main' $rel)) {
+        throw "feature $FeatureName already exists on main"
+    }
+    # Assign first. -NoEnumerate makes a direct foreach see the whole array as one value.
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseBranch in @($recordedBases)) {
+        if ($baseBranch -isnot [string] -or [string]::IsNullOrWhiteSpace($baseBranch)) { continue }
+        if (Test-GitTreePath $Repository $baseBranch $rel) {
+            throw "feature $FeatureName already exists on $baseBranch"
+        }
+    }
+    foreach ($other in @(Get-FeatureBranchNames $Repository)) {
+        if ($other -isnot [string] -or [string]::IsNullOrWhiteSpace($other)) { continue }
+        $tip = "feature/$other"
+        if (Test-GitTreePath $Repository $tip $rel) {
+            throw "feature $FeatureName already exists on $tip"
+        }
+    }
+}
+
+function Test-OtherFeatureNamesBase {
+    param([string]$Repository, [string]$BaseName)
+    foreach ($featureName in @(Get-FeatureBranchNames $Repository)) {
+        if ($featureName -isnot [string] -or [string]::IsNullOrWhiteSpace($featureName)) { continue }
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
+        if ($null -eq $feat) { continue }
+        $prop = $feat.PSObject.Properties['base']
+        if ($null -ne $prop -and [string]$prop.Value -ceq $BaseName) { return $true }
+    }
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($ref in @($recordedBases)) {
+        if ($ref -isnot [string] -or [string]::IsNullOrWhiteSpace($ref)) { continue }
+        $paths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $ref '--' 'docs/features')
+        foreach ($path in $paths) {
+            if ($path -isnot [string] -or $path -notmatch '^docs/features/([^/]+)/feature\.json$') { continue }
+            $feat = Get-FeatureJsonFromRef $Repository $ref $Matches[1]
+            if ($null -eq $feat) { continue }
+            $prop = $feat.PSObject.Properties['base']
+            if ($null -ne $prop -and [string]$prop.Value -ceq $BaseName) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-ResolvedNewFeatureBase {
+    param([string]$Repository, [string]$FeatureName)
+    if ($script:BaseParameterPassed) {
+        return (Resolve-BaseBranch -Repository $Repository -Name $FeatureName -Base $Base)
+    }
+    return (Resolve-BaseBranch -Repository $Repository -Name $FeatureName)
+}
+
+function Get-GitCommonDirectory {
+    param([string]$Repository)
+    $commonDir = @(Invoke-GitRepo $Repository 'rev-parse' '--git-common-dir')[0]
+    if ($commonDir -isnot [string] -or [string]::IsNullOrWhiteSpace($commonDir)) {
+        throw 'git rev-parse --git-common-dir returned no path'
+    }
+    if (-not [IO.Path]::IsPathRooted($commonDir)) {
+        $commonDir = Join-Path $Repository $commonDir
+    }
+    return $commonDir
+}
+
+function Get-PrePushHookFile {
+    param([string]$Repository)
+    return (Join-Path (Get-GitCommonDirectory $Repository) 'hooks/pre-push')
+}
+
+function Test-CoreHooksPathSet {
+    param([string]$Repository)
+    & git -C $Repository config --get core.hooksPath 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Get-PrePushHookMarkerVersion {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $null }
+    foreach ($line in ($Text -split "`n")) {
+        $trim = $line.TrimEnd("`r")
+        if ($trim -cmatch '^# xagent-pre-push v([0-9]+)$') {
+            return [int]$Matches[1]
+        }
+    }
+    return $null
+}
+
+function Get-PrePushHookKind {
+    param([string]$Repository)
+    if (Test-CoreHooksPathSet $Repository) { return 'hooksPath' }
+    $hookFile = Get-PrePushHookFile $Repository
+    if (-not (Test-Path -LiteralPath $hookFile)) { return 'absent' }
+    $version = Get-PrePushHookMarkerVersion ([IO.File]::ReadAllText($hookFile))
+    if ($version -eq 1) { return 'installed' }
+    if ($null -ne $version -and $version -lt 1) { return 'older' }
+    return 'foreign'
+}
+
+function Get-PrePushHookState {
+    param([string]$Repository)
+    $kind = Get-PrePushHookKind $Repository
+    if ($kind -eq 'older') { return 'foreign' }
+    return $kind
+}
+
+function Write-InstalledPrePushHook {
+    param([string]$Repository)
+    $hookFile = Get-PrePushHookFile $Repository
+    $hookDir = Split-Path -Parent $hookFile
+    if (-not (Test-Path -LiteralPath $hookDir)) {
+        New-Item -ItemType Directory -Force -Path $hookDir | Out-Null
+    }
+    $pwshPath = ((Get-Process -Id $PID).Path) -replace '\\', '/'
+    $skillDir = ([IO.Path]::GetFullPath($script:SkillDir)) -replace '\\', '/'
+    $templatePath = Join-Path $script:SkillDir 'hooks/pre-push'
+    $text = [IO.File]::ReadAllText($templatePath)
+    $text = $text.Replace('__PWSH__', $pwshPath).Replace('__SKILL_DIR__', $skillDir)
+    $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    [IO.File]::WriteAllText($hookFile, $text, [Text.UTF8Encoding]::new($false))
+}
+
+function Install-PrePushHook {
+    param([string]$Repository)
+    $kind = Get-PrePushHookKind $Repository
+    if ($kind -eq 'hooksPath' -or $kind -eq 'foreign' -or $kind -eq 'installed') { return $kind }
+    Write-InstalledPrePushHook $Repository
+    return 'installed'
+}
+
 function Invoke-NewFeature {
     param([string]$Repository)
     if (-not $Name) { throw 'feature name required' }
@@ -840,19 +996,21 @@ function Invoke-NewFeature {
     Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
     try {
         if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
-        & git -C $Repository show-ref --verify --quiet "refs/heads/feature/$Name" 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { throw "branch feature/$Name already exists" }
+        Assert-NewFeatureNameAvailable $Repository $Name
         if (@(Get-InProgressFeatures $Repository).Count -gt 0) { throw 'another feature is in progress' }
         $open = @(Get-OpenCycles -Repository $Repository)
         if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
 
-        $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc
+        $resolved = Get-ResolvedNewFeatureBase $Repository $Name
+        $baseName = [string]$resolved.base
+        $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc -Base $baseName
         $designDoc = $designInfo.designDoc
         $designDocExists = $designInfo.designDocExists
+        $installHook = ($baseName -cne 'main') -and -not (Test-OtherFeatureNamesBase $Repository $baseName)
 
         Enter-FeatureLock $Repository $Name
         try {
-            Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" 'main' | Out-Null
+            Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" $baseName | Out-Null
             $featDir = Join-Path $Repository "docs/features/$Name"
             New-Item -ItemType Directory -Force $featDir | Out-Null
             $feature = [ordered]@{
@@ -860,8 +1018,9 @@ function Invoke-NewFeature {
                 stage     = 'design'
                 checkin   = 'on-problems'
                 designDoc = $designDoc
-                gates     = @{}
             }
+            if ($baseName -cne 'main') { $feature['base'] = $baseName }
+            $feature['gates'] = @{}
             $featPath = Join-Path $featDir 'feature.json'
             Write-FeatureJsonFile $featPath $feature
             $tpl = [IO.File]::ReadAllText($script:TemplateDecisions, [Text.UTF8Encoding]::new($false))
@@ -869,12 +1028,15 @@ function Invoke-NewFeature {
             Write-TextLf (Join-Path $featDir 'decisions.md') $tpl
             $rel = "docs/features/$Name"
             $null = Invoke-FeatureCommit $Repository "feature($Name): start" @($rel)
-            Out-FeatureOk @{
+            $result = @{
                 name            = $Name
                 branch          = "feature/$Name"
                 designDoc       = $designDoc
                 designDocExists = $designDocExists
+                base            = $baseName
             }
+            if ($installHook) { $result['hook'] = Install-PrePushHook -Repository $Repository }
+            Out-FeatureOk $result
         } finally {
             Exit-FeatureLock
         }
@@ -3344,6 +3506,17 @@ function Invoke-CheckinFeature {
     }
 }
 
+function Invoke-ResolveBase {
+    param([string]$Repository)
+    if (-not $Name) { throw 'feature name required' }
+    if (-not (Test-FeatureName $Name)) { throw 'invalid feature name' }
+    $resolved = Get-ResolvedNewFeatureBase $Repository $Name
+    Out-FeatureOk @{
+        base     = [string]$resolved.base
+        baseFrom = [string]$resolved.baseFrom
+    }
+}
+
 function Invoke-CommitFile {
     param([string]$Repository)
     if (-not $Message) { throw '-Message is required' }
@@ -3368,13 +3541,19 @@ try {
         return
     }
 
-    Assert-DelegateFiles
     $repoRoot = Resolve-Repository -Repo $Repo -Cwd $Cwd
-    Ensure-XagentExclude $repoRoot
+    # resolve-base and check-push read the repo and must not write.
+    if ($Subcommand -ne 'resolve-base' -and $Subcommand -ne 'check-push') {
+        Assert-DelegateFiles
+        Ensure-XagentExclude $repoRoot
+    }
 
     if (-not $Subcommand) { throw 'subcommand required' }
 
     switch ($Subcommand) {
+        'resolve-base' {
+            Invoke-ResolveBase $repoRoot
+        }
         'new' {
             Invoke-NewFeature $repoRoot
         }
