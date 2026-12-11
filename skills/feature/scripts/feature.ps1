@@ -32,6 +32,7 @@ param(
     [string]$Branch,
     [string]$Path,
     [string]$From,
+    [string]$Target,
     [switch]$Replace,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Rest
@@ -4037,6 +4038,26 @@ function Invoke-ResolveBase {
     }
 }
 
+function Invoke-CheckPush {
+    param(
+        [string]$Repository,
+        [string]$TargetRev
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetRev)) { $TargetRev = 'main' }
+    $targetRev = $TargetRev.Trim()
+    # -NoEnumerate returns the name array as one object; assign before unwrapping.
+    $recorded = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseName in @($recorded)) {
+        if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
+        $hit = Get-UndeliveredBaseCommits -Repository $Repository -Base $baseName -Target $targetRev
+        if ($null -eq $hit) { continue }
+        $line = "main contains $($hit.base) commits up to $($hit.sha) that no delivery covers; run deliver, or reset main"
+        [Console]::Out.WriteLine($line)
+        exit 3
+    }
+    exit 0
+}
+
 function Invoke-CommitFile {
     param([string]$Repository)
     if (-not $Message) { throw '-Message is required' }
@@ -4473,9 +4494,16 @@ try {
         'deliver' {
             Invoke-DeliverFeature $repoRoot
         }
+        'check-push' {
+            Invoke-CheckPush -Repository $repoRoot -TargetRev $Target
+        }
         default { throw "unknown subcommand $Subcommand" }
     }
 } catch {
     $msg = $_.Exception.Message
+    if ($Subcommand -ceq 'check-push') {
+        [Console]::Error.WriteLine($msg)
+        exit 1
+    }
     Out-FeatureFail $msg
 }

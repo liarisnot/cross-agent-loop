@@ -955,6 +955,82 @@ Describe 'feature.ps1 resolve-base' {
     }
 }
 
+Describe 'feature.ps1 check-push' {
+    BeforeAll { Import-WorkGuard }
+
+    It 'exits 0 with empty stdout when main has no undelivered bases' {
+        $repo = New-BaseBranchRepo -Delivered
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Raw | Should -Be ''
+        $r.Json | Should -BeNullOrEmpty
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+
+    It 'exits 3 with the undelivered line on stdout' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 3
+        $r.Raw | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+        $r.Json | Should -BeNullOrEmpty
+    }
+
+    It 'reports the ordinally first base when two are undelivered' {
+        $repo = New-TestRepo
+        & git -C $repo branch alpha main 2>&1 | Out-Null
+        & git -C $repo branch zeta main 2>&1 | Out-Null
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo switch $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch $name failed" }
+            $dir = Join-Path $repo 'docs/briefs'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir "$name.md"), "Base: $name`n", [Text.UTF8Encoding]::new($false))
+            & git -C $repo add -- "docs/briefs/$name.md" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "add $name brief failed" }
+            & git -C $repo commit -m "brief $name" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "commit $name brief failed" }
+        }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'switch main failed' }
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo merge --no-ff -m "merge $name" $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "merge $name failed" }
+        }
+        $alpha = "$(@(& git -C $repo rev-parse 'alpha')[0])".Trim()
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 3
+        $r.Raw | Should -BeExactly "main contains alpha commits up to $alpha that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'writes nothing: .git/info/exclude unchanged' {
+        $repo = New-BaseBranchRepo
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+}
+
 Describe 'feature.ps1 hook install' {
     BeforeAll {
         function script:Get-TestPrePushPath {
