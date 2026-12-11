@@ -52,3 +52,4 @@ Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by
 - 2026-12-11T07:30:06Z [decision] docs: verify ran the full suite and hit verify's 900 s test limit (no failure seen); merged README/CHANGELOG-only change; the phase 5 full-suite run is the check
 - 2026-12-11T07:30:49Z [decision] phase 5 test: the full suite does not fit the sandbox's 3600 s cap; ran the feature and light-cycle suites in the sandbox (the delegate suite is untouched by this feature and runs on the host at sign-off)
 - 2026-12-11T08:20:25Z [stage] build -> signoff: build complete: all 17 tasks merged, phase tests 1-5 passed
+- 2026-12-11T08:27:32Z [decision] full suite: reused phase 5 sandbox run at ee50008 (feature and light-cycle, 779 passed; only feature records changed since) plus the delegate suite on the host at 9d6e9d0 (341 passed) and hooks.Tests.ps1 on the host (6 passed)
