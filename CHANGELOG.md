@@ -8,6 +8,12 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 
 ### Added
 
+- **Base branches.** A feature can record an optional `base` branch in `feature.json`; **finish** merges into that branch instead of `main`. Status scopes to a recorded base branch (briefs, features, unadopted docs, behind/ahead of `main`, hook state) and summarizes every base branch from `main`.
+- **`feature.ps1 deliver`.** Runs the repo test suite on a base branch tip and merges it into `main` with trailer `Xagent-Delivery: base=<branch> sha=<tip>`; refuses when `main` is not merged into the base branch, tests fail, or a light cycle is open.
+- **`feature.ps1 commit-file`.** Commits one repo-relative file onto a branch (including off-checkout via a temporary worktree); used when an approved brief lands on its base branch.
+- **`pre-push` hook** (`skills/feature/hooks/pre-push`). On pushes of `main`, refuses when base-branch commits are not covered by a delivery; installed with the first feature on a base branch and refreshed by `deliver`. Fails open if the checker is missing.
+- **`brainstorm` on a base branch.** Approval resolves the base with `resolve-base`, writes `Base:` (and `Source:` when seeding from an existing doc), and commits the brief through `commit-file`; rough docs on the base branch can be adopted through a "Starting from an existing doc" step.
+- **`light-cycle` on a base branch.** Start on `main` or a recorded base branch; `fix/<name>` is cut from and merged back into the resolved target (stored in `cycle.json` as `target` when not `main`).
 - **`light-cycle` skill.** One guarded small fix on `main`: checklist, one goldfish checklist review, one plain-language approval, a sandboxed worker, a cross-family diff review, sandboxed tests, then a guarded `--no-ff` merge with trailer `Xagent-Cycle: <name>`. Design: `docs/designs/light-cycle.md`.
 - `skills/feature/scripts/WorkGuard.psm1`: shared repo lock, open-cycle check and merge helper used by `feature.ps1` and `light-cycle.ps1`.
 - Review standards `skills/delegate/personas/light-checklist-standard.md` and `skills/delegate/personas/light-diff-standard.md` for light-cycle checklist and diff reviews.

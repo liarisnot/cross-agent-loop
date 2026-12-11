@@ -26,7 +26,16 @@ param(
     [string]$Worktree,
     [string]$BaseSha,
     [string]$TimeoutSec,
-    [string]$DesignDoc
+    [string]$DesignDoc,
+    [string]$Base,
+    [string]$Command,
+    [string]$Branch,
+    [string]$Path,
+    [string]$From,
+    [string]$Target,
+    [switch]$Replace,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +62,7 @@ $null = Import-Module ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../de
 $script:TemplateDecisions = Join-Path $script:SkillDir 'templates/decisions.md'
 $script:LockHeld = $false
 $script:LockPath = $null
+$script:BaseParameterPassed = $PSBoundParameters.ContainsKey('Base')
 
 function Out-FeatureOk([hashtable]$h) {
     $h['ok'] = $true
@@ -94,11 +104,29 @@ function Assert-RepoRelativeDesignDoc([string]$Normalized) {
     }
 }
 
+function Test-GitTreePath {
+    param([string]$Repository, [string]$Ref, [string]$Path)
+    & git -C $Repository cat-file -e "${Ref}:${Path}" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-NewFeatureDesignDocPresent {
+    param(
+        [string]$Repository,
+        [string]$Base,
+        [string]$RelativePath
+    )
+    $full = Join-Path $Repository $RelativePath
+    if (Test-Path -LiteralPath $full) { return $true }
+    return (Test-GitTreePath $Repository $Base $RelativePath)
+}
+
 function Resolve-NewFeatureDesignDoc {
     param(
         [string]$Repository,
         [string]$FeatureName,
-        [string]$DesignDocInput
+        [string]$DesignDocInput,
+        [string]$Base
     )
     if (Test-DesignDocGiven $DesignDocInput) {
         Assert-OneLine '-DesignDoc' $DesignDocInput
@@ -111,13 +139,11 @@ function Resolve-NewFeatureDesignDoc {
         }
     } else {
         $designDoc = "docs/designs/$FeatureName.md"
-        $defaultFull = Join-Path $Repository $designDoc
-        if (Test-Path -LiteralPath $defaultFull) {
-            throw "design doc docs/designs/$FeatureName.md already exists; pass -DesignDoc to adopt it, or choose another name"
-        }
     }
-    $designDocFull = Join-Path $Repository $designDoc
-    $designDocExists = Test-Path -LiteralPath $designDocFull
+    $designDocExists = Test-NewFeatureDesignDocPresent $Repository $Base $designDoc
+    if (-not (Test-DesignDocGiven $DesignDocInput) -and $designDocExists) {
+        throw "design doc docs/designs/$FeatureName.md already exists; pass -DesignDoc to adopt it, or choose another name"
+    }
     return @{ designDoc = $designDoc; designDocExists = $designDocExists }
 }
 
@@ -176,22 +202,45 @@ function Write-FeatureJsonFile {
 }
 
 function Select-FeatureName {
-    param([string]$Repository)
+    param(
+        [string]$Repository,
+        $KnownList
+    )
     if ($Name) {
         if (-not (Test-FeatureName $Name)) { throw 'invalid feature name' }
         return $Name
     }
+    $hasList = $PSBoundParameters.ContainsKey('KnownList')
     $selRepo = if ($Cwd) { @(Invoke-GitRepo $Cwd 'rev-parse' '--show-toplevel')[0] } else { $Repository }
     $branch = @(Invoke-GitRepo $selRepo 'rev-parse' '--abbrev-ref' 'HEAD')[0]
     if ($branch -match '^feature/(.+)$') {
         $bn = $Matches[1]
-        $feat = Get-FeatureJsonFromRef $Repository $branch $bn
-        if ($feat) {
-            $st = Get-EffectiveStage $Repository $bn $feat
-            if ($st -ne 'done' -and $st -ne 'abandoned') { return $bn }
+        if ($hasList) {
+            $row = $null
+            foreach ($item in @($KnownList)) {
+                if ($null -ne $item -and [string]$item.name -ceq $bn) { $row = $item; break }
+            }
+            if ($null -ne $row) {
+                $st = [string]$row.stage
+                if ($st -ne 'done' -and $st -ne 'abandoned' -and $st -ne 'base-missing') { return $bn }
+            }
+        } else {
+            $feat = Get-FeatureJsonFromRef $Repository $branch $bn
+            if ($feat) {
+                $st = Get-EffectiveStage $Repository $bn $feat
+                if ($st -ne 'done' -and $st -ne 'abandoned' -and $st -ne 'base-missing') { return $bn }
+            }
         }
     }
-    $inProg = @(Get-InProgressFeatures $Repository)
+    $inProg = @(
+        if ($hasList) {
+            $KnownList | Where-Object {
+                $null -ne $_ -and $_.stage -ne 'done' -and $_.stage -ne 'abandoned' -and $_.stage -ne 'base-missing'
+            }
+        } else {
+            Get-InProgressFeatures $Repository
+        }
+    )
     if ($inProg.Count -eq 1) { return $inProg[0].name }
     return $null
 }
@@ -566,15 +615,60 @@ function Test-StatusAllTasksMerged {
     return $true
 }
 
+function Test-StatusFeatureSignedOff {
+    param($Feature)
+    if ($null -eq $Feature) { return $false }
+    $gatesProp = $Feature.PSObject.Properties['gates']
+    if ($null -eq $gatesProp -or $null -eq $gatesProp.Value) { return $false }
+    return $null -ne $gatesProp.Value.PSObject.Properties['signed-off']
+}
+
+function Get-StatusSignedOffSha {
+    param($Feature)
+    if (-not (Test-StatusFeatureSignedOff $Feature)) { return $null }
+    $gate = $Feature.gates.PSObject.Properties['signed-off'].Value
+    if ($null -eq $gate) { return $null }
+    $shaProp = $gate.PSObject.Properties['sha']
+    if ($null -eq $shaProp -or $shaProp.Value -isnot [string]) { return $null }
+    $sha = $shaProp.Value.Trim()
+    if ([string]::IsNullOrWhiteSpace($sha)) { return $null }
+    return $sha
+}
+
 function Get-StatusNextAction {
     param(
         [string]$Stage,
         $WaitingOn,
         $Feature,
         $TasksList,
-        [bool]$IsDone
+        [bool]$IsDone,
+        [string]$Repository = ''
     )
-    if ($IsDone) { return 'Nothing to do: the feature is done and merged into main.' }
+    $baseName = 'main'
+    $baseMissing = $false
+    $shipped = $false
+    if ($null -ne $Feature) {
+        $baseName = Get-FeatureBase -Feature $Feature
+        if (-not [string]::IsNullOrWhiteSpace($Repository)) {
+            $baseMissing = -not (Test-LocalBranchRefExists $Repository $baseName)
+            $sha = Get-StatusSignedOffSha $Feature
+            if ($null -ne $sha) {
+                $shipped = Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main'
+            }
+        }
+    }
+    if ($IsDone) {
+        if ($baseName -ceq 'main') { return 'Nothing to do: the feature is done and merged into main.' }
+        if ($shipped -and $baseMissing) { return "delivered; base branch $baseName since deleted" }
+        if ($shipped) { return "Nothing to do on this feature: it is done on $baseName and delivered to main." }
+        return "Nothing to do on this feature: it is done on $baseName, not yet delivered to main."
+    }
+    if ($baseName -cne 'main' -and $baseMissing) {
+        if (Test-StatusFeatureSignedOff $Feature) {
+            return "base branch $baseName not found locally; restore it to deliver"
+        }
+        return "base branch $baseName not found locally; restore it or abandon"
+    }
     if ($null -ne $WaitingOn -and $WaitingOn.ContainsKey('stop')) {
         return 'Resolve the problem stop with the user, then record a resume decision.'
     }
@@ -607,7 +701,8 @@ function Get-StatusNextAction {
             if ($null -eq $Feature.gates -or $null -eq $Feature.gates.PSObject.Properties['signed-off']) {
                 return 'Run the full tests and the drift check, then ask the user to sign off.'
             }
-            return 'Run finish to merge into main.'
+            if ($baseName -ceq 'main') { return 'Run finish to merge into main.' }
+            return "Run finish to merge into $baseName."
         }
         'abandoned' { return 'Nothing to do: the feature is abandoned.' }
         default { return 'Run the next ready tasks from schedule.' }
@@ -616,9 +711,12 @@ function Get-StatusNextAction {
 
 function Get-StatusDiffTouchesRuleFiles {
     param([string]$Repository, [string]$FeatureName)
-    & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+    $feat = Get-FeatureJsonFromRef $Repository "feature/$FeatureName" $FeatureName
+    $baseName = if ($feat) { Get-FeatureBase -Feature $feat } else { 'main' }
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$baseName" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
-    $paths = @(Invoke-GitRepo $Repository 'diff' '--name-only' "main...feature/$FeatureName")
+    # Drift and rule-file diffs use <base>...feature/<name>.
+    $paths = @(Invoke-GitRepo $Repository 'diff' '--name-only' "${baseName}...feature/$FeatureName")
     foreach ($p in $paths) {
         if ($p -match '(^|/)(AGENTS\.md|CLAUDE\.md|GEMINI\.md|\.cursorrules)$') { return $true }
         if ($p -match '(^|/)(\.cursor|\.agents)/') { return $true }
@@ -675,14 +773,267 @@ function Get-StatusTokens {
     return @{ input = $inTok; output = $outTok; reasoning = $reaTok; cacheRead = $cacheTok; total = $total }
 }
 
+function Get-StatusRecordedBaseNames {
+    param([string]$Repository)
+    $names = [System.Collections.Generic.List[string]]::new()
+    $raw = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($n in @($raw)) {
+        if ($n -is [string] -and -not [string]::IsNullOrWhiteSpace($n)) { [void]$names.Add($n) }
+    }
+    return ,$names.ToArray()
+}
+
+function Assert-StatusBaseArgument {
+    param([string]$Repository, [string[]]$Recorded)
+    if (-not $script:BaseParameterPassed) { return }
+    $wanted = [string]$Base
+    if ($wanted -ceq 'main' -or -not (@($Recorded) -ccontains $wanted)) {
+        throw "not a recorded base branch: $wanted"
+    }
+}
+
+function Get-StatusCheckout {
+    param([string]$Repository)
+    $lines = @(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')
+    if ($lines.Count -eq 0 -or -not $lines[0]) { return '' }
+    return [string]$lines[0]
+}
+
+function Get-ScopedFeatureRowNext {
+    param($Row)
+    $baseName = [string]$Row.base
+    $stage = [string]$Row.stage
+    $shipped = [bool]$Row.shippedToMain
+    $exists = [bool]$Row.baseExists
+    if ($stage -eq 'abandoned') { return 'Nothing to do: the feature is abandoned.' }
+    if ($stage -eq 'base-missing') { return "base branch $baseName not found locally; restore it to deliver" }
+    if ($stage -eq 'done') {
+        if ($baseName -ceq 'main') { return 'Nothing to do: the feature is done and merged into main.' }
+        if ($shipped -and -not $exists) { return "delivered; base branch $baseName since deleted" }
+        if ($shipped) { return "Nothing to do on this feature: it is done on $baseName and delivered to main." }
+        return "Nothing to do on this feature: it is done on $baseName, not yet delivered to main."
+    }
+    if ($baseName -cne 'main' -and -not $exists) {
+        return "base branch $baseName not found locally; restore it or abandon"
+    }
+    if ($baseName -ceq 'main') { return 'Run finish to merge into main.' }
+    return "Run finish to merge into $baseName."
+}
+
+function Get-BaseSummaryNext {
+    param(
+        [string]$Scope,
+        [bool]$Exists,
+        [int]$Behind,
+        [int]$InProgress,
+        [int]$Unadopted,
+        [int]$Ahead
+    )
+    if (-not $Exists) { return "base branch $Scope not found locally" }
+    if ($Behind -gt 0) { return "merge main into $Scope" }
+    if ($InProgress -gt 0) { return 'finish the features in progress' }
+    if ($Unadopted -gt 0) { return 'adopt or deliver the unadopted docs' }
+    if ($Ahead -gt 0) { return "deliver $Scope" }
+    return 'nothing to deliver'
+}
+
+function Get-BaseAheadBehind {
+    param([string]$Repository, [string]$Scope, [bool]$Exists)
+    if (-not $Exists -or -not (Test-LocalBranchRefExists $Repository 'main')) {
+        return @{ behind = 0; ahead = 0 }
+    }
+    $lines = @(Invoke-GitRepo $Repository 'rev-list' '--left-right' '--count' "main...$Scope")
+    $text = ''
+    if ($lines.Count -gt 0 -and $lines[0]) { $text = [string]$lines[0] }
+    $parts = @($text -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $behind = 0
+    $ahead = 0
+    if ($parts.Count -ge 2) {
+        $behind = [int]$parts[0]
+        $ahead = [int]$parts[1]
+    }
+    return @{ behind = $behind; ahead = $ahead }
+}
+
+function Get-BaseScopeSnapshot {
+    param(
+        [string]$Repository,
+        [string]$Scope,
+        [object[]]$FeatureList
+    )
+    $featureNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $inProgress = 0
+    $doneNotDelivered = 0
+    foreach ($row in @($FeatureList)) {
+        if ($null -eq $row) { continue }
+        if ([string]$row.base -cne $Scope) { continue }
+        [void]$featureNames.Add([string]$row.name)
+        $stage = [string]$row.stage
+        if ($stage -ne 'done' -and $stage -ne 'abandoned' -and $stage -ne 'base-missing') { $inProgress++ }
+        if ($stage -eq 'done' -and -not [bool]$row.shippedToMain) { $doneNotDelivered++ }
+        [void]$rows.Add([ordered]@{
+                name          = [string]$row.name
+                kind          = 'feature'
+                stage         = $stage
+                shippedToMain = [bool]$row.shippedToMain
+                next          = (Get-ScopedFeatureRowNext $row)
+            })
+    }
+
+    $exists = Test-LocalBranchRefExists $Repository $Scope
+    $briefStems = [System.Collections.Generic.List[string]]::new()
+    if ($exists) {
+        $briefPaths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $Scope '--' 'docs/briefs')
+        foreach ($path in $briefPaths) {
+            if ($path -isnot [string] -or $path -notmatch '^docs/briefs/([^/]+)\.md$') { continue }
+            $stem = $Matches[1]
+            if ($featureNames.Contains($stem)) { continue }
+            $lines = @(Invoke-GitRepo $Repository 'show' "${Scope}:${path}")
+            $matched = $false
+            foreach ($raw in $lines) {
+                if ($raw -isnot [string]) { continue }
+                if ($raw.TrimEnd("`r") -ceq "Base: $Scope") { $matched = $true; break }
+            }
+            if ($matched) { [void]$briefStems.Add($stem) }
+        }
+    }
+    $briefArr = $briefStems.ToArray()
+    [Array]::Sort($briefArr, [StringComparer]::Ordinal)
+    foreach ($stem in $briefArr) {
+        [void]$rows.Add([ordered]@{
+                name          = $stem
+                kind          = 'brief'
+                stage         = $null
+                shippedToMain = $false
+                next          = 'design it as a feature'
+            })
+    }
+
+    $unadoptedPaths = @()
+    if ($exists) {
+        $rawClaims = Get-DocClaims -Repository $Repository -Base $Scope
+        $unadoptedPaths = @($rawClaims)
+    }
+    $unadoptedCount = 0
+    foreach ($path in $unadoptedPaths) {
+        if ($path -isnot [string] -or [string]::IsNullOrWhiteSpace($path)) { continue }
+        $unadoptedCount++
+        [void]$rows.Add([ordered]@{
+                name          = $path
+                kind          = 'unadopted'
+                stage         = $null
+                shippedToMain = $false
+                next          = 'adopt it: design it as a feature, or brainstorm it'
+            })
+    }
+
+    $counts = Get-BaseAheadBehind $Repository $Scope $exists
+    $summaryNext = Get-BaseSummaryNext $Scope $exists ([int]$counts.behind) $inProgress $unadoptedCount ([int]$counts.ahead)
+    $block = [ordered]@{
+        name        = $Scope
+        behind      = [int]$counts.behind
+        ahead       = [int]$counts.ahead
+        allFinished = ($inProgress -eq 0)
+        hook        = (Get-PrePushHookState $Repository)
+        rows        = $rows.ToArray()
+    }
+    $summary = [ordered]@{
+        name             = $Scope
+        briefs           = $briefArr.Length
+        inProgress       = $inProgress
+        doneNotDelivered = $doneNotDelivered
+        unadopted        = $unadoptedCount
+        exists           = [bool]$exists
+        next             = $summaryNext
+    }
+    return [pscustomobject]@{ Block = $block; Summary = $summary }
+}
+
+function Resolve-StatusBaseScope {
+    param(
+        [string]$Repository,
+        [string]$SelectedName,
+        $SelectedFeature,
+        [string[]]$Recorded
+    )
+    if ($script:BaseParameterPassed) { return [string]$Base }
+    if (-not [string]::IsNullOrWhiteSpace($SelectedName) -and $null -ne $SelectedFeature) {
+        $featureBase = Get-FeatureBase -Feature $SelectedFeature
+        if ($featureBase -cne 'main' -and (@($Recorded) -ccontains $featureBase)) { return $featureBase }
+        return $null
+    }
+    $checkout = Get-StatusCheckout $Repository
+    if ($checkout -and (@($Recorded) -ccontains $checkout)) { return $checkout }
+    return $null
+}
+
+function Get-RepoWideContradictions {
+    param([string]$Repository)
+    # -NoEnumerate returns the name array as one object; assign before unwrapping.
+    $recorded = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseName in @($recorded)) {
+        if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
+        $hit = Get-UndeliveredBaseCommits -Repository $Repository -Base $baseName
+        if ($null -eq $hit) { continue }
+        @{
+            kind    = 'undelivered-base'
+            message = "main contains $($hit.base) commits up to $($hit.sha) that no delivery covers; run deliver, or reset main"
+        }
+    }
+}
+
 function Invoke-StatusFeature {
     param([string]$Repository)
-    $selected = Select-FeatureName $Repository
+    $recordedNames = Get-StatusRecordedBaseNames $Repository
+    Assert-StatusBaseArgument $Repository $recordedNames
+    $list = @(Get-FeatureList -Repository $Repository -RecordedBases $recordedNames)
+    $selected = Select-FeatureName -Repository $Repository -KnownList $list
     $openCycles = @(Get-OpenCycles -Repository $Repository | ForEach-Object { @{ name = [string]$_.name; phase = [string]$_.phase; branch = $_.branch } })
     if ($null -eq $selected) {
-        $list = @(Get-FeatureList $Repository)
-        $features = @($list | ForEach-Object { @{ name = $_.name; stage = [string]$_.stage } })
-        Out-FeatureOk @{ selected = $null; features = $features; openCycles = $openCycles }
+        $includeBaseFields = @($recordedNames).Count -gt 0
+        if (-not $includeBaseFields) {
+            foreach ($row in $list) {
+                if ($null -ne $row -and [string]$row.base -cne 'main') { $includeBaseFields = $true; break }
+            }
+        }
+        $features = [System.Collections.Generic.List[object]]::new()
+        foreach ($row in $list) {
+            if ($null -eq $row) { continue }
+            $item = [ordered]@{ name = [string]$row.name; stage = [string]$row.stage }
+            if ($includeBaseFields) {
+                $item.base = [string]$row.base
+                $item.shippedToMain = [bool]$row.shippedToMain
+                $item.baseExists = [bool]$row.baseExists
+            }
+            [void]$features.Add($item)
+        }
+        $out = [ordered]@{
+            selected       = $null
+            features       = $features.ToArray()
+            openCycles     = $openCycles
+            contradictions = @(Get-RepoWideContradictions -Repository $Repository)
+        }
+        $checkout = Get-StatusCheckout $Repository
+        $scope = Resolve-StatusBaseScope $Repository '' $null $recordedNames
+        $snapshots = @{}
+        if ($checkout -ceq 'main') {
+            $summaries = [System.Collections.Generic.List[object]]::new()
+            foreach ($baseName in @($recordedNames)) {
+                if ([string]::IsNullOrWhiteSpace($baseName)) { continue }
+                $snap = Get-BaseScopeSnapshot $Repository $baseName $list
+                $snapshots[$baseName] = $snap
+                [void]$summaries.Add($snap.Summary)
+            }
+            $out.bases = $summaries.ToArray()
+        }
+        if ($scope) {
+            if (-not $snapshots.ContainsKey($scope)) {
+                $snapshots[$scope] = Get-BaseScopeSnapshot $Repository $scope $list
+            }
+            $out.base = $snapshots[$scope].Block
+        }
+        Out-FeatureOk $out
         return
     }
 
@@ -713,7 +1064,7 @@ function Invoke-StatusFeature {
     $reviewRuns = if ($isDone) { ,@() } else { Get-StatusReviewRuns $Repository $selected $storedStage $decText }
     $tokens = Get-StatusTokens $selected $warnings
     $lastDecisions = Get-StatusLastDecisions $decText
-    $nextAction = Get-StatusNextAction $storedStage $waitingOn $feat $tasksList $isDone
+    $nextAction = Get-StatusNextAction $storedStage $waitingOn $feat $tasksList $isDone $Repository
     $branchLines = @(Invoke-GitRepo $Repository 'branch' '--show-current')
     $currentBranch = ''
     if (@($branchLines).Count -gt 0 -and $branchLines[0]) { $currentBranch = [string]$branchLines[0] }
@@ -736,6 +1087,22 @@ function Invoke-StatusFeature {
         warnings              = [string[]]@($warnings)
         features              = @()
         openCycles            = $openCycles
+        contradictions        = @(Get-RepoWideContradictions -Repository $Repository)
+    }
+    if ($isDone) {
+        $sha = Get-StatusSignedOffSha $feat
+        $shippedToMain = $false
+        if ($null -ne $sha) {
+            $shippedToMain = Test-CommitIsAncestor -Repository $Repository -Ancestor $sha -Descendant 'main'
+        }
+        $featureBase = Get-FeatureBase -Feature $feat
+        $out.shippedToMain = [bool]$shippedToMain
+        $out.baseExists = [bool](Test-LocalBranchRefExists $Repository $featureBase)
+    }
+    $scope = Resolve-StatusBaseScope $Repository $selected $feat $recordedNames
+    if ($scope) {
+        $snap = Get-BaseScopeSnapshot $Repository $scope $list
+        $out.base = $snap.Block
     }
     Out-FeatureOk $out
 }
@@ -744,6 +1111,52 @@ function Test-PathHasChanges {
     param([string]$Repository, [string]$PathSpec)
     $porcelain = @(Invoke-GitRepo $Repository 'status' '--porcelain' '--untracked-files=all' '--' $PathSpec)
     return (@($porcelain).Count -gt 0)
+}
+
+function Get-AdoptReviewPathsFromRest {
+    param([string[]]$ArgumentRest)
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $args = @($ArgumentRest)
+    for ($i = 0; $i -lt $args.Count; $i++) {
+        if ($args[$i] -ceq '-AdoptReview' -and ($i + 1) -lt $args.Count) {
+            $next = [string]$args[$i + 1]
+            if (-not [string]::IsNullOrWhiteSpace($next) -and -not $next.StartsWith('-', [StringComparison]::Ordinal)) {
+                [void]$paths.Add($next)
+                $i++
+            }
+        }
+    }
+    return $paths.ToArray()
+}
+
+function Normalize-AdoptReviewPath {
+    param([string]$Path)
+    $p = ([string]$Path) -replace '\\', '/'
+    while ($p.StartsWith('./', [StringComparison]::Ordinal)) { $p = $p.Substring(2) }
+    return $p
+}
+
+function Test-RepoRelativeAdoptPath {
+    param([string]$Path)
+    if ([IO.Path]::IsPathRooted($Path)) { return $false }
+    foreach ($seg in $Path.Split('/', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($seg -ceq '..') { return $false }
+    }
+    return $true
+}
+
+function Test-GitTrackedPath {
+    param([string]$Repository, [string]$Path)
+    & git -C $Repository ls-files --error-unmatch -- $Path 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-GitPathModified {
+    param([string]$Repository, [string]$Path)
+    & git -C $Repository diff --quiet -- $Path 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $true }
+    & git -C $Repository diff --cached --quiet -- $Path 2>&1 | Out-Null
+    return ($LASTEXITCODE -ne 0)
 }
 
 function Assert-OnFeatureBranch {
@@ -827,16 +1240,196 @@ function Exit-FeatureLock {
     $script:LockPath = $null
 }
 
-function Invoke-FeatureCommit {
-    param(
-        [string]$Repository,
-        [string]$Message,
-        [string[]]$Paths
-    )
-    Invoke-GitRepo $Repository 'add' '--' @Paths | Out-Null
-    $msg = Limit-CommitMessage $Message
-    Invoke-GitRepo $Repository 'commit' '-m' $msg '--' @Paths | Out-Null
-    return @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
+function ConvertTo-WorktreePathKey {
+    param([string]$Path)
+    $text = [string]$Path
+    if ([string]::IsNullOrWhiteSpace($text)) { return '' }
+    try {
+        $full = [IO.Path]::GetFullPath($text)
+    } catch {
+        $full = $text
+    }
+    return $full.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant()
+}
+
+function Test-LocalBranchRefExists {
+    param([string]$Repository, [string]$Branch)
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$Branch" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Get-BranchOtherWorktreePath {
+    param([string]$Repository, [string]$Branch)
+    $currentRaw = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--show-toplevel')[0])".Trim()
+    $current = ConvertTo-WorktreePathKey $currentRaw
+    $wanted = "refs/heads/$Branch"
+    $lines = @(& git -C $Repository worktree list --porcelain 2>&1)
+    $wt = $null
+    $branchRef = $null
+    $saw = $false
+    foreach ($lineObj in $lines) {
+        $line = "$lineObj".TrimEnd("`r")
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $null
+            $branchRef = $null
+            $saw = $false
+            continue
+        }
+        if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $line.Substring(9).Trim()
+            $branchRef = $null
+            $saw = $true
+        } elseif ($line.StartsWith('branch ', [StringComparison]::Ordinal)) {
+            $branchRef = $line.Substring(7).Trim()
+        }
+    }
+    if ($saw -and $branchRef -ceq $wanted) {
+        if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+    }
+    return $null
+}
+
+function Assert-NewFeatureNameAvailable {
+    param([string]$Repository, [string]$FeatureName)
+    $branch = "feature/$FeatureName"
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$branch" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { throw "feature $FeatureName already exists on $branch" }
+
+    $rel = "docs/features/$FeatureName/feature.json"
+    & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0 -and (Test-GitTreePath $Repository 'main' $rel)) {
+        throw "feature $FeatureName already exists on main"
+    }
+    # Assign first. -NoEnumerate makes a direct foreach see the whole array as one value.
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseBranch in @($recordedBases)) {
+        if ($baseBranch -isnot [string] -or [string]::IsNullOrWhiteSpace($baseBranch)) { continue }
+        if (Test-GitTreePath $Repository $baseBranch $rel) {
+            throw "feature $FeatureName already exists on $baseBranch"
+        }
+    }
+    foreach ($other in @(Get-FeatureBranchNames $Repository)) {
+        if ($other -isnot [string] -or [string]::IsNullOrWhiteSpace($other)) { continue }
+        $tip = "feature/$other"
+        if (Test-GitTreePath $Repository $tip $rel) {
+            throw "feature $FeatureName already exists on $tip"
+        }
+    }
+}
+
+function Test-OtherFeatureNamesBase {
+    param([string]$Repository, [string]$BaseName)
+    foreach ($featureName in @(Get-FeatureBranchNames $Repository)) {
+        if ($featureName -isnot [string] -or [string]::IsNullOrWhiteSpace($featureName)) { continue }
+        $feat = Get-FeatureJsonFromRef $Repository "feature/$featureName" $featureName
+        if ($null -eq $feat) { continue }
+        if ((Get-FeatureBase -Feature $feat) -ceq $BaseName) { return $true }
+    }
+    $recordedBases = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($ref in @($recordedBases)) {
+        if ($ref -isnot [string] -or [string]::IsNullOrWhiteSpace($ref)) { continue }
+        $paths = @(Invoke-GitRepo $Repository 'ls-tree' '-r' '--name-only' $ref '--' 'docs/features')
+        foreach ($path in $paths) {
+            if ($path -isnot [string] -or $path -notmatch '^docs/features/([^/]+)/feature\.json$') { continue }
+            $feat = Get-FeatureJsonFromRef $Repository $ref $Matches[1]
+            if ($null -eq $feat) { continue }
+            if ((Get-FeatureBase -Feature $feat) -ceq $BaseName) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-ResolvedNewFeatureBase {
+    param([string]$Repository, [string]$FeatureName)
+    if ($script:BaseParameterPassed) {
+        return (Resolve-BaseBranch -Repository $Repository -Name $FeatureName -Base $Base)
+    }
+    return (Resolve-BaseBranch -Repository $Repository -Name $FeatureName)
+}
+
+function Get-GitCommonDirectory {
+    param([string]$Repository)
+    $commonDir = @(Invoke-GitRepo $Repository 'rev-parse' '--git-common-dir')[0]
+    if ($commonDir -isnot [string] -or [string]::IsNullOrWhiteSpace($commonDir)) {
+        throw 'git rev-parse --git-common-dir returned no path'
+    }
+    if (-not [IO.Path]::IsPathRooted($commonDir)) {
+        $commonDir = Join-Path $Repository $commonDir
+    }
+    return $commonDir
+}
+
+function Get-PrePushHookFile {
+    param([string]$Repository)
+    return (Join-Path (Get-GitCommonDirectory $Repository) 'hooks/pre-push')
+}
+
+function Test-CoreHooksPathSet {
+    param([string]$Repository)
+    & git -C $Repository config --get core.hooksPath 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Get-PrePushHookMarkerVersion {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $null }
+    foreach ($line in ($Text -split "`n")) {
+        $trim = $line.TrimEnd("`r")
+        if ($trim -cmatch '^# xagent-pre-push v([0-9]+)$') {
+            return [int]$Matches[1]
+        }
+    }
+    return $null
+}
+
+function Get-PrePushHookKind {
+    param([string]$Repository)
+    if (Test-CoreHooksPathSet $Repository) { return 'hooksPath' }
+    $hookFile = Get-PrePushHookFile $Repository
+    if (-not (Test-Path -LiteralPath $hookFile)) { return 'absent' }
+    $version = Get-PrePushHookMarkerVersion ([IO.File]::ReadAllText($hookFile))
+    if ($version -eq 1) { return 'installed' }
+    if ($null -ne $version -and $version -lt 1) { return 'older' }
+    return 'foreign'
+}
+
+function Get-PrePushHookState {
+    param([string]$Repository)
+    $kind = Get-PrePushHookKind $Repository
+    # An older xagent marker is replaced on the next install, so it reads as absent, not foreign.
+    if ($kind -eq 'older') { return 'absent' }
+    return $kind
+}
+
+function Write-InstalledPrePushHook {
+    param([string]$Repository)
+    $hookFile = Get-PrePushHookFile $Repository
+    $hookDir = Split-Path -Parent $hookFile
+    if (-not (Test-Path -LiteralPath $hookDir)) {
+        New-Item -ItemType Directory -Force -Path $hookDir | Out-Null
+    }
+    $pwshPath = ((Get-Process -Id $PID).Path) -replace '\\', '/'
+    $skillDir = ([IO.Path]::GetFullPath($script:SkillDir)) -replace '\\', '/'
+    $templatePath = Join-Path $script:SkillDir 'hooks/pre-push'
+    $text = [IO.File]::ReadAllText($templatePath)
+    $text = $text.Replace('__PWSH__', $pwshPath).Replace('__SKILL_DIR__', $skillDir)
+    $text = $text -replace "`r`n", "`n" -replace "`r", "`n"
+    if (-not $text.EndsWith("`n")) { $text += "`n" }
+    [IO.File]::WriteAllText($hookFile, $text, [Text.UTF8Encoding]::new($false))
+}
+
+function Install-PrePushHook {
+    param([string]$Repository)
+    $kind = Get-PrePushHookKind $Repository
+    if ($kind -eq 'hooksPath' -or $kind -eq 'foreign' -or $kind -eq 'installed') { return $kind }
+    Write-InstalledPrePushHook $Repository
+    return 'installed'
 }
 
 function Invoke-NewFeature {
@@ -848,19 +1441,21 @@ function Invoke-NewFeature {
     Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
     try {
         if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
-        & git -C $Repository show-ref --verify --quiet "refs/heads/feature/$Name" 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { throw "branch feature/$Name already exists" }
+        Assert-NewFeatureNameAvailable $Repository $Name
         if (@(Get-InProgressFeatures $Repository).Count -gt 0) { throw 'another feature is in progress' }
         $open = @(Get-OpenCycles -Repository $Repository)
         if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
 
-        $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc
+        $resolved = Get-ResolvedNewFeatureBase $Repository $Name
+        $baseName = [string]$resolved.base
+        $designInfo = Resolve-NewFeatureDesignDoc -Repository $Repository -FeatureName $Name -DesignDocInput $DesignDoc -Base $baseName
         $designDoc = $designInfo.designDoc
         $designDocExists = $designInfo.designDocExists
+        $installHook = ($baseName -cne 'main') -and -not (Test-OtherFeatureNamesBase $Repository $baseName)
 
         Enter-FeatureLock $Repository $Name
         try {
-            Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" 'main' | Out-Null
+            Invoke-GitRepo $Repository 'switch' '-c' "feature/$Name" $baseName | Out-Null
             $featDir = Join-Path $Repository "docs/features/$Name"
             New-Item -ItemType Directory -Force $featDir | Out-Null
             $feature = [ordered]@{
@@ -868,8 +1463,9 @@ function Invoke-NewFeature {
                 stage     = 'design'
                 checkin   = 'on-problems'
                 designDoc = $designDoc
-                gates     = @{}
             }
+            if ($baseName -cne 'main') { $feature['base'] = $baseName }
+            $feature['gates'] = @{}
             $featPath = Join-Path $featDir 'feature.json'
             Write-FeatureJsonFile $featPath $feature
             $tpl = [IO.File]::ReadAllText($script:TemplateDecisions, [Text.UTF8Encoding]::new($false))
@@ -877,12 +1473,15 @@ function Invoke-NewFeature {
             Write-TextLf (Join-Path $featDir 'decisions.md') $tpl
             $rel = "docs/features/$Name"
             $null = Invoke-FeatureCommit $Repository "feature($Name): start" @($rel)
-            Out-FeatureOk @{
+            $result = @{
                 name            = $Name
                 branch          = "feature/$Name"
                 designDoc       = $designDoc
                 designDocExists = $designDocExists
+                base            = $baseName
             }
+            if ($installHook) { $result['hook'] = Install-PrePushHook -Repository $Repository }
+            Out-FeatureOk $result
         } finally {
             Exit-FeatureLock
         }
@@ -917,12 +1516,24 @@ function Invoke-StageFeature {
             $rel = "docs/features/$FeatureName"
             $suffix = Get-DecisionCommitSuffix $line
             $null = Invoke-FeatureCommit $Repository "feature($FeatureName): $suffix" @($rel)
-            $switched = $false
             if (Test-TreeClean $Repository) {
-                Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
-                $switched = $true
+                $baseBranch = Get-FeatureBase $feat
+                $target = $null
+                if (Test-LocalBranchRefExists $Repository $baseBranch) {
+                    if (-not (Get-BranchOtherWorktreePath -Repository $Repository -Branch $baseBranch)) {
+                        $target = $baseBranch
+                    }
+                } elseif (Test-LocalBranchRefExists $Repository 'main') {
+                    if (-not (Get-BranchOtherWorktreePath -Repository $Repository -Branch 'main')) {
+                        $target = 'main'
+                    }
+                }
+                if ($target) {
+                    try { Invoke-GitRepo $Repository 'switch' $target | Out-Null } catch { }
+                }
             }
-            Out-FeatureOk @{ name = $FeatureName; from = $from; to = 'abandoned' }
+            $checkout = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0])".Trim()
+            Out-FeatureOk @{ name = $FeatureName; from = $from; to = 'abandoned'; checkout = $checkout }
         }
 
         $fromIdx = Get-StageIndex $from
@@ -1114,6 +1725,56 @@ function Invoke-CommitRecords {
     try {
         Assert-OnFeatureBranch $Repository $FeatureName
         $rel = "docs/features/$FeatureName"
+        $adoptInputs = @(Get-AdoptReviewPathsFromRest -ArgumentRest $Rest | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) })
+
+        if ($adoptInputs.Count -gt 0) {
+            $normalized = [System.Collections.Generic.List[string]]::new()
+            $basenames = @{}
+            foreach ($raw in $adoptInputs) {
+                $path = Normalize-AdoptReviewPath -Path ([string]$raw)
+                if (-not (Test-RepoRelativeAdoptPath -Path $path)) {
+                    throw "cannot adopt ${path}: outside the repo"
+                }
+                if ($path.StartsWith('docs/features/', [StringComparison]::Ordinal)) {
+                    throw "cannot adopt ${path}: inside docs/features/"
+                }
+                if (-not (Test-GitTrackedPath -Repository $Repository -Path $path)) {
+                    throw "cannot adopt ${path}: untracked"
+                }
+                if (Test-GitPathModified -Repository $Repository -Path $path) {
+                    throw "cannot adopt ${path}: modified"
+                }
+                $base = Split-Path -Leaf $path
+                if ($basenames.ContainsKey($base)) {
+                    throw "cannot adopt ${path}: duplicate name $base"
+                }
+                $dest = "$rel/reviews/adopted/$base"
+                if (Test-Path -LiteralPath (Join-Path $Repository $dest)) {
+                    throw "cannot adopt ${path}: already adopted $base"
+                }
+                $basenames[$base] = $true
+                [void]$normalized.Add($path)
+            }
+
+            $adoptedDir = Join-Path $Repository "$rel/reviews/adopted"
+            New-Item -ItemType Directory -Force -Path $adoptedDir | Out-Null
+            $adopted = [System.Collections.Generic.List[string]]::new()
+            foreach ($src in $normalized) {
+                $base = Split-Path -Leaf $src
+                $destRel = "$rel/reviews/adopted/$base"
+                Invoke-GitRepo $Repository 'mv' '--' $src $destRel | Out-Null
+                [void]$adopted.Add($destRel)
+            }
+
+            $commitPaths = @($rel) + @($normalized)
+            $msg = Limit-CommitMessage "feature($FeatureName): $Message"
+            Invoke-GitRepo $Repository @(@('add', '--', $rel))
+            Invoke-GitRepo $Repository @(@('commit', '-m', $msg, '--') + @($commitPaths)) | Out-Null
+            $sha = @(Invoke-GitRepo $Repository 'rev-parse' 'HEAD')[0]
+            Out-FeatureOk @{ name = $FeatureName; commit = $sha; adopted = [string[]]@($adopted) }
+            return
+        }
+
         if (-not (Test-PathHasChanges $Repository $rel)) { throw 'no changes under feature records' }
         $msg = Limit-CommitMessage "feature($FeatureName): $Message"
         $sha = Invoke-FeatureCommit $Repository $msg @($rel)
@@ -2034,7 +2695,7 @@ function Invoke-ReconcileFeature {
 
         $effStage = Get-EffectiveStage $Repository $FeatureName $feat
         $currentBranch = @(Invoke-GitRepo $Repository 'branch' '--show-current')[0]
-        if ($effStage -ne 'done' -and $effStage -ne 'abandoned' -and $currentBranch -cne $branch) {
+        if ($effStage -ne 'done' -and $effStage -ne 'abandoned' -and $effStage -ne 'base-missing' -and $currentBranch -cne $branch) {
             $cur = if ([string]::IsNullOrEmpty($currentBranch)) { 'detached HEAD' } else { $currentBranch }
             $contradictions.Add(@{
                     kind    = 'wrong-branch'
@@ -2042,26 +2703,29 @@ function Invoke-ReconcileFeature {
                 }) | Out-Null
         }
 
-        if ($currentBranch -ceq 'main') {
+        $mergeBase = Get-FeatureBase -Feature $feat
+        if ($currentBranch -ceq 'main' -or $currentBranch -ceq $mergeBase) {
             & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 $contradictions.Add(@{
                         kind    = 'merge-in-progress'
-                        message = 'a merge into main is in progress; finish or abort it'
+                        message = "a merge into $currentBranch is in progress; finish or abort it"
                     }) | Out-Null
             }
         }
 
-        if (Test-MergeBaseIsAncestor $Repository $branch 'main') {
-            $hasSignoff = $false
-            if ($feat.PSObject.Properties['gates'] -and $null -ne $feat.gates) {
-                $hasSignoff = $null -ne $feat.gates.PSObject.Properties['signed-off']
-            }
-            if (-not $hasSignoff) {
-                $contradictions.Add(@{
-                        kind    = 'merged-without-signoff'
-                        message = "$branch is merged into main but signed-off is not recorded"
-                    }) | Out-Null
+        if (-not (Test-StatusFeatureSignedOff $feat)) {
+            $signoffTargets = [System.Collections.Generic.List[string]]::new()
+            [void]$signoffTargets.Add($mergeBase)
+            if ($mergeBase -cne 'main') { [void]$signoffTargets.Add('main') }
+            foreach ($target in $signoffTargets) {
+                if ((Test-MergeBaseIsAncestor $Repository $branch $target) -eq $true) {
+                    $contradictions.Add(@{
+                            kind    = 'merged-without-signoff'
+                            message = "$branch is merged into $target but signed-off is not recorded"
+                        }) | Out-Null
+                    break
+                }
             }
         }
 
@@ -2178,6 +2842,10 @@ function Invoke-ReconcileFeature {
                         }) | Out-Null
                 }
             }
+        }
+
+        foreach ($row in @(Get-RepoWideContradictions -Repository $Repository)) {
+            if ($row -is [hashtable]) { $contradictions.Add($row) | Out-Null }
         }
 
         Out-FeatureOk @{
@@ -3260,9 +3928,15 @@ function Invoke-FinishFeature {
             if (-not (Test-TreeClean $Repository)) {
                 throw 'working tree is not clean'
             }
-            & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'no main branch'
+
+            $finishBase = Get-FeatureBase $feat
+            if (-not (Test-LocalBranchRefExists $Repository $finishBase)) {
+                if ($finishBase -ceq 'main') { throw 'no main branch' }
+                throw "base branch $finishBase not found locally"
+            }
+            $otherWt = Get-BranchOtherWorktreePath -Repository $Repository -Branch $finishBase
+            if ($otherWt) {
+                throw "base branch $finishBase is checked out in another worktree: $otherWt"
             }
 
             $signSha = [string]$feat.gates.'signed-off'.sha
@@ -3296,7 +3970,7 @@ function Invoke-FinishFeature {
             $open = @(Get-OpenCycles -Repository $Repository)
             if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
 
-            Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
+            Invoke-GitRepo $Repository 'switch' $finishBase | Out-Null
             $featureBranch = "feature/$FeatureName"
             $mergeMsg = "feature($FeatureName): finish"
             $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $featureBranch -Message $mergeMsg
@@ -3320,7 +3994,7 @@ function Invoke-FinishFeature {
             }
 
             $mergeSha = $m.mergeSha
-            Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha }
+            Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha; base = $finishBase }
         } finally {
             Exit-FeatureLock
         }
@@ -3352,19 +4026,402 @@ function Invoke-CheckinFeature {
     }
 }
 
+function Invoke-ResolveBase {
+    param([string]$Repository)
+    if (-not $Name) { throw 'feature name required' }
+    if (-not (Test-FeatureName $Name)) { throw 'invalid feature name' }
+    $resolved = Get-ResolvedNewFeatureBase $Repository $Name
+    Out-FeatureOk @{
+        base     = [string]$resolved.base
+        baseFrom = [string]$resolved.baseFrom
+    }
+}
+
+function Invoke-CheckPush {
+    param(
+        [string]$Repository,
+        [string]$TargetRev
+    )
+    if ([string]::IsNullOrWhiteSpace($TargetRev)) { $TargetRev = 'main' }
+    $targetRev = $TargetRev.Trim()
+    # -NoEnumerate returns the name array as one object; assign before unwrapping.
+    $recorded = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($baseName in @($recorded)) {
+        if ($baseName -isnot [string] -or [string]::IsNullOrWhiteSpace($baseName)) { continue }
+        $hit = Get-UndeliveredBaseCommits -Repository $Repository -Base $baseName -Target $targetRev
+        if ($null -eq $hit) { continue }
+        $line = "main contains $($hit.base) commits up to $($hit.sha) that no delivery covers; run deliver, or reset main"
+        [Console]::Out.WriteLine($line)
+        exit 3
+    }
+    exit 0
+}
+
+function Invoke-CommitFile {
+    param([string]$Repository)
+    if (-not $Message) { throw '-Message is required' }
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $result = Add-FilesToBranch -Repository $Repository -Branch $Branch -Path $Path -From $From -Message $Message -Replace:$Replace
+        Out-FeatureOk @{
+            branch    = $result.branch
+            commit    = $result.commit
+            checkout  = $result.checkout
+            unchanged = [bool]$result.unchanged
+        }
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+}
+
+function Get-DeliverRev {
+    param([string]$Repository, [string]$Rev)
+    $out = @(& git -C $Repository rev-parse --verify --quiet $Rev 2>&1)
+    if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0) { return $null }
+    return "$($out[0])".Trim()
+}
+
+function Test-DeliverMergeInProgress {
+    param([string]$Repository)
+    & git -C $Repository rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-DeliverRecordedBase {
+    param([string]$Repository, [string]$BaseName)
+    $raw = Get-RecordedBaseBranches -Repository $Repository
+    foreach ($name in @($raw)) {
+        if ($name -is [string] -and $name -ceq $BaseName) { return $true }
+    }
+    return $false
+}
+
+function Get-DeliverDelegateScript {
+    if (-not [string]::IsNullOrWhiteSpace($env:XAGENT_DELEGATE_SCRIPT)) {
+        $delegatePath = [IO.Path]::GetFullPath($env:XAGENT_DELEGATE_SCRIPT)
+    } else {
+        $delegatePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../delegate/scripts/delegate.ps1'))
+    }
+    if (-not (Test-Path -LiteralPath $delegatePath)) {
+        throw "delegate.ps1 not found: $delegatePath"
+    }
+    return $delegatePath
+}
+
+function Get-DeliverSandboxTail {
+    param($Obj)
+    if ($null -eq $Obj) { return '' }
+    if ($null -ne $Obj.PSObject.Properties['tail'] -and $null -ne $Obj.tail) {
+        return ((@($Obj.tail | ForEach-Object { [string]$_ })) -join "`n")
+    }
+    if ($null -ne $Obj.PSObject.Properties['error'] -and $null -ne $Obj.error) {
+        return [string]$Obj.error
+    }
+    if ($null -ne $Obj.PSObject.Properties['message'] -and $null -ne $Obj.message) {
+        return [string]$Obj.message
+    }
+    return ''
+}
+
+# Read the sandbox JSON directly. ConvertFrom-DelegateSandboxResult folds timeout into a
+# failure and renames the slot error, which deliver must keep as their own statuses.
+function ConvertTo-DeliverSandboxOutcome {
+    param($Obj)
+    if ($null -eq $Obj) {
+        return @{ passed = $false; status = 'sandbox-error'; tail = 'delegate.ps1 printed no JSON'; proposal = $null }
+    }
+    $tail = Get-DeliverSandboxTail $Obj
+    $okProp = $Obj.PSObject.Properties['ok']
+    if ($null -eq $okProp -or $okProp.Value -eq $false) {
+        $err = ''
+        if ($null -ne $Obj.PSObject.Properties['error']) { $err = [string]$Obj.error }
+        $status = 'sandbox-error'
+        if ($err.StartsWith('sandbox: no free slot')) { $status = 'slot-busy' }
+        return @{ passed = $false; status = $status; tail = $tail; proposal = $null }
+    }
+    $status = ''
+    if ($null -ne $Obj.PSObject.Properties['status']) { $status = [string]$Obj.status }
+    switch ($status) {
+        'ran' {
+            [int]$code = 0
+            $parsed = $false
+            $codeProp = $Obj.PSObject.Properties['exitCode']
+            if ($null -ne $codeProp -and $null -ne $codeProp.Value) {
+                $parsed = [int]::TryParse("$($codeProp.Value)", [ref]$code)
+            }
+            if (-not $parsed) {
+                return @{ passed = $false; status = 'failed'; tail = $tail; proposal = $null }
+            }
+            if ($code -eq 0) { return @{ passed = $true; status = 'ran'; tail = $tail; proposal = $null } }
+            return @{ passed = $false; status = 'failed'; tail = $tail; proposal = $null }
+        }
+        'environment-missing' {
+            $proposal = $null
+            if ($null -ne $Obj.PSObject.Properties['proposal']) { $proposal = $Obj.proposal }
+            return @{ passed = $false; status = 'environment-missing'; tail = $tail; proposal = $proposal }
+        }
+        'timeout' {
+            return @{ passed = $false; status = 'timeout'; tail = $tail; proposal = $null }
+        }
+        default {
+            return @{ passed = $false; status = 'sandbox-error'; tail = $tail; proposal = $null }
+        }
+    }
+}
+
+function Invoke-DeliverSandboxRun {
+    param(
+        [string]$Repository,
+        [string]$Sha,
+        [string]$TestCommand,
+        [int]$TimeoutSec,
+        [string]$DelegateScript
+    )
+    $pwshPath = (Get-Command pwsh).Source
+    $repoFull = [IO.Path]::GetFullPath($Repository)
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $pwshPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    foreach ($a in @(
+            '-NoProfile', '-File', $DelegateScript, '-SandboxRun', '-Repo', $repoFull,
+            '-Base', $Sha, '-Command', $TestCommand, '-TimeoutSec', "$TimeoutSec"
+        )) {
+        $psi.ArgumentList.Add($a) | Out-Null
+    }
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    $null = $proc.Start()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $waitMs = [int][Math]::Min(([long]$TimeoutSec + 60) * 1000, [int]::MaxValue)
+    $finished = $proc.WaitForExit($waitMs)
+    if (-not $finished) {
+        Stop-ProcessTree -ProcessId $proc.Id
+        return @{ passed = $false; status = 'sandbox-error'; tail = 'delegate.ps1 did not finish'; proposal = $null }
+    }
+    $proc.WaitForExit()
+    $stdout = ''
+    $stderr = ''
+    try { $stdout = $outTask.GetAwaiter().GetResult() } catch { $stdout = '' }
+    try { $stderr = $errTask.GetAwaiter().GetResult() } catch { $stderr = '' }
+    $jsonObj = Get-DelegateSandboxJsonFromStdout -Stdout $stdout
+    $outcome = ConvertTo-DeliverSandboxOutcome $jsonObj
+    if ($null -eq $jsonObj -and -not [string]::IsNullOrWhiteSpace($stderr)) {
+        $outcome.tail = $stderr.Trim()
+    }
+    return $outcome
+}
+
+function Invoke-DeliverOnHost {
+    param(
+        [string]$Repository,
+        [string]$Sha,
+        [string]$TestCommand,
+        [int]$TimeoutSec
+    )
+    $wt = $null
+    try {
+        $wt = New-TempWorktree -Repository $Repository -Commitish $Sha
+        $hostResult = Invoke-TaskTestCommand -WorktreePath $wt -TestCommand $TestCommand -TimeoutSec $TimeoutSec
+    } finally {
+        if ($wt) { Remove-TempWorktree -Repository $Repository -Path $wt }
+    }
+    $tail = [string]$hostResult.tail
+    $timedOut = ($hostResult.exitCode -eq -1) -and ($tail -match 'timed out after')
+    if ($hostResult.passed -and -not $timedOut) {
+        return @{ passed = $true; status = 'ran'; tail = $tail; proposal = $null }
+    }
+    $status = if ($timedOut) { 'timeout' } else { 'failed' }
+    return @{ passed = $false; status = $status; tail = $tail; proposal = $null }
+}
+
+function Get-DeliverUnadoptedPaths {
+    param([string]$Repository, [string]$BaseName)
+    $raw = Get-DocClaims -Repository $Repository -Base $BaseName
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in @($raw)) {
+        if ($item -isnot [string] -or [string]::IsNullOrWhiteSpace($item)) { continue }
+        $list.Add($item)
+    }
+    return ,$list.ToArray()
+}
+
+function Get-DeliverInProgressNames {
+    param([string]$Repository, [string]$BaseName)
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($row in @(Get-FeatureList -Repository $Repository)) {
+        if ($null -eq $row) { continue }
+        if ([string]$row.base -cne $BaseName) { continue }
+        $stage = [string]$row.stage
+        if ($stage -eq 'done' -or $stage -eq 'abandoned' -or $stage -eq 'base-missing') { continue }
+        $names.Add([string]$row.name)
+    }
+    return ,$names.ToArray()
+}
+
+function Invoke-DeliverFeature {
+    param([string]$Repository)
+
+    if ($OnHost) {
+        if ([string]::IsNullOrWhiteSpace($Quote)) { throw '-OnHost needs -Quote' }
+        Assert-OneLine 'Quote' $Quote
+    } elseif (-not [string]::IsNullOrWhiteSpace($Quote)) {
+        throw '-Quote needs -OnHost'
+    }
+
+    $baseName = [string]$Base
+    $workLock = Join-Path $Repository '.xagent/work.lock'
+    $deliverTimeout = 3600
+    $sha = $null
+    $mainSha = $null
+    $testCommand = $null
+
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $checkout = Get-StatusCheckout $Repository
+        if ($checkout -cne 'main') { throw 'deliver needs main checked out' }
+        if (Test-DeliverMergeInProgress $Repository) { throw 'a merge is in progress; finish or abort it first' }
+        if (-not (Test-TreeClean $Repository)) { throw 'working tree is not clean' }
+        if (-not (Test-LocalBranchRefExists $Repository $baseName)) {
+            throw "base branch $baseName not found locally"
+        }
+        if (-not (Test-DeliverRecordedBase $Repository $baseName)) {
+            throw "not a recorded base branch: $baseName"
+        }
+        if (-not (Test-CommitIsAncestor -Repository $Repository -Ancestor 'main' -Descendant $baseName)) {
+            throw "merge main into $baseName first"
+        }
+        $aheadLines = @(Invoke-GitRepo $Repository 'rev-list' '--count' "main..$baseName")
+        $ahead = 0
+        if (-not [int]::TryParse("$($aheadLines[0])".Trim(), [ref]$ahead)) {
+            throw "git rev-list --count main..$baseName"
+        }
+        if ($ahead -eq 0) { throw 'nothing to deliver' }
+        $open = @(Get-OpenCycles -Repository $Repository)
+        if ($open.Count -gt 0 -and $null -ne $open[0]) {
+            throw "a light cycle is open: $($open[0].name) ($($open[0].phase))"
+        }
+
+        $testCommand = [string]$Command
+        if ([string]::IsNullOrWhiteSpace($testCommand)) {
+            if (Test-GitTreePath $Repository $baseName 'scripts/test.ps1') {
+                $testCommand = 'pwsh -NoProfile -File scripts/test.ps1'
+            } else {
+                throw 'pass -Command'
+            }
+        }
+        $sha = Get-DeliverRev $Repository $baseName
+        $mainSha = Get-DeliverRev $Repository 'main'
+        if ([string]::IsNullOrWhiteSpace($sha) -or [string]::IsNullOrWhiteSpace($mainSha)) {
+            throw "base branch $baseName not found locally"
+        }
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+
+    $where = 'sandbox'
+    if ($OnHost) {
+        $where = 'host'
+        $outcome = Invoke-DeliverOnHost -Repository $Repository -Sha $sha -TestCommand $testCommand -TimeoutSec $deliverTimeout
+    } else {
+        $delegatePath = Get-DeliverDelegateScript
+        $outcome = Invoke-DeliverSandboxRun -Repository $Repository -Sha $sha -TestCommand $testCommand `
+            -TimeoutSec $deliverTimeout -DelegateScript $delegatePath
+    }
+    if (-not $outcome.passed) {
+        $fail = @{
+            delivered = $false
+            status    = [string]$outcome.status
+            tail      = [string]$outcome.tail
+        }
+        if ([string]$outcome.status -eq 'environment-missing') { $fail.proposal = $outcome.proposal }
+        Out-FeatureOk $fail
+    }
+
+    Enter-WorkLock -Path $workLock -Busy 'another session is working in this repo'
+    try {
+        $checkout = Get-StatusCheckout $Repository
+        $mainNow = Get-DeliverRev $Repository 'main'
+        $baseNow = Get-DeliverRev $Repository $baseName
+        $still = ($checkout -ceq 'main') -and (Test-TreeClean $Repository) -and
+            ($mainNow -ceq $mainSha) -and ($baseNow -ceq $sha) -and
+            -not (Test-DeliverMergeInProgress $Repository)
+        if (-not $still) { throw "main or $baseName moved during the test; deliver again" }
+
+        # Snapshot before the merge: once the docs are on main they are no longer unadopted.
+        $unadopted = [string[]](Get-DeliverUnadoptedPaths -Repository $Repository -BaseName $baseName)
+
+        $trailer = "Xagent-Delivery: base=$baseName sha=$sha"
+        $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $sha -Message "deliver($baseName)" -Trailer $trailer
+        if (-not $m.ok) {
+            $conflictNames = [System.Collections.Generic.List[string]]::new()
+            foreach ($c in @($m.conflicts)) {
+                $text = "$c".Trim()
+                if ($text) { $conflictNames.Add($text) }
+            }
+            if ($conflictNames.Count -gt 0) {
+                throw ("merge conflict in " + ($conflictNames -join ', '))
+            }
+            throw "git merge failed: $($m.output)"
+        }
+
+        $mergeSha = "$($m.mergeSha)".Trim()
+        $parent2 = Get-DeliverRev $Repository 'HEAD^2'
+        if ([string]::IsNullOrWhiteSpace($mergeSha) -or $mergeSha -ceq $mainSha -or $parent2 -cne $sha) {
+            throw 'deliver merge second parent is not the tested commit'
+        }
+
+        $inProgress = [string[]](Get-DeliverInProgressNames -Repository $Repository -BaseName $baseName)
+        $hook = Install-PrePushHook -Repository $Repository
+        $result = @{
+            delivered  = $true
+            merge      = $mergeSha
+            sha        = $sha
+            command    = $testCommand
+            where      = $where
+            inProgress = $inProgress
+            unadopted  = $unadopted
+            hook       = [string]$hook
+        }
+        if ($OnHost) { $result.quote = [string]$Quote }
+        Out-FeatureOk $result
+    } finally {
+        Exit-WorkLock -Path $workLock
+    }
+}
+
 try {
     if ($Subcommand -eq 'doctor') {
         Invoke-DoctorFeature
         return
     }
 
-    Assert-DelegateFiles
     $repoRoot = Resolve-Repository -Repo $Repo -Cwd $Cwd
-    Ensure-XagentExclude $repoRoot
+    # $Rest only carries repeated -AdoptReview pairs; anything else is an unknown argument.
+    $restItems = @($Rest | Where-Object { $null -ne $_ })
+    for ($ri = 0; $ri -lt $restItems.Count; $ri++) {
+        $item = [string]$restItems[$ri]
+        if ($Subcommand -ceq 'commit-records' -and $item -ceq '-AdoptReview' -and ($ri + 1) -lt $restItems.Count) { $ri++; continue }
+        throw "unknown argument: $item"
+    }
+    # resolve-base and check-push read the repo and must not write.
+    if ($Subcommand -ne 'resolve-base' -and $Subcommand -ne 'check-push') {
+        Assert-DelegateFiles
+        Ensure-XagentExclude $repoRoot
+    }
 
     if (-not $Subcommand) { throw 'subcommand required' }
 
     switch ($Subcommand) {
+        'resolve-base' {
+            Invoke-ResolveBase $repoRoot
+        }
         'new' {
             Invoke-NewFeature $repoRoot
         }
@@ -3391,6 +4448,9 @@ try {
         'commit-records' {
             $fname = Resolve-FeatureName $repoRoot
             Invoke-CommitRecords $repoRoot $fname
+        }
+        'commit-file' {
+            Invoke-CommitFile $repoRoot
         }
         'checkin' {
             $fname = Resolve-FeatureName $repoRoot
@@ -3420,16 +4480,29 @@ try {
             Invoke-StatusFeature $repoRoot
         }
         'reconcile' {
-            $fname = Resolve-FeatureName $repoRoot
+            $fname = Select-FeatureName $repoRoot
+            if ($null -eq $fname) {
+                Out-FeatureOk @{ contradictions = @(Get-RepoWideContradictions -Repository $repoRoot) }
+            }
             Invoke-ReconcileFeature $repoRoot $fname
         }
         'finish' {
             $fname = Resolve-FeatureName $repoRoot
             Invoke-FinishFeature $repoRoot $fname
         }
+        'deliver' {
+            Invoke-DeliverFeature $repoRoot
+        }
+        'check-push' {
+            Invoke-CheckPush -Repository $repoRoot -TargetRev $Target
+        }
         default { throw "unknown subcommand $Subcommand" }
     }
 } catch {
     $msg = $_.Exception.Message
+    if ($Subcommand -ceq 'check-push') {
+        [Console]::Error.WriteLine($msg)
+        exit 1
+    }
     Out-FeatureFail $msg
 }

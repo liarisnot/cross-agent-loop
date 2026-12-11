@@ -17,8 +17,20 @@
           "name": { "type": "string" },
           "stage": {
             "type": "string",
-            "enum": ["design", "design-review", "plan", "build", "signoff", "abandoned", "done"]
-          }
+            "enum": [
+              "design",
+              "design-review",
+              "plan",
+              "build",
+              "signoff",
+              "abandoned",
+              "done",
+              "base-missing"
+            ]
+          },
+          "base": { "type": "string" },
+          "shippedToMain": { "type": "boolean" },
+          "baseExists": { "type": "boolean" }
         },
         "required": ["name", "stage"]
       }
@@ -129,7 +141,91 @@
       "type": "array",
       "items": { "type": "string" }
     },
-    "nextAction": { "type": "string" }
+    "nextAction": { "type": "string" },
+    "shippedToMain": { "type": "boolean" },
+    "baseExists": { "type": "boolean" },
+    "base": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "behind": { "type": "integer", "minimum": 0 },
+        "ahead": { "type": "integer", "minimum": 0 },
+        "allFinished": { "type": "boolean" },
+        "hook": {
+          "type": "string",
+          "enum": ["installed", "absent", "foreign", "hooksPath"]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "kind": {
+                "type": "string",
+                "enum": ["feature", "brief", "unadopted"]
+              },
+              "stage": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "string",
+                    "enum": [
+                      "design",
+                      "design-review",
+                      "plan",
+                      "build",
+                      "signoff",
+                      "abandoned",
+                      "done",
+                      "base-missing"
+                    ]
+                  }
+                ]
+              },
+              "shippedToMain": { "type": "boolean" },
+              "next": { "type": "string" }
+            },
+            "required": ["name", "kind", "stage", "shippedToMain", "next"]
+          }
+        }
+      }
+    },
+    "bases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "briefs": { "type": "integer", "minimum": 0 },
+          "inProgress": { "type": "integer", "minimum": 0 },
+          "doneNotDelivered": { "type": "integer", "minimum": 0 },
+          "unadopted": { "type": "integer", "minimum": 0 },
+          "exists": { "type": "boolean" },
+          "next": { "type": "string" }
+        },
+        "required": [
+          "name",
+          "briefs",
+          "inProgress",
+          "doneNotDelivered",
+          "unadopted",
+          "exists",
+          "next"
+        ]
+      }
+    },
+    "contradictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string" },
+          "message": { "type": "string" }
+        },
+        "required": ["kind", "message"]
+      }
+    }
   },
   "required": ["ok"],
   "if": {

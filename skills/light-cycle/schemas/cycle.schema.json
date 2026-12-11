@@ -4,6 +4,10 @@
   "type": "object",
   "properties": {
     "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,23}$" },
+    "target": {
+      "type": "string",
+      "pattern": "^(?!main$)(?!feature/)(?!fix/)(?![./])(?!.*\\.\\.)(?!.*//)(?!.*/\\.)(?!.*/$)(?!.*\\.lock$)[A-Za-z0-9._/-]{1,100}$"
+    },
     "branch": { "type": "string" },
     "baseSha": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
     "phase": {

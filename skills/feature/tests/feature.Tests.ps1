@@ -14,9 +14,120 @@ BeforeAll {
         if (-not $text) { return 0 }
         return @($text -split "`n" | Where-Object { $_.Trim() -ne '' }).Count
     }
+
+    function script:Get-MinimalFeatureObject {
+        $path = Join-Path $script:SamplesDir 'feature.json'
+        return Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+    }
+
+    function script:New-MinimalCycleObject {
+        return @{
+            name           = 'status-last-task'
+            branch         = 'fix/status-last-task'
+            baseSha        = $null
+            phase          = 'checklist'
+            title          = $null
+            workerWorktree = $null
+            stop           = $null
+            approved       = $null
+            counters       = @{
+                checklistReviews = 0
+                workerRuns       = 0
+                diffReviews      = 0
+                tests            = 0
+            }
+            runs           = @()
+            tests          = @()
+        }
+    }
+
+    $script:CycleSchemaFile = (Resolve-Path -LiteralPath (
+            Join-Path $PSScriptRoot '../../light-cycle/schemas/cycle.schema.json'
+        )).Path
+
+    function script:Set-BaseFeatureSignedOff {
+        param([string]$Repo, [string]$Name)
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', $Name, '-Base', 'auto-reviewer', '-Repo', $Repo) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'design-review', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        $designPath = Join-Path $Repo "docs/designs/$Name.md"
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        Set-Content -LiteralPath $designPath -Value '# design' -NoNewline
+        Assert-FeatureOk (Invoke-FeatureInProcess @('commit-design', '-Section', 'intro', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'design-locked', '-Quote', 'lock', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'plan', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'plan-approved', '-Quote', 'ok', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'build', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'signoff', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ship', '-Repo', $Repo, '-Name', $Name) -WorkingDirectory $Repo)
+    }
+
+    function script:New-HandBaseFeature {
+        param(
+            [string]$Repo,
+            [string]$Name,
+            [string]$Base = 'auto-reviewer',
+            [string]$Stage = 'design'
+        )
+        $prev = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        & git -C $Repo switch -c "feature/$Name" $Base 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "switch feature/$Name failed" }
+        $featDir = Join-Path $Repo "docs/features/$Name"
+        New-Item -ItemType Directory -Force -Path $featDir | Out-Null
+        $feature = [pscustomobject]@{
+            name      = $Name
+            stage     = $Stage
+            checkin   = 'on-problems'
+            designDoc = "docs/designs/$Name.md"
+            base      = $Base
+            gates     = [pscustomobject]@{}
+        }
+        Write-FeatureJsonFileLocal (Join-Path $featDir 'feature.json') $feature
+        $tplPath = Join-Path $PSScriptRoot '../templates/decisions.md'
+        $tpl = [IO.File]::ReadAllText($tplPath, [Text.UTF8Encoding]::new($false))
+        $tpl = ($tpl -replace '<name>', $Name) -replace "`r`n", "`n" -replace "`r", "`n"
+        if (-not $tpl.EndsWith("`n")) { $tpl += "`n" }
+        [IO.File]::WriteAllText((Join-Path $featDir 'decisions.md'), $tpl, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- "docs/features/$Name" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'add feature failed' }
+        & git -C $Repo commit -m "feature(${Name}): start" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'commit feature failed' }
+        if ($prev -and $prev -ne 'HEAD') {
+            & git -C $Repo switch $prev 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch back to $prev failed" }
+        }
+    }
+
+    function script:Add-FileOnBranch {
+        param(
+            [string]$Repo,
+            [string]$Branch,
+            [string]$RelativePath,
+            [string]$Content,
+            [string]$Message
+        )
+        $prev = @(& git -C $Repo rev-parse --abbrev-ref HEAD)[0]
+        & git -C $Repo switch $Branch 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "switch $Branch failed" }
+        $full = Join-Path $Repo ($RelativePath -replace '/', [IO.Path]::DirectorySeparatorChar)
+        $parent = Split-Path -Parent $full
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+        [IO.File]::WriteAllText($full, $Content, [Text.UTF8Encoding]::new($false))
+        & git -C $Repo add -- $RelativePath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "add $RelativePath failed" }
+        & git -C $Repo commit -m $Message 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "commit $Message failed" }
+        if ($prev -and $prev -ne 'HEAD' -and $prev -ne $Branch) {
+            & git -C $Repo switch $prev 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch back to $prev failed" }
+        }
+    }
 }
 
 Describe 'schemas' {
+    BeforeAll {
+        $script:FeatureSchemaFile = Join-Path $script:SchemaDir 'feature.schema.json'
+    }
+
     $schemaFiles = @(
         'feature.schema.json',
         'plan.schema.json',
@@ -41,6 +152,7 @@ Describe 'schemas' {
         'state.json',
         'status-selected.json',
         'status-none.json',
+        'status-base.json',
         'schedule.json',
         'verify.json',
         'verify-setup.json',
@@ -68,6 +180,76 @@ Describe 'schemas' {
         $json = Get-Content -Raw -LiteralPath $path
         $name = Get-SampleSchemaName $_
         Test-Schema -Json $json -SchemaName $name | Should -BeFalse
+    }
+
+    It 'feature.schema.json accepts a record without base' {
+        $json = (Get-MinimalFeatureObject | ConvertTo-Json -Depth 12 -Compress)
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    It 'feature.schema.json accepts base auto-reviewer' {
+        $obj = Get-MinimalFeatureObject
+        $obj | Add-Member -NotePropertyName 'base' -NotePropertyValue 'auto-reviewer' -Force
+        $json = $obj | ConvertTo-Json -Depth 12 -Compress
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    $invalidFeatureBases = @(
+        'main',
+        'feature/x',
+        'fix/x',
+        '.hidden',
+        '/leading',
+        'a..b',
+        'a//b',
+        'a/.',
+        'branch/',
+        'name.lock'
+    )
+
+    It 'feature.schema.json rejects base <_>' -ForEach $invalidFeatureBases {
+        $obj = Get-MinimalFeatureObject
+        $obj | Add-Member -NotePropertyName 'base' -NotePropertyValue $_ -Force
+        $json = $obj | ConvertTo-Json -Depth 12 -Compress
+        Test-Json -Json $json -SchemaFile $script:FeatureSchemaFile -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'cycle.schema.json accepts a cycle without target' {
+        $json = New-MinimalCycleObject | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    It 'cycle.schema.json accepts target auto-reviewer' {
+        $obj = New-MinimalCycleObject
+        $obj['target'] = 'auto-reviewer'
+        $json = $obj | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeTrue
+    }
+
+    $invalidCycleTargets = @(
+        'main',
+        'feature/x',
+        'fix/x',
+        '.hidden',
+        '/leading',
+        'a..b',
+        'a//b',
+        'a/.',
+        'branch/',
+        'name.lock'
+    )
+
+    It 'cycle.schema.json rejects target <_>' -ForEach $invalidCycleTargets {
+        $obj = New-MinimalCycleObject
+        $obj['target'] = $_
+        $json = $obj | ConvertTo-Json -Depth 10 -Compress
+        Test-Json -Json $json -SchemaFile $script:CycleSchemaFile -ErrorAction SilentlyContinue | Should -BeFalse
+    }
+
+    It 'status.schema.json selected-feature stage enum omits base-missing' {
+        $path = Join-Path $script:SchemaDir 'status.schema.json'
+        $schema = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+        $schema.properties.stage.enum | Should -Not -Contain 'base-missing'
     }
 }
 
@@ -297,6 +479,22 @@ Describe 'cache path (unit)' {
 Describe 'feature.ps1 new' {
     BeforeAll {
         Import-WorkGuard
+        function script:Get-NewFeatureJsonText {
+            param([string]$Repo, [string]$Name)
+            $path = Join-Path $Repo "docs/features/$Name/feature.json"
+            return [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($path))
+        }
+        function script:Get-ExpectedNewFeatureJson {
+            param([string]$Name, [string]$BaseName)
+            $baseLine = ''
+            if (-not [string]::IsNullOrEmpty($BaseName)) {
+                $baseLine = "`n  `"base`": `"$BaseName`","
+            }
+            return "{`n  `"name`": `"$Name`",`n  `"stage`": `"design`",`n  `"checkin`": `"on-problems`",`n  `"designDoc`": `"docs/designs/$Name.md`",$baseLine`n  `"gates`": {}`n}`n"
+        }
+        function script:Get-ResultKeyList($obj) {
+            return ((@($obj.PSObject.Properties.Name) | Sort-Object) -join ',')
+        }
     }
 
     It 'refuses a dirty tree' {
@@ -513,6 +711,435 @@ Describe 'feature.ps1 new' {
         Assert-FeatureOk $good
         Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
     }
+
+    It 'keeps a main feature record byte-identical and reports base main' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'main'
+        $json.name | Should -Be 'alpha'
+        $json.branch | Should -Be 'feature/alpha'
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeFalse
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' $null)
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'main')[0]).Trim()
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
+    }
+
+    It 'cuts from -Base and records that base after designDoc' {
+        $repo = New-BaseBranchRepo
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeFalse
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'lets -Base main override the checkout' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'main', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'main'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' $null)
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'main')[0]).Trim()
+    }
+
+    It 'cuts from the checked-out base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/alpha^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'cuts from the brief vote and does not treat that brief as a name collision' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Feature @('new', '-Name', 'scoring', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        $json.name | Should -Be 'scoring'
+        $json.hook | Should -Be 'installed'
+        (Get-NewFeatureJsonText $repo 'scoring') | Should -Be (Get-ExpectedNewFeatureJson 'scoring' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/scoring^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'cuts the next feature from the checked-out feature base' {
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'worker', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+        (Get-NewFeatureJsonText $repo 'worker') | Should -Be (Get-ExpectedNewFeatureJson 'worker' 'auto-reviewer')
+        (@(& git -C $repo rev-parse 'feature/worker^')[0]).Trim() | Should -Be (@(& git -C $repo rev-parse 'auto-reviewer')[0]).Trim()
+    }
+
+    It 'refuses when the brief and the checkout disagree' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/split'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'split', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'brief says main, checkout says auto-reviewer; pass -Base'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/split 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+    }
+
+    It 'refuses when the feature branch already exists' {
+        $repo = New-TestRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo)
+        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'alpha') -WorkingDirectory $repo)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'feature alpha already exists on feature/alpha'
+    }
+
+    It 'refuses when the name is taken on a base branch' {
+        $repo = New-BaseBranchRepo -FinishedFeature
+        $r = Invoke-Feature @('new', '-Name', 'queue', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'feature queue already exists on auto-reviewer'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/queue 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $next = Invoke-Feature @('new', '-Name', 'worker', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $next
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-ResultKeyList $json) | Should -Be 'base,branch,designDoc,designDocExists,name,ok'
+    }
+
+    It 'refuses when the default design doc exists on the base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/designs/alpha.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add design' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        & git -C $repo switch main 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        Test-Path -LiteralPath $designPath | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'design doc docs/designs/alpha.md already exists; pass -DesignDoc to adopt it, or choose another name'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/alpha 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        (@(& git -C $repo rev-parse --abbrev-ref HEAD)[0]).Trim() | Should -Be 'main'
+    }
+
+    It 'reports designDocExists when the adopted doc exists only on the base' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/designs/alpha.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add design' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        Test-Path -LiteralPath $designPath | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-DesignDoc', 'docs/designs/alpha.md', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.designDoc | Should -Be 'docs/designs/alpha.md'
+        $json.designDocExists | Should -BeTrue
+        $json.base | Should -Be 'auto-reviewer'
+        (Get-NewFeatureJsonText $repo 'alpha') | Should -Be (Get-ExpectedNewFeatureJson 'alpha' 'auto-reviewer')
+    }
+
+    It 'refuses an untracked default design doc when cutting from another base' {
+        $repo = New-BaseBranchRepo
+        $designPath = Join-Path $repo 'docs/designs/alpha.md'
+        New-Item -ItemType Directory -Force (Split-Path $designPath) | Out-Null
+        [IO.File]::WriteAllText($designPath, "# alpha`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo cat-file -e 'auto-reviewer:docs/designs/alpha.md' 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'design doc docs/designs/alpha.md already exists; pass -DesignDoc to adopt it, or choose another name'
+        & git -C $repo show-ref --verify --quiet refs/heads/feature/alpha 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/features/alpha') | Should -BeFalse
+    }
+}
+
+Describe 'feature.ps1 resolve-base' {
+    It 'reports main by default and does not write .git/info/exclude' {
+        $repo = New-TestRepo
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.base | Should -Be 'main'
+        $r.Json.baseFrom | Should -Be 'default'
+        ((@($r.Json.PSObject.Properties.Name) | Sort-Object) -join ',') | Should -Be 'base,baseFrom,ok'
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+
+    It 'reports -Base as flag' {
+        $repo = New-BaseBranchRepo
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'flag'
+    }
+
+    It 'reports the checked-out base branch' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('resolve-base', '-Name', 'alpha', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'checkout'
+    }
+
+    It 'reports a brief vote' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Feature @('resolve-base', '-Name', 'scoring', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'brief'
+    }
+
+    It 'reports the checked-out feature base while a feature is in progress' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'queue', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $r = Invoke-Feature @('resolve-base', '-Name', 'worker', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.base | Should -Be 'auto-reviewer'
+        $r.Json.baseFrom | Should -Be 'feature'
+    }
+
+    It 'refuses when the brief and the checkout disagree' {
+        $repo = New-BaseBranchRepo
+        $dir = Join-Path $repo '.xagent/brainstorm/split'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'concepts_brief.md'), "Base: main`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('resolve-base', '-Name', 'split', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -BeExactly 'brief says main, checkout says auto-reviewer; pass -Base'
+    }
+
+    It 'requires a feature name' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('resolve-base', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -BeExactly 'feature name required'
+    }
+}
+
+Describe 'feature.ps1 check-push' {
+    BeforeAll { Import-WorkGuard }
+
+    It 'exits 0 with empty stdout when main has no undelivered bases' {
+        $repo = New-BaseBranchRepo -Delivered
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Raw | Should -Be ''
+        $r.Json | Should -BeNullOrEmpty
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+
+    It 'exits 3 with the undelivered line on stdout' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 3
+        $r.Raw | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+        $r.Json | Should -BeNullOrEmpty
+    }
+
+    It 'reports the ordinally first base when two are undelivered' {
+        $repo = New-TestRepo
+        & git -C $repo branch alpha main 2>&1 | Out-Null
+        & git -C $repo branch zeta main 2>&1 | Out-Null
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo switch $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch $name failed" }
+            $dir = Join-Path $repo 'docs/briefs'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir "$name.md"), "Base: $name`n", [Text.UTF8Encoding]::new($false))
+            & git -C $repo add -- "docs/briefs/$name.md" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "add $name brief failed" }
+            & git -C $repo commit -m "brief $name" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "commit $name brief failed" }
+        }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'switch main failed' }
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo merge --no-ff -m "merge $name" $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "merge $name failed" }
+        }
+        $alpha = "$(@(& git -C $repo rev-parse 'alpha')[0])".Trim()
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 3
+        $r.Raw | Should -BeExactly "main contains alpha commits up to $alpha that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'writes nothing: .git/info/exclude unchanged' {
+        $repo = New-BaseBranchRepo
+        $common = @(& git -C $repo rev-parse --git-common-dir)[0]
+        if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $repo $common }
+        $exclude = Join-Path $common 'info/exclude'
+        $existed = Test-Path -LiteralPath $exclude
+        $before = if ($existed) { [IO.File]::ReadAllBytes($exclude) } else { $null }
+        $mainSha = "$(@(& git -C $repo rev-parse 'main')[0])".Trim()
+        $r = Invoke-Feature @('check-push', '-Repo', $repo, '-Target', $mainSha) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        (Test-Path -LiteralPath $exclude) | Should -Be $existed
+        if ($existed) {
+            [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($exclude)) | Should -BeTrue
+        }
+    }
+}
+
+Describe 'feature.ps1 hook install' {
+    BeforeAll {
+        function script:Get-TestPrePushPath {
+            param([string]$Repo)
+            $common = @(& git -C $Repo rev-parse --git-common-dir)[0]
+            if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $Repo $common }
+            return (Join-Path $common 'hooks/pre-push')
+        }
+        function script:Test-SameBytes {
+            param([byte[]]$Left, [byte[]]$Right)
+            if ($null -eq $Left -or $null -eq $Right) { return $false }
+            if ($Left.Length -ne $Right.Length) { return $false }
+            return [Linq.Enumerable]::SequenceEqual([byte[]]$Left, [byte[]]$Right)
+        }
+    }
+
+    It 'writes the hook when it is absent' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        Test-Path -LiteralPath $path | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        $json.base | Should -Be 'auto-reviewer'
+        Test-Path -LiteralPath $path | Should -BeTrue
+        $text = [IO.File]::ReadAllText($path)
+        $text | Should -Match '(?m)^#!/bin/sh$'
+        $text | Should -Match '(?m)^# xagent-pre-push v1$'
+        $text | Should -Not -Match '__PWSH__'
+        $text | Should -Not -Match '__SKILL_DIR__'
+        $text | Should -Not -Match "`r"
+        $pwsh = (Get-Process -Id $PID).Path -replace '\\', '/'
+        $skillDir = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) -replace '\\', '/'
+        $pwsh.Contains('\') | Should -BeFalse
+        $skillDir.Contains('\') | Should -BeFalse
+        $text.Contains($pwsh) | Should -BeTrue
+        $text.Contains($skillDir) | Should -BeTrue
+        $text | Should -Match 'check-push -Repo'
+        $text | Should -Match 'refs/heads/main'
+    }
+
+    It 'leaves an installed v1 hook unchanged' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# xagent-pre-push v1`n# sentinel-installed`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $before = [IO.File]::ReadAllBytes($path)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        (Test-SameBytes $before ([IO.File]::ReadAllBytes($path))) | Should -BeTrue
+    }
+
+    It 'replaces an older marker' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# xagent-pre-push v0`n# sentinel-old`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'installed'
+        $text = [IO.File]::ReadAllText($path)
+        $text | Should -Match '(?m)^# xagent-pre-push v1$'
+        $text | Should -Not -Match 'sentinel-old'
+        $text | Should -Not -Match '__PWSH__'
+        $text | Should -Not -Match '__SKILL_DIR__'
+        $pwsh = (Get-Process -Id $PID).Path -replace '\\', '/'
+        $skillDir = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))) -replace '\\', '/'
+        $pwsh.Contains('\') | Should -BeFalse
+        $skillDir.Contains('\') | Should -BeFalse
+        $text.Contains($pwsh) | Should -BeTrue
+        $text.Contains($skillDir) | Should -BeTrue
+    }
+
+    It 'status reports an older marker as absent, not foreign' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $path = Get-TestPrePushPath $repo
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+        [IO.File]::WriteAllText($path, "#!/bin/sh`n# xagent-pre-push v0`n", [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Feature @('status', '-Repo', $repo, '-Base', 'auto-reviewer') -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.base.hook | Should -Be 'absent'
+    }
+
+    It 'does not replace a foreign hook' {
+        $repo = New-BaseBranchRepo
+        $path = Get-TestPrePushPath $repo
+        $original = "#!/bin/sh`n# foreign hook`necho no`n"
+        [IO.File]::WriteAllText($path, $original, [Text.UTF8Encoding]::new($false))
+        $before = [IO.File]::ReadAllBytes($path)
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'foreign'
+        $json.base | Should -Be 'auto-reviewer'
+        (Test-SameBytes $before ([IO.File]::ReadAllBytes($path))) | Should -BeTrue
+    }
+
+    It 'does not write when core.hooksPath is set' {
+        $repo = New-BaseBranchRepo
+        & git -C $repo config core.hooksPath .githooks 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        $path = Get-TestPrePushPath $repo
+        Test-Path -LiteralPath $path | Should -BeFalse
+        $r = Invoke-Feature @('new', '-Name', 'alpha', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $json = Assert-FeatureOk $r
+        $json.hook | Should -Be 'hooksPath'
+        $json.base | Should -Be 'auto-reviewer'
+        Test-Path -LiteralPath $path | Should -BeFalse
+    }
 }
 
 Describe 'feature.ps1 stage and gate' {
@@ -578,13 +1205,15 @@ Describe 'feature.ps1 stage and gate' {
     It 'abandoned switches to main when clean and stays when dirty' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'ab1' -Stage 'design'
-        Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab1') -WorkingDirectory $repo)
+        $r1 = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab1') -WorkingDirectory $repo)
+        $r1.checkout | Should -Be 'main'
         & git -C $repo rev-parse --abbrev-ref HEAD | Should -Be 'main'
 
         New-FeatureAtStage -Repo $repo -Name 'ab2' -Stage 'design'
         Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty'
         $r = Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ab2') -WorkingDirectory $repo
         $r.Json.ok | Should -BeTrue
+        $r.Json.checkout | Should -Be 'feature/ab2'
         & git -C $repo rev-parse --abbrev-ref HEAD | Should -Be 'feature/ab2'
     }
 
@@ -618,6 +1247,17 @@ Describe 'feature.ps1 stage and gate' {
 }
 
 Describe 'feature.ps1 commit-design and commit-records' {
+    function script:Add-TrackedReviewCandidate {
+        param([string]$Repo, [string]$RelPath, [string]$Body = 'review')
+        $full = Join-Path $Repo $RelPath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        New-Item -ItemType Directory -Force (Split-Path $full) | Out-Null
+        Set-Content -LiteralPath $full -Value $Body -NoNewline
+        & git -C $Repo add -- $RelPath 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git add $RelPath failed" }
+        & git -C $Repo commit -m "add $RelPath" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "git commit $RelPath failed" }
+    }
+
     It 'commit-design stages only the design doc' {
         $repo = New-TestRepo
         New-FeatureAtStage -Repo $repo -Name 'cd' -Stage 'design'
@@ -646,6 +1286,97 @@ Describe 'feature.ps1 commit-design and commit-records' {
         $r = Invoke-Feature @('commit-records', '-Message', 'review: x', '-Repo', $repo, '-Name', 'cr') -WorkingDirectory $repo
         $names = @(& git -C $repo show --name-only --pretty=format: HEAD)
         $names | Should -Be @('docs/features/cr/reviews/raw/x.md')
+    }
+
+    It 'commit-records -AdoptReview moves two files in one commit and clears sources' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'ad' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'incoming/ad-review-a.md'
+        Add-TrackedReviewCandidate $repo 'notes/ad-review-b.md'
+        $r = Invoke-Feature @(
+            'commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'ad',
+            '-AdoptReview', 'incoming/ad-review-a.md', '-AdoptReview', 'notes/ad-review-b.md'
+        ) -WorkingDirectory $repo
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.adopted) | Should -Be @(
+            'docs/features/ad/reviews/adopted/ad-review-a.md',
+            'docs/features/ad/reviews/adopted/ad-review-b.md'
+        )
+        @( & git -C $repo status --porcelain ).Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path $repo 'incoming/ad-review-a.md') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo 'notes/ad-review-b.md') | Should -BeFalse
+        $statusLines = @(& git -C $repo show --name-status --pretty=format: HEAD)
+        ($statusLines -join "`n") | Should -Match 'incoming/ad-review-a.md'
+        ($statusLines -join "`n") | Should -Match 'notes/ad-review-b.md'
+        ($statusLines -join "`n") | Should -Match 'docs/features/ad/reviews/adopted/ad-review-a.md'
+        ($statusLines -join "`n") | Should -Match 'docs/features/ad/reviews/adopted/ad-review-b.md'
+        @($statusLines | Where-Object { $_ -match '^R' }).Count | Should -Be 2
+        @(& git -C $repo rev-list --count HEAD~1..HEAD)[0] | Should -Be '1'
+    }
+
+    It 'commit-records -AdoptReview refuses an untracked path' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'au' -Stage 'design'
+        $path = Join-Path $repo 'scratch/review.md'
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        Set-Content -LiteralPath $path -Value 'x' -NoNewline
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'au', '-AdoptReview', 'scratch/review.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt scratch/review.md: untracked'
+    }
+
+    It 'commit-records -AdoptReview refuses a modified path' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'am' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'reviews/am-review.md'
+        Set-Content -LiteralPath (Join-Path $repo 'reviews/am-review.md') -Value 'changed' -NoNewline
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'am', '-AdoptReview', 'reviews/am-review.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt reviews/am-review.md: modified'
+    }
+
+    It 'commit-records -AdoptReview refuses a path outside the repo' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'or' -Stage 'design'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'or', '-AdoptReview', '../outside.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt ../outside.md: outside the repo'
+    }
+
+    It 'commit-records -AdoptReview refuses a path inside docs/features' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'if' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'docs/features/if/extra.md'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'if', '-AdoptReview', 'docs/features/if/extra.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt docs/features/if/extra.md: inside docs/features/'
+    }
+
+    It 'commit-records -AdoptReview refuses duplicate basenames' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'dup' -Stage 'design'
+        Add-TrackedReviewCandidate $repo 'a/same.md'
+        Add-TrackedReviewCandidate $repo 'b/same.md'
+        $r = Invoke-Feature @(
+            'commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'dup',
+            '-AdoptReview', 'a/same.md', '-AdoptReview', 'b/same.md'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt b/same.md: duplicate name same.md'
+    }
+
+    It 'commit-records -AdoptReview refuses when the basename is already adopted' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'ex' -Stage 'design'
+        $adopted = Join-Path $repo 'docs/features/ex/reviews/adopted/exists.md'
+        New-Item -ItemType Directory -Force (Split-Path $adopted) | Out-Null
+        Set-Content -LiteralPath $adopted -Value 'old' -NoNewline
+        & git -C $repo add -- docs/features/ex/reviews/adopted/exists.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'seed adopted' 2>&1 | Out-Null
+        Add-TrackedReviewCandidate $repo 'incoming/exists.md'
+        $r = Invoke-Feature @('commit-records', '-Message', 'adopt reviews', '-Repo', $repo, '-Name', 'ex', '-AdoptReview', 'incoming/exists.md') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'cannot adopt incoming/exists.md: already adopted exists.md'
     }
 }
 
@@ -798,6 +1529,20 @@ Describe 'feature.ps1 selection' {
 
     It 'fails with no feature selected when -Name omitted and none apply' {
         $repo = New-TestRepo
+        $r = Invoke-Feature @('decision', '-Kind', 'decision', '-Text', 'x', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Match 'no feature selected'
+    }
+
+    It 'does not select a base-missing feature' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'delete base failed' }
+        & git -C $repo switch feature/queue 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        ($j.features | Where-Object { $_.name -eq 'queue' }).stage | Should -Be 'base-missing'
         $r = Invoke-Feature @('decision', '-Kind', 'decision', '-Text', 'x', '-Repo', $repo) -WorkingDirectory $repo
         $r.ExitCode | Should -Be 1
         $r.Json.error | Should -Match 'no feature selected'
@@ -3165,6 +3910,323 @@ Describe 'feature.ps1 status' {
         $r.ExitCode | Should -Be 1
         $r.Json.ok | Should -BeFalse
     }
+
+    It 'keeps name and stage rows when the repo has no base branch' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'one' -Stage 'design'
+        New-FeatureBranchByHand -Repo $repo -Name 'two'
+        & git -C $repo switch main 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        @($j.bases).Count | Should -Be 0
+        @($j.contradictions).Count | Should -Be 0
+        @($j.features).Count | Should -Be 2
+        foreach ($row in @($j.features)) {
+            @($row.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('name', 'stage')
+        }
+        $live = Invoke-StatusOk $repo -Extra @('-Name', 'one')
+        $live.PSObject.Properties.Name | Should -Not -Contain 'shippedToMain'
+        $live.PSObject.Properties.Name | Should -Not -Contain 'baseExists'
+        @($live.contradictions).Count | Should -Be 0
+    }
+
+    It 'adds shippedToMain and baseExists on a selected done main feature' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'donef' -Stage 'signoff'
+        Assert-FeatureOk (Invoke-Feature @('gate', '-Gate', 'signed-off', '-Quote', 'ship', '-Repo', $repo, '-Name', 'donef') -WorkingDirectory $repo)
+        & git -C $repo switch main 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/donef -m 'merge donef' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge donef failed' }
+        $jd = Invoke-StatusOk $repo -Extra @('-Name', 'donef')
+        $jd.stage | Should -Be 'signoff'
+        $jd.shippedToMain | Should -BeTrue
+        $jd.baseExists | Should -BeTrue
+        $jd.nextAction | Should -Be 'Nothing to do: the feature is done and merged into main.'
+        @($jd.contradictions).Count | Should -Be 0
+    }
+
+    It 'refuses -Base when the branch is main or not recorded' {
+        $repo = New-BaseBranchRepo
+        $r1 = Invoke-Feature @('status', '-Base', 'main', '-Repo', $repo) -WorkingDirectory $repo
+        $r1.ExitCode | Should -Be 1
+        $r1.Json.error | Should -Be 'not a recorded base branch: main'
+        $r2 = Invoke-Feature @('status', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo
+        $r2.ExitCode | Should -Be 1
+        $r2.Json.error | Should -Be 'not a recorded base branch: auto-reviewer'
+        & git -C $repo branch side main 2>&1 | Out-Null
+        $r3 = Invoke-Feature @('status', '-Base', 'side', '-Repo', $repo) -WorkingDirectory $repo
+        $r3.ExitCode | Should -Be 1
+        $r3.Json.error | Should -Be 'not a recorded base branch: side'
+    }
+
+    It 'lists feature, brief, and unadopted rows and skips a brief that matches a feature' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/widget.md' "Base: auto-reviewer`n" 'brief widget'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/other.md' "Base: auto-reviewer`r`n" 'brief other'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/briefs/nope.md' "no base line`n" 'brief nope'
+        Add-FileOnBranch $repo 'auto-reviewer' 'docs/designs/orphan.md' "# orphan`n" 'design orphan'
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        New-HandBaseFeature -Repo $repo -Name 'second'
+        $j = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        $j.selected | Should -BeNullOrEmpty
+        $j.base.name | Should -Be 'auto-reviewer'
+        $j.base.allFinished | Should -BeFalse
+        $j.base.hook | Should -Be 'absent'
+        $j.base.behind | Should -Be 0
+        $j.base.ahead | Should -BeGreaterThan 0
+        $featureRows = @($j.base.rows | Where-Object { $_.kind -eq 'feature' })
+        @($featureRows).Count | Should -Be 2
+        ($featureRows | Where-Object { $_.name -eq 'widget' }).next | Should -Be 'Run finish to merge into auto-reviewer.'
+        $briefNames = @($j.base.rows | Where-Object { $_.kind -eq 'brief' } | ForEach-Object { $_.name })
+        $briefNames | Should -BeExactly @('other', 'scoring')
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).stage | Should -BeNullOrEmpty
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).shippedToMain | Should -BeFalse
+        ($j.base.rows | Where-Object { $_.kind -eq 'brief' -and $_.name -eq 'other' }).next | Should -Be 'design it as a feature'
+        $unadopted = @($j.base.rows | Where-Object { $_.kind -eq 'unadopted' } | ForEach-Object { $_.name })
+        $unadopted | Should -BeExactly @('docs/briefs/nope.md', 'docs/designs/orphan.md')
+        ($j.base.rows | Where-Object { $_.kind -eq 'unadopted' } | Select-Object -First 1).next | Should -Be 'adopt it: design it as a feature, or brainstorm it'
+        $listed = $j.features | Where-Object { $_.name -eq 'widget' }
+        $listed.base | Should -Be 'auto-reviewer'
+        $listed.shippedToMain | Should -BeFalse
+        $listed.baseExists | Should -BeTrue
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $onBase = Invoke-StatusOk $repo
+        $onBase.selected | Should -BeNullOrEmpty
+        $onBase.base.name | Should -Be 'auto-reviewer'
+        $onBase.PSObject.Properties.Name | Should -Not -Contain 'bases'
+    }
+
+    It 'does not change feature selection when -Base is passed' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        New-HandBaseFeature -Repo $repo -Name 'only'
+        $j = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        $j.selected | Should -Be 'only'
+        $j.stage | Should -Be 'design'
+        $j.nextAction | Should -Be 'Draft the next design section and get it approved.'
+        $j.base.name | Should -Be 'auto-reviewer'
+        ($j.base.rows | Where-Object { $_.name -eq 'only' }).kind | Should -Be 'feature'
+    }
+
+    It 'reports done on the base, delivered to main, and a deleted base' {
+        Import-WorkGuard
+        $open = New-BaseBranchRepo -FinishedFeature
+        $jo = Invoke-StatusOk $open -Extra @('-Base', 'auto-reviewer')
+        $openRow = $jo.base.rows | Where-Object { $_.name -eq 'queue' }
+        $openRow.stage | Should -Be 'done'
+        $openRow.shippedToMain | Should -BeFalse
+        $openRow.next | Should -Be 'Nothing to do on this feature: it is done on auto-reviewer, not yet delivered to main.'
+        $jo.base.allFinished | Should -BeTrue
+        ($jo.features | Where-Object { $_.name -eq 'queue' }).baseExists | Should -BeTrue
+        $jo.bases[0].doneNotDelivered | Should -Be 1
+        $jo.bases[0].inProgress | Should -Be 0
+        $jo.bases[0].next | Should -Be 'deliver auto-reviewer'
+
+        $done = New-BaseBranchRepo -FinishedFeature -Delivered
+        $jd = Invoke-StatusOk $done -Extra @('-Base', 'auto-reviewer')
+        ($jd.base.rows | Where-Object { $_.name -eq 'queue' }).next | Should -Be 'Nothing to do on this feature: it is done on auto-reviewer and delivered to main.'
+        ($jd.features | Where-Object { $_.name -eq 'queue' }).shippedToMain | Should -BeTrue
+        $jd.bases[0].doneNotDelivered | Should -Be 0
+        $jd.bases[0].next | Should -Be 'merge main into auto-reviewer'
+
+        $gone = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch -Delivered
+        Add-FileOnBranch $gone 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $gone branch -D auto-reviewer 2>&1 | Out-Null
+        $jg = Invoke-StatusOk $gone -Extra @('-Name', 'queue')
+        $jg.nextAction | Should -Be 'delivered; base branch auto-reviewer since deleted'
+        $jg.shippedToMain | Should -BeTrue
+        $jg.baseExists | Should -BeFalse
+    }
+
+    It 'tells a feature whose base is gone to restore it or abandon' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'gap'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -Be 'gap'
+        $j.stage | Should -Be 'design'
+        $j.nextAction | Should -Be 'base branch auto-reviewer not found locally; restore it or abandon'
+    }
+
+    It 'tells a signed-off feature with a missing base to restore it to deliver' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Add-FileOnBranch $repo 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'queue')
+        $j.selected | Should -Be 'queue'
+        $j.stage | Should -Be 'signoff'
+        $j.nextAction | Should -Be 'base branch auto-reviewer not found locally; restore it to deliver'
+        $j.PSObject.Properties.Name | Should -Not -Contain 'shippedToMain'
+    }
+
+    It 'picks bases next strings by the first match' {
+        $behind = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $behind 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        New-HandBaseFeature -Repo $behind -Name 'one'
+        New-HandBaseFeature -Repo $behind -Name 'two'
+        Add-FileOnBranch $behind 'main' 'README.md' "moved`n" 'move main'
+        $jb = Invoke-StatusOk $behind -Extra @('-Base', 'auto-reviewer')
+        $jb.bases[0].exists | Should -BeTrue
+        $jb.bases[0].inProgress | Should -BeGreaterThan 0
+        $jb.bases[0].unadopted | Should -BeGreaterThan 0
+        $jb.base.behind | Should -BeGreaterThan 0
+        $jb.bases[0].next | Should -Be 'merge main into auto-reviewer'
+
+        $prog = New-BaseBranchRepo
+        Add-FileOnBranch $prog 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        New-HandBaseFeature -Repo $prog -Name 'one'
+        New-HandBaseFeature -Repo $prog -Name 'two'
+        $jp = Invoke-StatusOk $prog -Extra @('-Base', 'auto-reviewer')
+        $jp.bases[0].inProgress | Should -Be 2
+        $jp.bases[0].unadopted | Should -BeGreaterThan 0
+        $jp.base.ahead | Should -BeGreaterThan 0
+        $jp.base.behind | Should -Be 0
+        $jp.bases[0].next | Should -Be 'finish the features in progress'
+
+        $un = New-BaseBranchRepo -BriefOnly
+        Add-FileOnBranch $un 'auto-reviewer' 'docs/designs/orphan.md' "# o`n" 'orphan'
+        $ju = Invoke-StatusOk $un -Extra @('-Base', 'auto-reviewer')
+        $ju.bases[0].inProgress | Should -Be 0
+        $ju.bases[0].unadopted | Should -BeGreaterThan 0
+        $ju.base.ahead | Should -BeGreaterThan 0
+        $ju.bases[0].next | Should -Be 'adopt or deliver the unadopted docs'
+
+        $ahead = New-BaseBranchRepo -BriefOnly
+        $ja = Invoke-StatusOk $ahead -Extra @('-Base', 'auto-reviewer')
+        $ja.bases[0].briefs | Should -Be 1
+        $ja.base.ahead | Should -BeGreaterThan 0
+        $ja.base.behind | Should -Be 0
+        $ja.bases[0].inProgress | Should -Be 0
+        $ja.bases[0].unadopted | Should -Be 0
+        $ja.bases[0].next | Should -Be 'deliver auto-reviewer'
+
+        $idle = New-BaseBranchRepo -BriefOnly
+        & git -C $idle merge --ff-only auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'ff merge failed' }
+        $ji = Invoke-StatusOk $idle -Extra @('-Base', 'auto-reviewer')
+        $ji.bases[0].exists | Should -BeTrue
+        $ji.base.behind | Should -Be 0
+        $ji.base.ahead | Should -Be 0
+        $ji.bases[0].inProgress | Should -Be 0
+        $ji.bases[0].unadopted | Should -Be 0
+        $ji.bases[0].next | Should -Be 'nothing to deliver'
+    }
+
+    It 'uses base...feature for the drift range and the rule-file diff' {
+        $repo = New-BaseBranchRepo
+        Add-FileOnBranch $repo 'auto-reviewer' '.cursor/rules/from-base.md' "base rule`n" 'base rule'
+        New-HandBaseFeature -Repo $repo -Name 'ruled'
+        Add-FileOnBranch $repo 'feature/ruled' 'other.txt' "o`n" 'other'
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'ruled')
+        $j.diffTouchesRuleFiles | Should -BeFalse
+        $mainDiff = (@(& git -C $repo diff --name-only 'main...feature/ruled') -join "`n")
+        $baseDiff = (@(& git -C $repo diff --name-only 'auto-reviewer...feature/ruled') -join "`n")
+        $mainDiff | Should -Match '\.cursor/rules/from-base\.md'
+        $baseDiff | Should -Not -Match '\.cursor/rules/from-base\.md'
+        Add-FileOnBranch $repo 'feature/ruled' '.cursor/rules/from-feature.md' "feat rule`n" 'feature rule'
+        (Invoke-StatusOk $repo -Extra @('-Name', 'ruled')).diffTouchesRuleFiles | Should -BeTrue
+        $baseDiff2 = (@(& git -C $repo diff --name-only 'auto-reviewer...feature/ruled') -join "`n")
+        $baseDiff2 | Should -Match '\.cursor/rules/from-feature\.md'
+    }
+
+    It 'finishes status -Base for 30 feature records in under 2 seconds' {
+        $repo = New-BaseBranchRepo
+        $sha = @(& git -C $repo rev-parse 'auto-reviewer')[0]
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        1..30 | ForEach-Object {
+            $name = 'f{0:d2}' -f $_
+            $dir = Join-Path $repo "docs/features/$name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $feature = [pscustomobject]@{
+                name      = $name
+                stage     = 'signoff'
+                checkin   = 'on-problems'
+                designDoc = "docs/designs/$name.md"
+                base      = 'auto-reviewer'
+                gates     = [pscustomobject]@{
+                    'signed-off' = [pscustomobject]@{
+                        at    = '2026-01-01T00:00:00Z'
+                        quote = 'ship'
+                        sha   = $sha
+                    }
+                }
+            }
+            Write-FeatureJsonFileLocal (Join-Path $dir 'feature.json') $feature
+        }
+        & git -C $repo add -- docs/features 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'add thirty features failed' }
+        & git -C $repo commit -m 'thirty features' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'commit thirty features failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        $warm = Invoke-StatusOk $repo -Extra @('-Base', 'auto-reviewer')
+        @($warm.base.rows).Count | Should -Be 30
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $timed = Invoke-Feature @('status', '-Repo', $repo, '-Base', 'auto-reviewer') -WorkingDirectory $repo
+        $sw.Stop()
+        $timed.ExitCode | Should -Be 0
+        # The 2 s budget is a host figure; the AppContainer sandbox (home under .xagent\sandbox) runs slower.
+        $inSandbox = "$env:USERPROFILE".EndsWith('\.xagent\sandbox\home', [StringComparison]::OrdinalIgnoreCase)
+        $limit = if ($inSandbox) { 4 } else { 2 }
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan $limit
+    }
+
+    It 'reports a hand-merged base in contradictions' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-StatusOk $repo
+        $j.selected | Should -BeNullOrEmpty
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'reports a hand-merged base when a feature is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-StatusOk $repo -Extra @('-Name', 'widget')
+        $j.selected | Should -Be 'widget'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'does not report a delivered base' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $j = Invoke-StatusOk $repo
+        @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' }).Count | Should -Be 0
+    }
+
+    It 'reports every hand-merged base in ordinal order' {
+        $repo = New-TestRepo
+        & git -C $repo branch alpha main 2>&1 | Out-Null
+        & git -C $repo branch zeta main 2>&1 | Out-Null
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo switch $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "switch $name failed" }
+            $dir = Join-Path $repo 'docs/briefs'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir "$name.md"), "Base: $name`n", [Text.UTF8Encoding]::new($false))
+            & git -C $repo add -- "docs/briefs/$name.md" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "add $name brief failed" }
+            & git -C $repo commit -m "brief $name" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "commit $name brief failed" }
+        }
+        & git -C $repo switch main 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'switch main failed' }
+        foreach ($name in @('zeta', 'alpha')) {
+            & git -C $repo merge --no-ff -m "merge $name" $name 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "merge $name failed" }
+        }
+        $alpha = "$(@(& git -C $repo rev-parse 'alpha')[0])".Trim()
+        $zeta = "$(@(& git -C $repo rev-parse 'zeta')[0])".Trim()
+        $j = Invoke-StatusOk $repo
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 2
+        $hits[0].message | Should -BeExactly "main contains alpha commits up to $alpha that no delivery covers; run deliver, or reset main"
+        $hits[1].message | Should -BeExactly "main contains zeta commits up to $zeta that no delivery covers; run deliver, or reset main"
+    }
 }
 
 Describe 'feature.ps1 reconcile' {
@@ -3506,6 +4568,157 @@ Describe 'feature.ps1 reconcile' {
         $st.tasks.t1.failures | Should -Be 1
     }
 
+    It 'returns ok with no feature when nothing is selected' {
+        $repo = New-TestRepo
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.contradictions).Count | Should -Be 0
+        @($r.Json.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('contradictions', 'ok')
+
+        New-FeatureBranchByHand -Repo $repo -Name 'a'
+        New-FeatureBranchByHand -Repo $repo -Name 'b'
+        & git -C $repo switch main 2>&1 | Out-Null
+        $r2 = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r2.ExitCode | Should -Be 0
+        $r2.Json.ok | Should -BeTrue
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'name'
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'changes'
+        $r2.Json.PSObject.Properties.Name | Should -Not -Contain 'lost'
+
+        $repo3 = New-TestRepo
+        New-FeatureBranchByHand -Repo $repo3 -Name 'only'
+        & git -C $repo3 switch feature/only 2>&1 | Out-Null
+        $r3 = Invoke-Feature @('reconcile', '-Repo', $repo3) -WorkingDirectory $repo3
+        $r3.ExitCode | Should -Be 0
+        $r3.Json.name | Should -Be 'only'
+        $null -ne $r3.Json.PSObject.Properties['changes'] | Should -BeTrue
+        $null -ne $r3.Json.PSObject.Properties['lost'] | Should -BeTrue
+    }
+
+    It 'reports merge-in-progress on the feature base and on main' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'rcb'
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo switch -c side 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'side' -NoNewline
+        & git -C $repo commit -am 'side' 2>&1 | Out-Null
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'base' -NoNewline
+        & git -C $repo commit -am 'base' 2>&1 | Out-Null
+        & git -C $repo merge side 2>&1 | Out-Null
+        try {
+            $j = Invoke-ReconcileOk $repo 'rcb'
+            $hit = @($j.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' })
+            $hit.Count | Should -Be 1
+            $hit[0].message | Should -Be 'a merge into auto-reviewer is in progress; finish or abort it'
+        } finally {
+            & git -C $repo merge --abort 2>&1 | Out-Null
+        }
+
+        & git -C $repo switch feature/rcb 2>&1 | Out-Null
+        & git -C $repo switch -c fside 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'fside' -NoNewline
+        & git -C $repo commit -am 'fside' 2>&1 | Out-Null
+        & git -C $repo switch feature/rcb 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'feature' -NoNewline
+        & git -C $repo commit -am 'feature' 2>&1 | Out-Null
+        & git -C $repo merge fside 2>&1 | Out-Null
+        try {
+            $onFeature = Invoke-ReconcileOk $repo 'rcb'
+            @($onFeature.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' }).Count | Should -Be 0
+        } finally {
+            & git -C $repo merge --abort 2>&1 | Out-Null
+        }
+
+        $mainRepo = New-TestRepo
+        New-FeatureAtStage -Repo $mainRepo -Name 'rcmg' -Stage 'design'
+        & git -C $mainRepo switch main 2>&1 | Out-Null
+        & git -C $mainRepo switch -c side 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $mainRepo 'README.md') -Value 'side' -NoNewline
+        & git -C $mainRepo commit -am 'side' 2>&1 | Out-Null
+        & git -C $mainRepo switch main 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $mainRepo 'README.md') -Value 'main' -NoNewline
+        & git -C $mainRepo commit -am 'main' 2>&1 | Out-Null
+        & git -C $mainRepo merge side 2>&1 | Out-Null
+        try {
+            $jm = Invoke-ReconcileOk $mainRepo 'rcmg'
+            $mainHit = @($jm.contradictions | Where-Object { $_.kind -eq 'merge-in-progress' })
+            $mainHit.Count | Should -Be 1
+            $mainHit[0].message | Should -Be 'a merge into main is in progress; finish or abort it'
+        } finally {
+            & git -C $mainRepo merge --abort 2>&1 | Out-Null
+        }
+    }
+
+    It 'reports merged-without-signoff once, base before main' {
+        $repo = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $repo -Name 'rcms'
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/rcms -m 'merge feature' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge into base failed' }
+        & git -C $repo switch main 2>&1 | Out-Null
+        & git -C $repo merge --no-ff feature/rcms -m 'merge feature main' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge into main failed' }
+        & git -C $repo switch feature/rcms 2>&1 | Out-Null
+        $j = Invoke-ReconcileOk $repo 'rcms'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'merged-without-signoff' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -Be 'feature/rcms is merged into auto-reviewer but signed-off is not recorded'
+
+        $only = New-BaseBranchRepo
+        New-HandBaseFeature -Repo $only -Name 'rcmm'
+        & git -C $only switch main 2>&1 | Out-Null
+        & git -C $only merge --no-ff feature/rcmm -m 'merge main only' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'merge main only failed' }
+        & git -C $only switch feature/rcmm 2>&1 | Out-Null
+        $j2 = Invoke-ReconcileOk $only 'rcmm'
+        $hits2 = @($j2.contradictions | Where-Object { $_.kind -eq 'merged-without-signoff' })
+        $hits2.Count | Should -Be 1
+        $hits2[0].message | Should -Be 'feature/rcmm is merged into main but signed-off is not recorded'
+    }
+
+    It 'skips the wrong-branch check for a base-missing feature' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -FinishedFeature -KeepFeatureBranch
+        Add-FileOnBranch $repo 'feature/queue' 'docs/features/queue/decisions.md' "# Decisions: queue`n" 'decisions'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        $j = Invoke-ReconcileOk $repo 'queue'
+        @($j.contradictions | Where-Object { $_.kind -eq 'wrong-branch' }).Count | Should -Be 0
+    }
+
+    It 'reports a hand-merged base when nothing is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.PSObject.Properties.Name | Sort-Object) | Should -BeExactly @('contradictions', 'ok')
+        $hits = @($r.Json.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
+    It 'does not report a delivered base from reconcile' {
+        Import-WorkGuard
+        $repo = New-BaseBranchRepo -BriefOnly -Delivered
+        $r = Invoke-Feature @('reconcile', '-Repo', $repo) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        @($r.Json.contradictions | Where-Object { $_.kind -eq 'undelivered-base' }).Count | Should -Be 0
+    }
+
+    It 'appends undelivered-base when a feature is selected' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        New-HandBaseFeature -Repo $repo -Name 'widget'
+        $tip = "$(@(& git -C $repo rev-parse 'auto-reviewer')[0])".Trim()
+        $j = Invoke-ReconcileOk $repo 'widget'
+        $hits = @($j.contradictions | Where-Object { $_.kind -eq 'undelivered-base' })
+        $hits.Count | Should -Be 1
+        $hits[0].message | Should -BeExactly "main contains auto-reviewer commits up to $tip that no delivery covers; run deliver, or reset main"
+    }
+
 }
 
 Describe 'feature.ps1 finish' {
@@ -3655,6 +4868,112 @@ Describe 'feature.ps1 finish' {
         & git -C $repo commit -m 'ghost' 2>&1 | Out-Null
         $jn = Invoke-StatusOk $repo
         $jn.features | Where-Object { $_.name -eq 'ghost' } | Should -BeNullOrEmpty
+    }
+
+    It 'ignores sibling task trailers brought in by a base-branch merge' {
+        Import-WorkGuard
+        . (Get-FeatureFunctionScript -Name @('Get-XagentMergedTaskIds'))
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'own', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        & git -C $repo commit --allow-empty -m 'sibling task merge' -m 'Xagent-Task: sibling-task' 2>&1 | Out-Null
+        & git -C $repo switch feature/own 2>&1 | Out-Null
+        & git -C $repo merge --no-ff -q -m 'merge auto-reviewer into feature/own' auto-reviewer 2>&1 | Out-Null
+        @(Get-XagentMergedTaskIds $repo 'own') | Should -Not -Contain 'sibling-task'
+    }
+}
+
+Describe 'feature.ps1 finish base' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
+    It 'merges a signed-off feature into its base branch' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fmerge'
+        $r = Assert-FeatureOk (Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fmerge') -WorkingDirectory $repo)
+        $r.base | Should -Be 'auto-reviewer'
+    }
+
+    It 'refuses finish before any switch when the base is checked out in another worktree' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fwt'
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worktree add failed' }
+        try {
+            $wanted = $null
+            foreach ($line in @(& git -C $repo worktree list --porcelain)) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wanted = $text.Substring(9).Trim() }
+                elseif ($text -eq 'branch refs/heads/auto-reviewer') { break }
+            }
+            $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fwt') -WorkingDirectory $repo
+            $r.Json.error | Should -Be "base branch auto-reviewer is checked out in another worktree: $wanted"
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'refuses finish when the recorded base branch is missing locally' {
+        $repo = New-BaseBranchRepo
+        Set-BaseFeatureSignedOff -Repo $repo -Name 'fmiss'
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Feature @('finish', '-Repo', $repo, '-Name', 'fmiss') -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'base branch auto-reviewer not found locally'
+    }
+}
+
+Describe 'feature.ps1 stage and gate abandon base' {
+    BeforeAll {
+        Import-WorkGuard
+    }
+
+    It 'switches to the base branch after abandon when the tree is clean' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abaw', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abaw') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'auto-reviewer'
+    }
+
+    It 'still switches a main feature to main after abandon' {
+        $repo = New-TestRepo
+        New-FeatureAtStage -Repo $repo -Name 'abmain' -Stage 'design'
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abmain') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'main'
+    }
+
+    It 'does not switch after abandon when the working tree is dirty' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abdirty', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty' -NoNewline
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abdirty') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'feature/abdirty'
+    }
+
+    It 'falls back to main when the base branch is missing' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'abfb', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        & git -C $repo branch -D auto-reviewer 2>&1 | Out-Null
+        $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'abfb') -WorkingDirectory $repo)
+        $r.checkout | Should -Be 'main'
+    }
+
+    It 'does not switch when the base is checked out in another worktree' {
+        $repo = New-BaseBranchRepo
+        Assert-FeatureOk (Invoke-Feature @('new', '-Name', 'ablocked', '-Base', 'auto-reviewer', '-Repo', $repo) -WorkingDirectory $repo)
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other auto-reviewer 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'worktree add failed' }
+        try {
+            $r = Assert-FeatureOk (Invoke-Feature @('stage', '-To', 'abandoned', '-Repo', $repo, '-Name', 'ablocked') -WorkingDirectory $repo)
+            $r.checkout | Should -Be 'feature/ablocked'
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 
@@ -4328,3 +5647,877 @@ Describe 'fixture' {
         }
     }
 }
+
+Describe 'feature.ps1 commit-file' {
+    BeforeAll {
+        function script:New-PayloadFile([string]$Text) {
+            $path = Join-Path $TestDrive ("payload-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText($path, $Text, [Text.UTF8Encoding]::new($false))
+            return $path
+        }
+
+        function script:Add-CallerDirt([string]$Repo) {
+            [IO.File]::WriteAllText((Join-Path $Repo 'untracked-caller.txt'), "untracked-body`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $Repo 'staged-caller.txt'), "staged-body`n", [Text.UTF8Encoding]::new($false))
+            & git -C $Repo add -- staged-caller.txt 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'git add staged-caller failed' }
+        }
+
+        function script:Get-CallerSnapshot([string]$Repo) {
+            $status = (& git -C $Repo status --porcelain=v2 | Out-String).TrimEnd()
+            $diff = (& git -C $Repo diff --binary | Out-String).TrimEnd()
+            $cached = (& git -C $Repo diff --cached --binary | Out-String).TrimEnd()
+            return "{0}`n---`n{1}`n---`n{2}" -f $status, $diff, $cached
+        }
+    }
+
+    It 'commits onto another branch without -Name and leaves the checkout' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        Add-CallerDirt $repo
+        $before = Get-CallerSnapshot $repo
+        $main = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-PayloadFile "hello`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/hello.md',
+            '-From', $from, '-Message', 'add hello'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.branch | Should -Be 'topic'
+        $r.Json.checkout | Should -Be 'main'
+        $r.Json.unchanged | Should -BeFalse
+        $r.Json.commit | Should -Match '^[0-9a-f]{40}$'
+        @($r.Json.PSObject.Properties.Name | Sort-Object) -join ',' | Should -Be 'branch,checkout,commit,ok,unchanged'
+        $r.Json.commit | Should -Be "$((& git -C $repo rev-parse topic) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $main
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        Test-Path -LiteralPath (Join-Path $repo 'docs/briefs/hello.md') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+        Get-CallerSnapshot $repo | Should -Be $before
+    }
+
+    It 'commits on the current checkout' {
+        $repo = New-TestRepo
+        $from = New-PayloadFile "here`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/here.md',
+            '-From', $from, '-Message', 'add here'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.checkout | Should -Be 'main'
+        $r.Json.unchanged | Should -BeFalse
+        $r.Json.commit | Should -Be "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        "$((& git -C $repo rev-parse --abbrev-ref HEAD) | Select-Object -First 1)".Trim() | Should -Be 'main'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns unchanged when -Replace bytes match' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "same bytes`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        $tip = "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim()
+        $from = New-PayloadFile "same bytes`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'again', '-Replace'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.unchanged | Should -BeTrue
+        $r.Json.commit | Should -Be $tip
+        $r.Json.checkout | Should -Be 'main'
+        "$((& git -C $repo rev-parse HEAD) | Select-Object -First 1)".Trim() | Should -Be $tip
+    }
+
+    It 'refuses an existing path without -Replace' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        & git -C $repo switch topic 2>&1 | Out-Null
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "there`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        $from = New-PayloadFile "other`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'again'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.ok | Should -BeFalse
+        $r.Json.error | Should -Be 'docs/briefs/a.md already on topic'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'refuses a branch checked out in another worktree' {
+        $repo = New-TestRepo
+        & git -C $repo branch topic 2>&1 | Out-Null
+        $other = Join-Path $TestDrive ("wt-{0}" -f [guid]::NewGuid().ToString('N'))
+        & git -C $repo worktree add $other topic 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'other worktree add failed' }
+        try {
+            $wanted = $null
+            foreach ($line in @(& git -C $repo worktree list --porcelain)) {
+                $text = "$line".TrimEnd("`r")
+                if ($text.StartsWith('worktree ')) { $wanted = $text.Substring(9).Trim() }
+                elseif ($text -eq 'branch refs/heads/topic') { break }
+            }
+            $from = New-PayloadFile "nope`n"
+            $r = Invoke-Feature @(
+                'commit-file', '-Repo', $repo, '-Branch', 'topic', '-Path', 'docs/briefs/a.md',
+                '-From', $from, '-Message', 'add a'
+            ) -WorkingDirectory $repo
+            $r.ExitCode | Should -Be 1
+            $r.Json.error | Should -Be "topic is checked out in another worktree: $wanted"
+        } finally {
+            & git -C $repo worktree remove --force $other 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $other) { Remove-Item -LiteralPath $other -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'refuses an invalid path and a missing branch' {
+        $repo = New-TestRepo
+        $from = New-PayloadFile "x`n"
+        $bad = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'foo/../bar',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $bad.ExitCode | Should -Be 1
+        $bad.Json.error | Should -Be 'invalid path: foo/../bar'
+
+        $missing = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'nope', '-Path', 'docs/a.md',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $missing.ExitCode | Should -Be 1
+        $missing.Json.error | Should -Be 'no branch nope'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'refuses uncommitted changes on the current checkout' {
+        $repo = New-TestRepo
+        $dir = Join-Path $repo 'docs/briefs'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "committed`n", [Text.UTF8Encoding]::new($false))
+        & git -C $repo add -- docs/briefs/a.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'add a' 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'a.md'), "dirty`n", [Text.UTF8Encoding]::new($false))
+        $from = New-PayloadFile "replacement`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/briefs/a.md',
+            '-From', $from, '-Message', 'replace', '-Replace'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'docs/briefs/a.md has uncommitted changes'
+        [IO.File]::ReadAllText((Join-Path $dir 'a.md')) | Should -Be "dirty`n"
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'takes the repo lock' {
+        $repo = New-TestRepo
+        $lock = Join-Path $repo '.xagent/work.lock'
+        New-Item -ItemType Directory -Force -Path (Split-Path $lock -Parent) | Out-Null
+        $start = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o')
+        $body = (@{ pid = $PID; startTime = $start } | ConvertTo-Json -Compress)
+        [IO.File]::WriteAllText($lock, $body, [Text.UTF8Encoding]::new($false))
+        $from = New-PayloadFile "x`n"
+        $r = Invoke-Feature @(
+            'commit-file', '-Repo', $repo, '-Branch', 'main', '-Path', 'docs/a.md',
+            '-From', $from, '-Message', 'add'
+        ) -WorkingDirectory $repo
+        $r.ExitCode | Should -Be 1
+        $r.Json.error | Should -Be 'another session is working in this repo'
+        Test-Path -LiteralPath $lock | Should -BeTrue
+    }
+}
+
+Describe 'feature.ps1 deliver' {
+    BeforeAll {
+        $script:SavedDelegateScript = $env:XAGENT_DELEGATE_SCRIPT
+        $script:SavedFakeSandbox = $env:XAGENT_FAKE_SANDBOX
+        $script:SavedFakeArgsDir = $env:XAGENT_FAKE_ARGS_DIR
+        $env:XAGENT_DELEGATE_SCRIPT = (Resolve-Path (Join-Path $PSScriptRoot 'fixtures/fake-delegate.ps1')).Path
+        Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue
+
+        $script:RealGit = 'C:\Program Files\Git\cmd\git.exe'
+        if (-not (Test-Path -LiteralPath $script:RealGit)) { $script:RealGit = (Get-Command git.exe).Source }
+        $script:DeliverShimDir = Join-Path ([IO.Path]::GetTempPath()) 'xagent-deliver-git-shim'
+        New-Item -ItemType Directory -Force -Path $script:DeliverShimDir | Out-Null
+        $shimCs = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+class Program {
+    static int Main(string[] args) {
+        string real = Environment.GetEnvironmentVariable("REAL_GIT");
+        if (string.IsNullOrEmpty(real)) {
+            Console.Error.WriteLine("REAL_GIT missing");
+            return 127;
+        }
+        string log = Environment.GetEnvironmentVariable("XAGENT_GIT_PUSH_LOG");
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "push" && !string.IsNullOrEmpty(log)) {
+                File.AppendAllText(log, "push\n");
+                break;
+            }
+        }
+        if (Environment.GetEnvironmentVariable("XAGENT_FAIL_DELIVER_MERGE") == "1" && IsMergeNoFf(args)) {
+            string repo = RepoOf(args);
+            string setup = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "setup-conflict.ps1");
+            var psi = new ProcessStartInfo();
+            psi.FileName = "pwsh";
+            psi.Arguments = "-NoProfile -File \"" + setup + "\" \"" + repo + "\"";
+            psi.UseShellExecute = false;
+            var p = Process.Start(psi);
+            p.WaitForExit();
+            if (p.ExitCode != 0) {
+                Console.Error.WriteLine("setup-conflict exited " + p.ExitCode);
+            }
+            return 1;
+        }
+        var git = new ProcessStartInfo();
+        git.FileName = real;
+        git.Arguments = Quote(args);
+        git.UseShellExecute = false;
+        var gp = Process.Start(git);
+        gp.WaitForExit();
+        return gp.ExitCode;
+    }
+
+    static bool IsMergeNoFf(string[] args) {
+        bool merge = false, noff = false, abort = false;
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "merge") merge = true;
+            else if (args[i] == "--no-ff") noff = true;
+            else if (args[i] == "--abort") abort = true;
+        }
+        return merge && noff && !abort;
+    }
+
+    static string RepoOf(string[] args) {
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "-C" && i + 1 < args.Length) return args[i + 1];
+        }
+        return ".";
+    }
+
+    static string Quote(string[] args) {
+        var sb = new StringBuilder();
+        foreach (string a in args) {
+            if (sb.Length > 0) sb.Append(' ');
+            if (a.IndexOf(' ') >= 0 || a.IndexOf('\t') >= 0 || a.IndexOf('"') >= 0) {
+                sb.Append('"').Append(a.Replace("\"", "\\\"")).Append('"');
+            } else {
+                sb.Append(a);
+            }
+        }
+        return sb.ToString();
+    }
+}
+'@
+        $setup = @'
+param([Parameter(Position = 0)][string]$Repo)
+$real = $env:REAL_GIT
+$ErrorActionPreference = 'Stop'
+function New-VariantTree([string]$Content) {
+    $blob = "$( $Content | & $real -C $Repo hash-object -w --stdin )".Trim()
+    $idx = Join-Path ([IO.Path]::GetTempPath()) ('idx' + [guid]::NewGuid().ToString('N'))
+    $prev = $env:GIT_INDEX_FILE
+    $env:GIT_INDEX_FILE = $idx
+    try {
+        & $real -C $Repo read-tree HEAD | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'read-tree HEAD failed' }
+        & $real -C $Repo update-index --cacheinfo "100644,$blob,README.md" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'update-index failed' }
+        return "$( & $real -C $Repo write-tree )".Trim()
+    } finally {
+        if ([string]::IsNullOrEmpty($prev)) {
+            Remove-Item Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+        } else {
+            $env:GIT_INDEX_FILE = $prev
+        }
+        Remove-Item -LiteralPath $idx -Force -ErrorAction SilentlyContinue
+    }
+}
+$head = "$( & $real -C $Repo rev-parse HEAD )".Trim()
+$baseCommit = "$( & $real -C $Repo commit-tree (New-VariantTree 'base-side') -m base )".Trim()
+$theirCommit = "$( & $real -C $Repo commit-tree (New-VariantTree 'their-side') -m theirs )".Trim()
+& $real -C $Repo read-tree -m $baseCommit $head $theirCommit | Out-Null
+$gitDir = "$( & $real -C $Repo rev-parse --git-dir )".Trim()
+if (-not [IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Repo $gitDir }
+[IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_HEAD'), "$theirCommit`n")
+'@
+        $csPath = Join-Path $script:DeliverShimDir 'gitshim.cs'
+        $exePath = Join-Path $script:DeliverShimDir 'git.exe'
+        [IO.File]::WriteAllText($csPath, $shimCs, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $script:DeliverShimDir 'setup-conflict.ps1'), $setup, [Text.UTF8Encoding]::new($false))
+        & 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo "/out:$exePath" $csPath
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exePath)) { throw 'failed to compile deliver git shim' }
+
+        function script:Invoke-Deliver {
+            param(
+                [string]$Repo,
+                [string]$Base = 'auto-reviewer',
+                [string[]]$Extra
+            )
+            return Invoke-Feature (@('deliver', '-Repo', $Repo, '-Base', $Base) + @($Extra)) -WorkingDirectory $Repo
+        }
+
+        function script:Assert-DeliverRefused {
+            param($Result, [string]$Error, [string]$Repo)
+            $Result.ExitCode | Should -Be 1
+            $Result.Json.ok | Should -BeFalse
+            $Result.Json.error | Should -BeExactly $Error
+            if ($Repo) {
+                Test-Path -LiteralPath (Join-Path $Repo '.xagent/work.lock') | Should -BeFalse
+            }
+        }
+
+        function script:Add-CommitOnBase {
+            param([string]$Repo, [string]$Relative, [string]$Content, [string]$Message)
+            $sw = & git -C $Repo switch auto-reviewer 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch auto-reviewer failed: $sw" }
+            $full = Join-Path $Repo ($Relative -replace '/', [IO.Path]::DirectorySeparatorChar)
+            $parent = Split-Path -Parent $full
+            if (-not (Test-Path -LiteralPath $parent)) {
+                New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
+            [IO.File]::WriteAllText($full, $Content, [Text.UTF8Encoding]::new($false))
+            $add = & git -C $Repo add -- $Relative 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git add $Relative failed: $add" }
+            $commit = & git -C $Repo commit -m $Message 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git commit failed: $commit" }
+            $back = & git -C $Repo switch main 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch main failed: $back" }
+        }
+
+        function script:Add-InProgressFeature {
+            param([string]$Repo, [string]$Name)
+            $sw = & git -C $Repo switch -c "feature/$Name" auto-reviewer 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch feature/$Name failed: $sw" }
+            $dir = Join-Path $Repo "docs/features/$Name"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $json = "{`"name`":`"$Name`",`"stage`":`"design`",`"checkin`":`"on-problems`",`"designDoc`":`"docs/designs/$Name.md`",`"base`":`"auto-reviewer`",`"gates`":{}}"
+            [IO.File]::WriteAllText((Join-Path $dir 'feature.json'), $json, [Text.UTF8Encoding]::new($false))
+            $add = & git -C $Repo add -- "docs/features/$Name/feature.json" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git add feature.json failed: $add" }
+            $commit = & git -C $Repo commit -m "feature(${Name}): start" 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "git commit feature failed: $commit" }
+            $back = & git -C $Repo switch main 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "switch main failed: $back" }
+        }
+    }
+
+    AfterAll {
+        if ($null -eq $script:SavedDelegateScript) {
+            Remove-Item Env:XAGENT_DELEGATE_SCRIPT -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_DELEGATE_SCRIPT = $script:SavedDelegateScript
+        }
+        if ($null -eq $script:SavedFakeSandbox) {
+            Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_SANDBOX = $script:SavedFakeSandbox
+        }
+        if ($null -eq $script:SavedFakeArgsDir) {
+            Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:XAGENT_FAKE_ARGS_DIR = $script:SavedFakeArgsDir
+        }
+    }
+
+    It 'refuses unless main is checked out' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'deliver needs main checked out' $repo
+    }
+
+    It 'refuses a dirty working tree' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'dirty'
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'working tree is not clean' $repo
+    }
+
+    It 'refuses when a merge is in progress' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        & git -C $repo switch auto-reviewer 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'from-base' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'base readme' 2>&1 | Out-Null
+        & git -C $repo switch main 2>&1 | Out-Null
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'from-main' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main readme' 2>&1 | Out-Null
+        & git -C $repo merge auto-reviewer 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'a merge is in progress; finish or abort it first' $repo
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'refuses a branch that is not a recorded base' {
+        $repo = New-TestRepo
+        & git -C $repo branch side main 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Base 'side' -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'not a recorded base branch: side' $repo
+    }
+
+    It 'refuses a base branch that is not local' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Base 'missing-base' -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'base branch missing-base not found locally' $repo
+    }
+
+    It 'refuses when main is not an ancestor of the base' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'main-moved' -NoNewline
+        & git -C $repo add README.md 2>&1 | Out-Null
+        & git -C $repo commit -m 'main moves ahead' 2>&1 | Out-Null
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'merge main into auto-reviewer first' $repo
+    }
+
+    It 'refuses when the base is not ahead of main' {
+        $repo = New-BaseBranchRepo -BriefOnly -HandMerged
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'nothing to deliver' $repo
+    }
+
+    It 'refuses while a light cycle is open' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $cycleDir = Join-Path $repo '.xagent/light-cycle/x'
+        New-Item -ItemType Directory -Force -Path $cycleDir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $cycleDir 'cycle.json'), '{"name":"x","phase":"executing","branch":"fix/x"}', [Text.UTF8Encoding]::new($false))
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        Assert-DeliverRefused $r 'a light cycle is open: x (executing)' $repo
+    }
+
+    It 'refuses when no command is passed and the base has no test script' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo
+        Assert-DeliverRefused $r 'pass -Command' $repo
+    }
+
+    It 'refuses -OnHost without -Quote' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Command', 'exit 0')
+        Assert-DeliverRefused $r '-OnHost needs -Quote' $repo
+    }
+
+    It 'refuses -Quote without -OnHost' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $r = Invoke-Deliver $repo -Extra @('-Quote', 'yes', '-Command', 'exit 0')
+        Assert-DeliverRefused $r '-Quote needs -OnHost' $repo
+    }
+
+    It 'returns failed when the suite is red and does not merge' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 3')
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'failed'
+        $r.Json.PSObject.Properties.Name | Should -Contain 'tail'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        Test-Path -LiteralPath (Join-Path $repo '.git/hooks/pre-push') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns timeout without treating it as a test failure' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'timeout'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'timeout'
+        $r.Json.tail | Should -Be 'partial'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be "$( & git -C $repo rev-parse HEAD )".Trim()
+    }
+
+    It 'returns environment-missing with the proposal' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'environment-missing'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'environment-missing'
+        $r.Json.proposal.text | Should -Be 'fake'
+        $r.Json.proposal.needsApproval | Should -BeFalse
+        $r.Json.tail | Should -Be 'sandbox: environment not ready (fake)'
+    }
+
+    It 'returns sandbox-error for a sandbox failure' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'error'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'sandbox-error'
+        $r.Json.tail | Should -Be 'sandbox: fake'
+    }
+
+    It 'returns slot-busy when no sandbox slot is free' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $prev = $env:XAGENT_FAKE_SANDBOX
+        try {
+            $env:XAGENT_FAKE_SANDBOX = 'slot-busy'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prev) { Remove-Item Env:XAGENT_FAKE_SANDBOX -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_SANDBOX = $prev }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'slot-busy'
+        [string]$r.Json.tail | Should -Match 'no free slot'
+    }
+
+    It 'refuses when main moves during the test' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $baseBefore = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $repoSlash = $repo -replace '\\', '/'
+        $cmd = "git -C '$repoSlash' commit --allow-empty -m move-main"
+        $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        Assert-DeliverRefused $r 'main or auto-reviewer moved during the test; deliver again' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Not -Be $mainBefore
+        "$( & git -C $repo rev-parse auto-reviewer )".Trim() | Should -Be $baseBefore
+        "$( & git -C $repo log -1 --format=%s )".Trim() | Should -Be 'move-main'
+    }
+
+    It 'refuses when the base moves during the test' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $baseBefore = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $cmd = 'git commit --allow-empty -m move-base; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; git update-ref refs/heads/auto-reviewer HEAD; exit $LASTEXITCODE'
+        $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        Assert-DeliverRefused $r 'main or auto-reviewer moved during the test; deliver again' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        "$( & git -C $repo rev-parse auto-reviewer )".Trim() | Should -Not -Be $baseBefore
+        "$( & git -C $repo log -1 --format=%s )".Trim() | Should -Not -Be 'deliver(auto-reviewer)'
+    }
+
+    It 'delivers a green sandbox run with the trailer, unadopted docs, and in-progress names' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'docs/designs/scoring-rules.md' "# scoring rules`n" 'add scoring-rules'
+        Add-InProgressFeature $repo 'other'
+        $sha = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $argsDir = Join-Path $TestDrive 'deliver-args'
+        New-Item -ItemType Directory -Force -Path $argsDir | Out-Null
+        $pushLog = Join-Path $TestDrive 'deliver-push.log'
+        $lock = Join-Path $repo '.xagent/work.lock'
+        $cmd = "if (Test-Path -LiteralPath '$lock') { exit 9 }; exit 0"
+        $prevArgs = $env:XAGENT_FAKE_ARGS_DIR
+        $oldPath = $env:PATH
+        $oldReal = $env:REAL_GIT
+        $oldPush = $env:XAGENT_GIT_PUSH_LOG
+        $oldFail = $env:XAGENT_FAIL_DELIVER_MERGE
+        try {
+            $env:XAGENT_FAKE_ARGS_DIR = $argsDir
+            $env:REAL_GIT = $script:RealGit
+            $env:PATH = "$($script:DeliverShimDir);$oldPath"
+            $env:XAGENT_GIT_PUSH_LOG = $pushLog
+            Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue
+            $r = Invoke-Deliver $repo -Extra @('-Command', $cmd)
+        } finally {
+            $env:PATH = $oldPath
+            if ($null -eq $prevArgs) { Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_ARGS_DIR = $prevArgs }
+            if ([string]::IsNullOrEmpty($oldReal)) { Remove-Item Env:REAL_GIT -ErrorAction SilentlyContinue } else { $env:REAL_GIT = $oldReal }
+            if ([string]::IsNullOrEmpty($oldPush)) { Remove-Item Env:XAGENT_GIT_PUSH_LOG -ErrorAction SilentlyContinue } else { $env:XAGENT_GIT_PUSH_LOG = $oldPush }
+            if ([string]::IsNullOrEmpty($oldFail)) { Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue } else { $env:XAGENT_FAIL_DELIVER_MERGE = $oldFail }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.where | Should -Be 'sandbox'
+        $r.Json.command | Should -Be $cmd
+        $r.Json.sha | Should -Be $sha
+        $r.Json.merge | Should -Be "$( & git -C $repo rev-parse HEAD )".Trim()
+        $r.Json.hook | Should -Be 'installed'
+        $r.Json.PSObject.Properties.Name | Should -Not -Contain 'quote'
+        @($r.Json.unadopted) | Should -Be @('docs/designs/scoring-rules.md')
+        @($r.Json.inProgress) | Should -Be @('other')
+        $r.Raw | Should -Match '"unadopted":\["docs/designs/scoring-rules.md"\]'
+        $r.Raw | Should -Match '"inProgress":\["other"\]'
+        "$( & git -C $repo rev-parse 'HEAD^1' )".Trim() | Should -Be $mainBefore
+        "$( & git -C $repo rev-parse 'HEAD^2' )".Trim() | Should -Be $sha
+        $valueOnly = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery,valueonly)' )".Trim()
+        $valueOnly | Should -Be "base=auto-reviewer sha=$sha"
+        $keyed = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery)' )".Trim()
+        $keyed | Should -Match 'Xagent-Delivery: base=auto-reviewer sha='
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Not -Be $mainBefore
+        Test-Path -LiteralPath $pushLog | Should -BeFalse
+        & git -C $repo cat-file -e "HEAD:docs/designs/scoring-rules.md" 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        [IO.File]::ReadAllText((Join-Path $repo '.git/hooks/pre-push')) | Should -Match '# xagent-pre-push v1'
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+        $argsText = [IO.File]::ReadAllText((Join-Path $argsDir 'fake-delegate-args.txt'))
+        $argsText | Should -Match '-SandboxRun'
+        $argsText | Should -Match ('-Base\s+"?' + [regex]::Escape($sha) + '"?')
+        $argsText | Should -Not -Match '-Base auto-reviewer'
+        $argsText | Should -Match '-TimeoutSec 3600'
+        $argsText | Should -Not -Match '-Worktree'
+        $argsText | Should -Not -Match '-Feature'
+    }
+
+    It 'uses scripts/test.ps1 when -Command is omitted' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'scripts/test.ps1' "exit 0`n" 'add test script'
+        $r = Invoke-Deliver $repo
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.command | Should -Be 'pwsh -NoProfile -File scripts/test.ps1'
+        $r.Json.where | Should -Be 'sandbox'
+    }
+
+    It 'uses -Command when the base also has a test script' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        Add-CommitOnBase $repo 'scripts/test.ps1' "exit 4`n" 'add red test script'
+        $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        $r.ExitCode | Should -Be 0
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.command | Should -Be 'exit 0'
+    }
+
+    It 'delivers on the host when -OnHost and -Quote are paired' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $sha = "$( & git -C $repo rev-parse auto-reviewer )".Trim()
+        $argsDir = Join-Path $TestDrive 'host-args'
+        New-Item -ItemType Directory -Force -Path $argsDir | Out-Null
+        $prevArgs = $env:XAGENT_FAKE_ARGS_DIR
+        try {
+            $env:XAGENT_FAKE_ARGS_DIR = $argsDir
+            $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Quote', 'approved to run here', '-Command', 'exit 0')
+        } finally {
+            if ($null -eq $prevArgs) { Remove-Item Env:XAGENT_FAKE_ARGS_DIR -ErrorAction SilentlyContinue } else { $env:XAGENT_FAKE_ARGS_DIR = $prevArgs }
+        }
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeTrue
+        $r.Json.where | Should -Be 'host'
+        $r.Json.quote | Should -Be 'approved to run here'
+        $r.Json.sha | Should -Be $sha
+        $r.Json.command | Should -Be 'exit 0'
+        "$( & git -C $repo rev-parse 'HEAD^2' )".Trim() | Should -Be $sha
+        $valueOnly = "$( & git -C $repo log -1 '--format=%(trailers:key=Xagent-Delivery,valueonly)' )".Trim()
+        $valueOnly | Should -Be "base=auto-reviewer sha=$sha"
+        Test-Path -LiteralPath (Join-Path $argsDir 'fake-delegate-args.txt') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $repo '.xagent/work.lock') | Should -BeFalse
+    }
+
+    It 'returns failed for a red suite on the host' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $r = Invoke-Deliver $repo -Extra @('-OnHost', '-Quote', 'yes', '-Command', 'exit 3')
+        $r.ExitCode | Should -Be 0
+        $r.Json.ok | Should -BeTrue
+        $r.Json.delivered | Should -BeFalse
+        $r.Json.status | Should -Be 'failed'
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+    }
+
+    It 'refuses a merge conflict and leaves no merge in progress' {
+        $repo = New-BaseBranchRepo -BriefOnly
+        $mainBefore = "$( & git -C $repo rev-parse main )".Trim()
+        $oldPath = $env:PATH
+        $oldReal = $env:REAL_GIT
+        $oldFail = $env:XAGENT_FAIL_DELIVER_MERGE
+        try {
+            $env:REAL_GIT = $script:RealGit
+            $env:PATH = "$($script:DeliverShimDir);$oldPath"
+            $env:XAGENT_FAIL_DELIVER_MERGE = '1'
+            $r = Invoke-Deliver $repo -Extra @('-Command', 'exit 0')
+        } finally {
+            $env:PATH = $oldPath
+            if ([string]::IsNullOrEmpty($oldReal)) { Remove-Item Env:REAL_GIT -ErrorAction SilentlyContinue } else { $env:REAL_GIT = $oldReal }
+            if ([string]::IsNullOrEmpty($oldFail)) { Remove-Item Env:XAGENT_FAIL_DELIVER_MERGE -ErrorAction SilentlyContinue } else { $env:XAGENT_FAIL_DELIVER_MERGE = $oldFail }
+        }
+        Assert-DeliverRefused $r 'merge conflict in README.md' $repo
+        "$( & git -C $repo rev-parse main )".Trim() | Should -Be $mainBefore
+        & git -C $repo rev-parse -q --verify MERGE_HEAD 2>&1 | Out-Null
+        $LASTEXITCODE | Should -Not -Be 0
+        @(& git -C $repo status --porcelain) | Where-Object { $_ } | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'main literal' {
+    $mainLiteralScanFiles = @(
+        'skills/feature/scripts/feature.ps1',
+        'skills/feature/scripts/WorkGuard.psm1',
+        'skills/light-cycle/scripts/light-cycle.ps1',
+        'skills/feature/SKILL.md',
+        'skills/feature/stages/signoff.md',
+        'skills/feature/stages/build.md',
+        'skills/feature/stages/design.md',
+        'skills/feature/stages/status.md',
+        'skills/brainstorm/SKILL.md',
+        'skills/light-cycle/SKILL.md'
+    )
+
+    BeforeAll {
+        $script:MainLiteralRepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+
+        function script:Get-MainLiteralUnexplainedLines {
+            param([Parameter(Mandatory)][string]$RelativePath)
+            $rules = @(
+                $script:MainLiteralAllowList + $script:ReportedLeftovers |
+                Where-Object { $_.File -eq $RelativePath }
+            )
+            $fullPath = Join-Path $script:MainLiteralRepoRoot $RelativePath
+            $unexplained = [System.Collections.Generic.List[string]]::new()
+            $num = 0
+            foreach ($line in [IO.File]::ReadAllLines($fullPath)) {
+                $num++
+                if ($line -cnotmatch '\bmain\b') { continue }
+                $matched = $false
+                foreach ($rule in $rules) {
+                    if ($line -cmatch $rule.Pattern) { $matched = $true; break }
+                }
+                if (-not $matched) {
+                    [void]$unexplained.Add("${num}: $($line.Trim())")
+                }
+            }
+            return ,$unexplained.ToArray()
+        }
+
+        $script:MainLiteralAllowList = @(
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$baseName\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$shipped\ =\ Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Nothing\ to\ do:\ the\ feature\ is\ done\ and\ merged\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$shipped\)\ \{\ return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName\ and\ delivered\ to\ main\."\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName,\ not\ yet\ delivered\ to\ main\."\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\ -and\ \$baseMissing\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Run\ finish\ to\ merge\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$baseName\ =\ if\ \(\$feat\)\ \{\ Get-FeatureBase\ -Feature\ \$feat\ }\ else\ \{\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$wanted\ -ceq\ ''main''\ -or\ -not\ \(@\(\$Recorded\)\ -ccontains\ \$wanted\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Nothing\ to\ do:\ the\ feature\ is\ done\ and\ merged\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$shipped\)\ \{\ return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName\ and\ delivered\ to\ main\."\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName,\ not\ yet\ delivered\ to\ main\."\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\ -and\ -not\ \$exists\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Run\ finish\ to\ merge\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$Behind\ -gt\ 0\)\ \{\ return\ "merge\ main\ into\ \$Scope"\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \$Exists\ -or\ -not\ \(Test-LocalBranchRefExists\ \$Repository\ ''main''\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$lines\ =\ @\(Invoke-GitRepo\ \$Repository\ ''rev-list''\ ''--left-right''\ ''--count''\ "main\.\.\.\$Scope"\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$featureBase\ -cne\ ''main''\ -and\ \(@\(\$Recorded\)\ -ccontains\ \$featureBase\)\)\ \{\ return\ \$featureBase\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*message\ =\ "main\ contains\ \$\(\$hit\.base\)\ commits\ up\ to\ \$\(\$hit\.sha\)\ that\ no\ delivery\ covers;\ run\ deliver,\ or\ reset\ main"\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$null\ -ne\ \$row\ -and\ \[string]\$row\.base\ -cne\ ''main''\)\ \{\ \$includeBaseFields\ =\ \$true;\ break\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$checkout\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$shippedToMain\ =\ Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*&\ git\ -C\ \$Repository\ show-ref\ --verify\ --quiet\ ''refs/heads/main''\ 2>&1\ \|\ Out-Null\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$LASTEXITCODE\ -eq\ 0\ -and\ \(Test-GitTreePath\ \$Repository\ ''main''\ \$rel\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "feature\ \$FeatureName\ already\ exists\ on\ main"\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$installHook\ =\ \(\$baseName\ -cne\ ''main''\)\ -and\ -not\ \(Test-OtherFeatureNamesBase\ \$Repository\ \$baseName\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\)\ \{\ \$feature\[''base'']\ =\ \$baseName\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*}\ elseif\ \(Test-LocalBranchRefExists\ \$Repository\ ''main''\)\ \{\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \(Get-BranchOtherWorktreePath\ -Repository\ \$Repository\ -Branch\ ''main''\)\)\ \{\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$target\ =\ ''main''\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\#\ also\ reads\ earlier\ features''\ merges\ \(ancestors\ through\ main\)\ and\ tasks\ merged\ in\ with\ main\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$currentBranch\ -ceq\ ''main''\ -or\ \$currentBranch\ -ceq\ \$mergeBase\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$mergeBase\ -cne\ ''main''\)\ \{\ \[void]\$signoffTargets\.Add\(''main''\)\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$finishBase\ -ceq\ ''main''\)\ \{\ throw\ ''no\ main\ branch''\ }\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\[string]::IsNullOrWhiteSpace\(\$TargetRev\)\)\ \{\ \$TargetRev\ =\ ''main''\ }\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$line\ =\ "main\ contains\ \$\(\$hit\.base\)\ commits\ up\ to\ \$\(\$hit\.sha\)\ that\ no\ delivery\ covers;\ run\ deliver,\ or\ reset\ main"\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$checkout\ -cne\ ''main''\)\ \{\ throw\ ''deliver\ needs\ main\ checked\ out''\ }\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \(Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ ''main''\ -Descendant\ \$baseName\)\)\ \{\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "merge\ main\ into\ \$baseName\ first"\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$aheadLines\ =\ @\(Invoke-GitRepo\ \$Repository\ ''rev-list''\ ''--count''\ "main\.\.\$baseName"\)\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "git\ rev-list\ --count\ main\.\.\$baseName"\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$mainSha\ =\ Get-DeliverRev\ \$Repository\ ''main''\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$mainNow\ =\ Get-DeliverRev\ \$Repository\ ''main''\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$still\ =\ \(\$checkout\ -ceq\ ''main''\)\ -and\ \(Test-TreeClean\ \$Repository\)\ -and\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \$still\)\ \{\ throw\ "main\ or\ \$baseName\ moved\ during\ the\ test;\ deliver\ again"\ }\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\#\ Snapshot\ before\ the\ merge:\ once\ the\ docs\ are\ on\ main\ they\ are\ no\ longer\ unadopted\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[string]\$Descendant\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$script:FeatureBasePattern\ =\ ''\^\(\?!main\$\)\(\?!feature/\)\(\?!fix/\)\(\?!\[\./]\)\(\?!\.\*\\\.\\\.\)\(\?!\.\*//\)\(\?!\.\*/\\\.\)\(\?!\.\*/\$\)\(\?!\.\*\\\.lock\$\)\[A-Za-z0-9\._/-]\{1,100}\$''\s*$'; Category = 'the schema''s (?!main\$)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$null\ -eq\ \$prop\)\ \{\ return\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$name\ -ceq\ ''main''\)\ \{\ \$hasMain\ =\ \$true;\ continue\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$hasMain\)\ \{\ \$treeRefs\.Add\(''main''\)\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[string]\$Target\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$hasMain\ =\ Test-HeadRefExists\ \$Repository\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$hasMain\ -and\ \(Test-GitRefPathExists\ \$Repository\ ''main''\ \$path\)\)\ \{\ continue\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$Descendant\ -ceq\ ''main''\ -and\ \$null\ -ne\ \$MainCommits\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$Value\ -ceq\ ''main''\)\ \{\ return\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$BranchName\ -ceq\ ''main''\)\ \{\ return\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-HeadRefExists\ \$Repository\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-GitRefPathExists\ \$Repository\ ''main''\ \$briefPath\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$lines\ =\ @\(Get-GitObjectLines\ -Repository\ \$Repository\ -Object\ "main:\$briefPath"\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[void]\$votes\.Add\(\[pscustomobject]@\{\ value\ =\ \$vote;\ place\ =\ ''main''\ }\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -cne\ ''main''\ -and\ -not\ \$checkout\.StartsWith\(''feature/'',\ \[StringComparison]::Ordinal\)\ -and\ -not\ \$checkout\.StartsWith\(''fix/'',\ \[StringComparison]::Ordinal\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*base\ \ \ \ \ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -eq\ ''HEAD''\)\ \{\ throw\ ''not\ on\ main\ or\ a\ base\ branch:\ HEAD''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -ceq\ ''main''\)\ \{\ return\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*throw\ "not\ on\ main\ or\ a\ base\ branch:\ \$checkout"\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$shippedToMain\ =\ Test-ListedAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\ -MainCommits\ \$MainCommits\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\#\ A\ feature\ based\ on\ main\ cannot\ be\ done\ until\ refs/heads/main\ exists\.\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$base\ -ceq\ ''main''\ -and\ -not\ \(Test-ListedHead\ \$Repository\ ''main''\ \$HeadNames\)\)\ \{\ return\ \$stored\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$null\ -ne\ \$sha\ -and\ \(Test-ListedAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\ -MainCommits\ \$MainCommits\)\)\ \{\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$mainCommits\ =\ Get-ReachableCommitSet\ \$Repository\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-ListedHead\ \$Repository\ ''main''\ \$headNames\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*foreach\ \(\$n\ in\ @\(Get-FeatureJsonNames\ \$Repository\ ''main''\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$feat\ =\ Get-FeatureJsonFromRef\ \$Repository\ ''main''\ \$n\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*return\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$msg\ -cmatch\ ''\^not\ on\ main\ or\ a\ base\ branch:\ ''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*throw\ ''not\ on\ main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$target\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$expected\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*Stop-MergeCheck\ -Repository\ \$Repository\ -Cycle\ \$cycle\ -Message\ ''merge\ check\ 1:\ not\ on\ main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*A\ contradiction\ is:\ the\ feature\ branch\ is\ missing\ while\ the\ stage\ is\ not\ `done`,\ `abandoned`\ or\ `base-missing`;\ local\ state\ says\ a\ task\ is\ merged\ but\ `feature/<name>`\ has\ no\ merge\ commit\ with\ the\ trailer\ `Xagent-Task:\ <id>`;\ or\ `feature/<name>`\ is\ an\ ancestor\ of\ its\ base\ branch\ without\ \*\*signed-off\*\*\ recorded\ \(for\ a\ `main`\ feature,\ that\ base\ branch\ is\ `main`\);\ or\ a\ recorded\ base\ branch\ has\ commits\ on\ `main`\ that\ no\ delivery\ covers\ \(`undelivered-base`\)\.\ These\ asks\ also\ stop\ you,\ and\ nothing\ changes:\ another\ branch\ is\ checked\ out\ while\ the\ feature\ is\ active\ \(ask\ the\ user\ to\ switch\ back\ to\ `feature/<name>`\);\ a\ merge\ is\ in\ progress\ on\ `main`\ or\ on\ the\ feature''s\ base\ branch\ \(ask\ the\ user\ to\ finish\ or\ abort\ it\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*Abandoning\ is\ allowed\ from\ any\ stage\.\ The\ branch\ and\ records\ are\ kept\ until\ the\ user\ deletes\ them\.\ The\ checkout\ switches\ back\ to\ the\ feature''s\ base\ branch\ when\ it\ exists\ locally\ and\ the\ tree\ is\ clean;\ otherwise\ it\ switches\ to\ `main`\ when\ the\ tree\ is\ clean,\ as\ today\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*3\.\ The\ only\ feature\ in\ progress,\ if\ there\ is\ exactly\ one\.\ `feature\.ps1\ status`\ applies\ this\ when\ `-Name`\ is\ omitted\.\ A\ feature\ is\ in\ progress\ unless\ it\ is\ `done`,\ `abandoned`\ or\ `base-missing`\.\ `done`\ is\ derived\ \(\*\*signed-off\*\*\ is\ recorded\ and\ `feature/<name>`\ is\ an\ ancestor\ of\ its\ base\ branch;\ `main`\ when\ the\ record\ has\ no\ `base`\)\ and\ is\ never\ stored\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*One\ feature\ is\ active,\ in\ the\ user''s\ checkout\.\ Local\ state\ is\ `<repo>/\.xagent/features/<name>/`\.\ Lasting\ records\ are\ committed\ on\ `feature/<name>`\ under\ `docs/features/<name>/`\.\ The\ design\ doc\ is\ `<design\ doc>`\.\ Workers\ are\ launched\ with\ `-Repo\ <repo>\ -Base\ feature/<name>`,\ and\ you\ merge\ their\ branches\ in\ `<repo>`\ while\ `feature/<name>`\ is\ checked\ out\.\ Side\ work\ happens\ outside\ this\ skill\.\ The\ checkout\ must\ be\ back\ on\ `feature/<name>`\ before\ you\ continue\.\ Reconcile\ asks\ the\ user\ to\ switch\ back\ when\ it\ is\ not\.\ The\ feature''s\ base\ branch\ is\ merged\ into\ `feature/<name>`\ only\ when\ the\ user\ asks,\ at\ a\ phase\ boundary,\ as\ `stages/build\.md`\ describes\ —\ never\ `main`\ directly\ when\ the\ feature''s\ base\ is\ another\ branch\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*\*\*Finish\*\*\ merges\ a\ signed-off\ feature\ into\ its\ base\ branch\.\ \*\*Deliver\*\*\ merges\ a\ recorded\ base\ branch\ into\ `main`\ after\ a\ green\ test\ run\ \(`stages/deliver\.md`\)\.\ A\ feature\ \*\*shipped\ to\ `main`\*\*\ is\ done\ on\ its\ base\ and\ its\ signed-off\ commit\ is\ an\ ancestor\ of\ `main`\ \(usually\ after\ delivery\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*-\ Never\ merge\ `feature/<name>`\ into\ its\ base\ branch\ without\ \*\*signed-off\*\*\.\ Only\ `feature\.ps1\ finish`\ does\ that\ merge,\ and\ only\ from\ `stages/signoff\.md`\.\ Never\ merge\ a\ base\ branch\ into\ `main`\ except\ through\ `feature\.ps1\ deliver`\ \(`stages/deliver\.md`\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/signoff.md'; Pattern = '^\s*`feature\.ps1\ <subcommand>`\ means\ `pwsh\ -NoProfile\ -File\ <skill\ dir>/scripts/feature\.ps1\ <subcommand>`,\ and\ `delegate\.ps1`\ means\ `pwsh\ -NoProfile\ -File\ <delegate\ dir>/scripts/delegate\.ps1`\.\ `<skill\ dir>`,\ `<delegate\ dir>`,\ `<repo>`\ and\ `<name>`\ are\ defined\ in\ SKILL\.md\.\ Every\ `feature\.ps1`\ call\ passes\ `-Repo\ <repo>\ -Name\ <name>`\.\ `<base>`\ is\ the\ feature''s\ base\ branch:\ `main`\ unless\ `status`\ or\ `feature\.json`\ names\ another\.\ Never\ merge\ `feature/<name>`\ into\ `<base>`\ yourself\.\ Only\ `feature\.ps1\ finish`\ does\ that\ merge,\ and\ only\ after\ \*\*signed-off\*\*\.\ \*\*Deliver\*\*\ is\ separate:\ it\ merges\ a\ base\ branch\ into\ `main`\ after\ a\ tested\ delivery\ \(`stages/deliver\.md`\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/signoff.md'; Pattern = '^\s*On\ success\ \(`ok:\ true`\),\ read\ `base`\ from\ the\ `finish`\ result\.\ The\ feature\ counts\ as\ \*\*done\*\*\ once\ `feature/<name>`\ is\ an\ ancestor\ of\ `<base>`\.\ That\ is\ derived,\ not\ stored\.\ When\ `<base>`\ is\ not\ `main`,\ say\ it\ is\ done\ on\ `<base>`,\ not\ yet\ delivered\ to\ `main`\.\ When\ `<base>`\ is\ `main`,\ say\ it\ is\ done\ and\ merged\ into\ `main`\.\ Report\ it\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/build.md'; Pattern = '^\s*At\ a\ phase\ boundary,\ when\ the\ user\ asks\ to\ bring\ upstream\ changes\ in:\ merge\ the\ feature''s\ base\ branch\ into\ `feature/<name>`,\ never\ `main`\ directly\.\ Its\ base\ branch\ is\ `main`\ unless\ the\ feature\ record\ names\ another\ \(`status`\ and\ `feature\.json`\ carry\ it\ after\ `new`\)\.\ Run\ `git\ -C\ <repo>\ merge\ --no-ff\ <base>`\ where\ `<base>`\ is\ that\ branch\.\ Never\ rebase\.\ Log\ `feature\.ps1\ decision\ -Repo\ <repo>\ -Name\ <name>\ -Kind\ decision\ -Text\ "merged\ <base>\ into\ feature/<name>"`,\ then\ run\ the\ phase\ test\ the\ same\ way\ as\ \[Phase\ end]\(\#phase-end\)\ step\ 1\ \(`-SandboxEnv`\ and\ `-SandboxRun`\)\.\ On\ a\ conflict,\ run\ `git\ -C\ <repo>\ merge\ --abort`,\ show\ the\ files,\ and\ stop\ for\ the\ user\.\ Otherwise\ the\ branch\ diverges\ until\ sign-off\.\ On\ a\ feature\ whose\ base\ is\ `main`,\ this\ is\ the\ same\ merge\ as\ before\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/design.md'; Pattern = '^\s*2\.\ \*\*Review\ files\.\*\*\ After\ `new`\ succeeds,\ list\ candidate\ review\ paths:\ `git\ -C\ <repo>\ diff\ --name-only\ --diff-filter=A\ main\.\.\.<base>`\ outside\ `docs/designs/`\ and\ `docs/briefs/`\ whose\ path\ contains\ the\ design\ file''s\ stem\ \(`<base>`\ is\ the\ feature''s\ base\ branch\ from\ `resolve-base`\ or\ `new`\)\.\ Ask\ which\ belong\ to\ this\ design\.\ On\ the\ names\ the\ user\ gives,\ run:\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `contradictions`\ is\ not\ empty,\ list\ each\ `kind`\ and\ `message`\ first\.\ Contradictions\ change\ nothing\.\ An\ `undelivered-base`\ row\ names\ a\ base\ branch\ whose\ own\ commits\ reached\ `main`\ without\ a\ delivery\ through\ `deliver`;\ the\ next\ step\ is\ to\ run\ `deliver`\ on\ that\ branch\ or\ reset\ `main`\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*If\ `selected`\ is\ null\ and\ the\ user\ did\ not\ ask\ for\ status\ on\ a\ base\ branch,\ list\ the\ features\ in\ progress:\ each\ entry\ in\ `features`\ whose\ stage\ is\ not\ `done`,\ `abandoned`\ or\ `base-missing`,\ by\ name\ and\ stage\.\ Include\ `base`\ on\ each\ row\ when\ it\ is\ not\ `main`\.\ When\ `bases`\ is\ present\ \(the\ checkout\ is\ `main`\),\ add\ one\ line\ per\ recorded\ base\ branch:\ its\ name,\ counts\ \(`briefs`,\ `inProgress`,\ `doneNotDelivered`,\ `unadopted`\),\ whether\ it\ exists\ locally,\ and\ `next`\.\ If\ the\ in-progress\ list\ is\ empty\ and\ there\ is\ nothing\ else\ to\ report,\ say\ there\ is\ no\ feature\ in\ progress\ and\ offer\ to\ design\ one\.\ Stop\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `base`\ is\ present,\ report\ `base\.name`,\ how\ far\ it\ is\ behind\ and\ ahead\ of\ `main`\ \(`behind`,\ `ahead`\),\ whether\ every\ feature\ on\ it\ is\ finished\ \(`allFinished`\),\ and\ the\ `pre-push`\ hook\ state\ \(`hook`:\ installed,\ absent,\ foreign,\ or\ hooksPath\)\.\ For\ each\ row\ in\ `base\.rows`:\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `warnings`\ or\ `nextAction`\ says\ the\ feature\ is\ done:\ for\ a\ `main`\ feature,\ say\ it\ is\ done\ and\ merged\ into\ `main`\.\ For\ a\ base\ feature,\ use\ the\ vocabulary\ from\ `nextAction`\ —\ done\ on\ the\ base\ branch,\ shipped\ to\ `main`\ only\ when\ `shippedToMain`\ is\ true\.\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*description:\ "Use\ when\ the\ user\ wants\ a\ guarded\ small\ fix\ on\ main\ or\ a\ recorded\ base\ branch:\ checklist,\ goldfish\ review,\ one\ approval,\ sandbox\ worker,\ diff\ review,\ tests,\ and\ merge\.\ Examples:\ ''small\ fix:\ X'',\ ''fix\ X\ with\ a\ light\ cycle'',\ ''light\ cycle\ for\ X'',\ ''drop\ the\ cycle''\.\ Do\ not\ fire\ on\ ''design\ a\ feature\ for\ X''\ \(that\ is\ the\ feature\ skill\),\ ''deliver\ auto-reviewer''\ or\ ''deliver\ <branch>''\ \(that\ is\ the\ feature\ skill\),\ ''let''s\ brainstorm\ X''\ \(the\ brainstorm\ skill\),\ or\ a\ sentence\ that\ only\ mentions\ a\ fix\."\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*`<repo>`\ is\ `git\ rev-parse\ --show-toplevel`\.\ `<name>`\ matches\ `\^\[a-z0-9]\[a-z0-9-]\{0,23}\$`\.\ `<work>`\ is\ `<repo>/\.xagent/light-cycle/<name>`\ as\ an\ absolute\ path\ when\ you\ write\ commands\.\ Never\ put\ another\ absolute\ path\ in\ a\ command\.\ `<target>`\ is\ the\ cycle\ merge\ target:\ `main`\ when\ `start`/`status`\ omit\ `target`,\ otherwise\ the\ recorded\ base\ branch\ name\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*The\ checkout\ must\ be\ `main`\ or\ a\ recorded\ base\ branch\ \(`light-cycle\.ps1\ start`\ refuses\ otherwise\)\.\ Propose\ `<name>`\ and\ run\ `start`\.\ Read\ `target`\ when\ present\ and\ treat\ it\ as\ `<target>`\.\ Show\ refusals\ as\ printed\.\ If\ another\ cycle\ is\ open,\ run\ `status`,\ report\ name,\ phase,\ branch,\ `target`\ when\ present,\ and\ whether\ the\ worker\ worktree\ exists\ \(CUJ\ 4\)\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' }
+        )
+
+        $script:ReportedLeftovers = @(
+        )
+    }
+
+    It 'has no unexplained main literals in <_>' -ForEach $mainLiteralScanFiles {
+        $unexplained = Get-MainLiteralUnexplainedLines -RelativePath $_
+        $unexplained | Should -Be @() -Because (($unexplained | ForEach-Object { $_ }) -join [Environment]::NewLine)
+    }
+}
+

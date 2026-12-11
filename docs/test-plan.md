@@ -536,3 +536,33 @@ Signed off and merged into `main` (`34d71fb`). The skill junctions point at `D:\
 - **Bug 1, concurrent starts (fixed in `33df9b9`):** the first lens run failed in 2 s with `Cannot find module 'Z:\<version>\index.js'`. Two runs starting together edit the same access lists (runtime cache, `.git`, read list), and one could drop the other's entry. With a fake Cursor, 3 of 40 concurrent starts failed. A machine-wide lock around grants and removals fixed it: 48 of 48 passed. The build never saw this, because the sandbox code ran unsandboxed on the frozen copy, and its tests start one run at a time.
 - **Bug 2, slot left mapped after a kill (fixed after `33df9b9`):** after the killed run, slot Y still pointed at the dead run's worktree. The next run failed with "reserved letter Y: is used by another drive" instead of reclaiming it. A slot mapped to the worktree named in its own dead ledger is now `stale` and gets reclaimed. On the real machine state, the next run took slot Y, and no ledger was left.
 - **Seen in passing:** `delegate.ps1` with a missing `-TaskFile` exits with a raw PowerShell error, not a one-line JSON `ok:false`. This predates the sandbox. **Fixed the same day:** a missing `-TaskFile`, a missing `-Repo` and a non-git `-Repo` now each fail with one JSON line, with a test.
+
+## base-branch (from 2026-12-10)
+
+Design `docs/designs/base-branch.md`; build records and as-built note in `docs/features/base-branch/`.
+
+### Automated tests
+
+- `skills/feature/tests/WorkGuard.Tests.ps1`: base helpers, recorded-base discovery, the base-branch fixture (`New-BaseBranchRepo` in `TestHelpers.ps1`), base-aware stage and list, resolver, temporary worktrees and `Add-FilesToBranch`, claims, undelivered detection.
+- `skills/feature/tests/feature.Tests.ps1`: `new -Base`, `resolve-base`, hook install, `commit-file`, `finish` and abandon on a base, `commit-records -AdoptReview`, status `-Base` / `bases` / `contradictions` (with a 30-record speed check: 2 s on the host, 4 s in the sandbox), reconcile, `deliver` (through `fixtures/fake-delegate.ps1`), `check-push`, and the `main`-literal scan.
+- `skills/feature/tests/hooks.Tests.ps1`: the installed `pre-push` hook run under Git for Windows' `sh`. **Host only:** `sh` cannot start inside the AppContainer sandbox (`NtCreateDirectoryObject` access denied), so these six tests skip there.
+- `skills/light-cycle/tests/light-cycle.Tests.ps1` and `Routing.Tests.ps1`: cycles on a recorded base branch, `-Base <target>` for the checklist review, the `deliver <branch>` phrase.
+- **Run length:** one sandboxed run is capped at 3600 s. The feature and light-cycle suites take about 2400 s there; the full suite does not fit, so run the delegate suite separately (it takes about 410 s on the host).
+
+### Results, 2026-12-10/11: build and sign-off
+
+- Phase tests (sandbox, feature and light-cycle suites): phase 1 611 passed, phase 2 675, phase 3 721, phase 4 766, phase 5 779; none failed. `hooks.Tests.ps1` passed on the host at phases 4 and 5 (6 of 6).
+- Sign-off: delegate suite on the host 341 passed; the drift check (Grok) found an untracked file overwritten by `commit-file` on the current checkout, an older hook marker reported as `foreign`, and SKILL.md's selection rule missing `base-missing`; all three fixed before sign-off.
+- Pitfalls met during the build: a worker's catch-all parameter would have swallowed mistyped options (now refused); `hooks.Tests.ps1` looked for `sh.exe` beside `git.exe`, which sits in `ucrt64/bin` on this machine, so every test skipped silently until the search walked up; Pester expands `<name>` in `It` titles, so titles must not hold `<b>` or `<sha>`; two workers timed out with finished work and no `result.json` (verified and merged by hand).
+
+### Live trials (pending)
+
+Run in a throwaway repo outside the user profile (see the `new-sandbox.ps1` note in `docs/HANDOFF.md`):
+
+1. CUJ 1: two features built on one base branch, then `deliver <branch>`; check the trailer on `main` and `status` from `main` afterwards.
+2. CUJ 2: approve a brief while a feature builds; the brief lands on the base branch through `commit-file` and the checkout does not move.
+3. CUJ 3: adopt a design already on the base branch (`adopt <file>`), including moving its review files.
+4. CUJ 4: a hand merge of the base branch into `main`: reconcile and status report `undelivered-base`, and the hook refuses the push.
+5. CUJ 5: delete the base branch before delivery: the feature shows as base missing and `new` is not blocked.
+6. CUJ 6: a light cycle on the base branch merges into it, not into `main`.
+7. A real delivery on the private project where the problem was first noticed.

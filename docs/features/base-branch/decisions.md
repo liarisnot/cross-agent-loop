@@ -1,0 +1,58 @@
+# Decisions: base-branch
+
+Append-only. One line per entry: `- <ISO time> [<kind>] <text>`. Written only by feature.ps1.
+
+- 2026-12-10T19:33:37Z [stage] design -> design-review
+- 2026-12-10T19:42:26Z [dismiss] zoom_out p5 #7: drop reviews/adopted/ and the name-matching list — kept: the brief decided reviews move when the user names them, and the subfolder keeps adopted files out of review numbering by construction
+- 2026-12-10T19:42:27Z [dismiss] zoom_out p5 #8: move retry count, temp path, hook layout and branch regex out of the architecture — kept: the builders need them and the plan cites them
+- 2026-12-10T19:42:28Z [dismiss] inventive_catalyst p5 #1 (part): .xagent hook-failopen marker surfaced as a contradiction — new local state for a speed bump; the absolute pwsh path baked in at install (taken) removes the common fail-open cause
+- 2026-12-10T19:42:28Z [dismiss] inventive_catalyst p5 #2: install into core.hooksPath, refuse on a foreign hook — conflicts with the author's round 2 decision not to install over other tools' hooks; status reports the state on every call
+- 2026-12-10T19:49:11Z [dismiss] comprehension p6 #12 and design_critic p7 nit (brief collision check): covered — global name uniqueness already checks briefs on every recorded base branch before approval
+- 2026-12-10T19:49:17Z [decision] correction to the previous dismiss line: comprehension p6 #12 (plain language vs CLI) was fixed in the NFR, not dismissed; only the design_critic p7 brief-collision nit was dismissed
+- 2026-12-10T19:55:28Z [dismiss] structural p7 #6 (part): Why lines for test and doc files 16-25 — their purpose is the entry itself; Why added for the prose files 10-13 and 15
+- 2026-12-10T19:55:29Z [dismiss] style p7 N2: 'goes stale' in Alternative E — clear and short; N3/N4 were informational, no change
+- 2026-12-10T19:59:27Z [stop] design review 1, phase 9 implementation_readiness (base-branch-d1-ir-p9): Cursor usage limit, resets 2026-12-14
+- 2026-12-10T20:56:32Z [dismiss] zoom_out p8 #1 (part): keep broad candidate-branch discovery — phase 5 broadened it so a brief-only base branch is found when not checked out; batch reader dropped as accepted
+- 2026-12-10T20:56:33Z [dismiss] zoom_out p8 #2: drop the pre-push hook — user decision in brainstorm round 2 (keep the hook with its limits); raised again at resolve
+- 2026-12-10T20:56:34Z [dismiss] zoom_out p8 #3 (part): drop review-file moves at adoption — in the approved brief (Adopting docs); route hint dropped as accepted; raised again at resolve
+- 2026-12-10T20:56:35Z [dismiss] zoom_out p8 #5: trim the skipped-delivery git recipe — a phase 7 Blocker came from the vaguer rule; the exact steps stay for the implementer
+- 2026-12-10T20:56:42Z [resume] user: continue phase 9 on Cursor Composer/Grok and Gemini only (Cursor other-models pool exhausted); ir on cursor/grok-4.7-high, cd pinned to agy, style on cursor/composer-2.5
+- 2026-12-10T21:16:12Z [dismiss] style p9 #10: trim The Problem against the Overview — structural p7 set this section order; the Problem states the gaps the Goals answer
+- 2026-12-10T21:16:13Z [dismiss] style p9 #11: collapse non-goal Alternatives into a short list — house format keeps Pros/Cons/Reason for every entry (structural p7)
+- 2026-12-10T21:16:13Z [dismiss] style p9 #12: Type/Scope says Script or schema on every item — not so: prose, test and doc items carry their own labels
+- 2026-12-10T21:16:14Z [decision] design review 1 phase 9 ran on cursor/grok-4.7-high (ir), agy/gemini-4-neon-medium (cd), cursor/composer-2.5 (style) by user choice; Cursor's other-models pool is exhausted
+- 2026-12-10T22:14:34Z [decision] user keeps the pre-push hook and review-file moves at adoption (zoom_out p5/p8 dismissals confirmed)
+- 2026-12-10T22:14:35Z [gate] design-locked: "I'm happy with keeping both, lock the design"
+- 2026-12-10T22:14:37Z [stage] design-review -> plan
+- 2026-12-10T22:14:44Z [stage] plan -> design-review: redo lock: Status line not yet Approved when the gate was recorded
+- 2026-12-10T22:14:46Z [gate] design-locked: "I'm happy with keeping both, lock the design"
+- 2026-12-10T22:14:46Z [stage] design-review -> plan
+- 2026-12-10T22:16:54Z [decision] plan review 1: implementation_readiness pinned to cursor/grok-4.7-high (Cursor other-models pool exhausted until 2026-12-14), as in design review phase 9
+- 2026-12-10T22:28:53Z [dismiss] comprehension p1 #1: name the .xagent brief path in the resolver brief — the design's step 2 names it exactly and the task file quotes that section
+- 2026-12-10T22:28:54Z [dismiss] comprehension p1 #2 (part): prose tasks' tests do not prove prose — feature-prose now runs the routing tests that read the description; the rest is checked by the lead's diff review
+- 2026-12-10T22:28:55Z [dismiss] comprehension p1 #7, #8: define check-in mode and delegate.ps1 in the plan — lead-only context defined in the feature skill
+- 2026-12-10T22:28:56Z [dismiss] comprehension p1 #9: drop 'stage and gate' from finish-abandon's filter — abandon is tested in that Describe
+- 2026-12-10T22:28:57Z [dismiss] implementation_readiness p1 main-literal (part): exact allow-list regexes in the brief — the code they match is written in phases 1-4; the brief fixes the categories and the one-line-per-entry rule
+- 2026-12-10T22:32:42Z [decision] review plan-2: declined by the user
+- 2026-12-10T22:32:43Z [gate] plan-approved: "yes I will aprove the plan and skip a second review round"
+- 2026-12-10T22:32:43Z [decision] checkin: on-problems
+- 2026-12-10T22:32:44Z [stage] plan -> build
+- 2026-12-10T22:46:26Z [decision] base-readers: split into base-prims, base-stage — seam between read primitives plus fixture and the stage/list rewrite (comprehension preflight split verdict); readiness preflight findings folded into both task files
+- 2026-12-10T23:03:26Z [fix-up] base-prims: 1 files, 8 lines — fixture commits a work commit on feature/queue before taking signed-off.sha, so the sha is not in main until delivery
+- 2026-12-11T00:16:18Z [fix-up] resolver: 1 files, 2 lines — case-sensitive recorded-base check in Resolve-MergeTarget; checkout branch validated against the base pattern
+- 2026-12-11T00:59:19Z [decision] commit-file: kept the worker's Get-GitWorktreeSafeRepository (uses a shorter drive alias of the repo when git's worktree git dir would pass PATH_MAX-40); engages only on long repo paths such as sandbox test repos; as-built note at sign-off
+- 2026-12-11T02:19:08Z [fix-up] doc-claims: 1 file, 8 lines - the worker took repeated -AdoptReview through a ValueFromRemainingArguments parameter; added a startup check so any other leftover argument fails with 'unknown argument'
+- 2026-12-11T03:42:07Z [decision] status-base: worker (grok-4.7-high) timed out at 3000 s with the work done but no result.json; kept the worktree, verified it (62/63, only the speed test), reviewed the diff, merged instead of a fresh retry
+- 2026-12-11T03:42:08Z [fix-up] status-base: 1 file, 3 lines - speed test keeps 2 s on the host (1.96 s measured; the worker already reads through one cat-file --batch, ~28 git calls) and allows 4 s inside the AppContainer sandbox (2.2 s measured)
+- 2026-12-11T05:54:24Z [fix-up] check-push: 1 file, 10 lines - hooks.Tests.ps1 now walks up from git.exe to find sh.exe (git sits in ucrt64/bin here, so all 6 tests skipped); test names drop the <b>/<sha> markers Pester expanded to null. Git's sh cannot start in the AppContainer sandbox, so hooks.Tests.ps1 skips there and runs on the host at each phase end and at sign-off
+- 2026-12-11T06:37:32Z [fix-up] feature-prose: 3 files, 3 lines - router's pick-a-feature step continues from this step again (not step 2); deliver.md no longer says no feature may be selected; status.md final newline
+- 2026-12-11T06:40:45Z [fix-up] cycle-prose: 1 file, 9 lines - Routing.Tests.ps1 drops the 'recorded base branch' phrase rows (not a user phrase) and the 'deliver auto-reviewer' rows with their special case that read deliver.md; 'deliver <branch>' stays
+- 2026-12-11T06:44:04Z [decision] main-literal: kept as built - 92 exact-line allow-list entries, no leftovers found (checked by hand); category labels are coarse (many main-feature defaults filed under absent-base default), not fixed
+- 2026-12-11T07:29:47Z [decision] docs: worker (composer-2.5) timed out at 1800 s after writing both files, no result.json; reviewed the diff (diagram copied from the design, vocabulary from Terms, no private names) and merged instead of a retry
+- 2026-12-11T07:30:06Z [decision] docs: verify ran the full suite and hit verify's 900 s test limit (no failure seen); merged README/CHANGELOG-only change; the phase 5 full-suite run is the check
+- 2026-12-11T07:30:49Z [decision] phase 5 test: the full suite does not fit the sandbox's 3600 s cap; ran the feature and light-cycle suites in the sandbox (the delegate suite is untouched by this feature and runs on the host at sign-off)
+- 2026-12-11T08:20:25Z [stage] build -> signoff: build complete: all 17 tasks merged, phase tests 1-5 passed
+- 2026-12-11T08:27:32Z [decision] full suite: reused phase 5 sandbox run at ee50008 (feature and light-cycle, 779 passed; only feature records changed since) plus the delegate suite on the host at 9d6e9d0 (341 passed) and hooks.Tests.ps1 on the host (6 passed)
+- 2026-12-11T08:32:15Z [fix-up] sign-off drift: 3 files, 12 lines - commit-file refuses an untracked file at the path; older hook marker reads absent; Test-OtherFeatureNamesBase uses Get-FeatureBase; SKILL.md rule 2 skips base-missing; plus 2 tests. Kept as built: BeforeUpdateRef test hook, AdoptReview's direct git commit, brainstorm gap-check wording
+- 2026-12-11T09:06:50Z [decision] full suite after drift fixes: feature and light-cycle in the sandbox at 5c5d734, 781 passed; hooks.Tests.ps1 on the host 6 passed; delegate suite unchanged since its host run (341 passed)
+- 2026-12-11T09:33:44Z [gate] signed-off: "yes, sign off"
