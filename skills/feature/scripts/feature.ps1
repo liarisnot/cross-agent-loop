@@ -849,6 +849,61 @@ function Exit-FeatureLock {
     $script:LockPath = $null
 }
 
+function ConvertTo-WorktreePathKey {
+    param([string]$Path)
+    $text = [string]$Path
+    if ([string]::IsNullOrWhiteSpace($text)) { return '' }
+    try {
+        $full = [IO.Path]::GetFullPath($text)
+    } catch {
+        $full = $text
+    }
+    return $full.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant()
+}
+
+function Test-LocalBranchRefExists {
+    param([string]$Repository, [string]$Branch)
+    & git -C $Repository show-ref --verify --quiet "refs/heads/$Branch" 2>&1 | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Get-BranchOtherWorktreePath {
+    param([string]$Repository, [string]$Branch)
+    $currentRaw = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--show-toplevel')[0])".Trim()
+    $current = ConvertTo-WorktreePathKey $currentRaw
+    $wanted = "refs/heads/$Branch"
+    $lines = @(& git -C $Repository worktree list --porcelain 2>&1)
+    $wt = $null
+    $branchRef = $null
+    $saw = $false
+    foreach ($lineObj in $lines) {
+        $line = "$lineObj".TrimEnd("`r")
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $null
+            $branchRef = $null
+            $saw = $false
+            continue
+        }
+        if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) {
+            if ($saw -and $branchRef -ceq $wanted) {
+                if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+            }
+            $wt = $line.Substring(9).Trim()
+            $branchRef = $null
+            $saw = $true
+        } elseif ($line.StartsWith('branch ', [StringComparison]::Ordinal)) {
+            $branchRef = $line.Substring(7).Trim()
+        }
+    }
+    if ($saw -and $branchRef -ceq $wanted) {
+        if ((ConvertTo-WorktreePathKey $wt) -cne $current) { return $wt }
+    }
+    return $null
+}
+
 function Assert-NewFeatureNameAvailable {
     param([string]$Repository, [string]$FeatureName)
     $branch = "feature/$FeatureName"
@@ -1071,12 +1126,24 @@ function Invoke-StageFeature {
             $rel = "docs/features/$FeatureName"
             $suffix = Get-DecisionCommitSuffix $line
             $null = Invoke-FeatureCommit $Repository "feature($FeatureName): $suffix" @($rel)
-            $switched = $false
             if (Test-TreeClean $Repository) {
-                Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
-                $switched = $true
+                $baseBranch = Get-FeatureBase $feat
+                $target = $null
+                if (Test-LocalBranchRefExists $Repository $baseBranch) {
+                    if (-not (Get-BranchOtherWorktreePath -Repository $Repository -Branch $baseBranch)) {
+                        $target = $baseBranch
+                    }
+                } elseif (Test-LocalBranchRefExists $Repository 'main') {
+                    if (-not (Get-BranchOtherWorktreePath -Repository $Repository -Branch 'main')) {
+                        $target = 'main'
+                    }
+                }
+                if ($target) {
+                    try { Invoke-GitRepo $Repository 'switch' $target | Out-Null } catch { }
+                }
             }
-            Out-FeatureOk @{ name = $FeatureName; from = $from; to = 'abandoned' }
+            $checkout = "$(@(Invoke-GitRepo $Repository 'rev-parse' '--abbrev-ref' 'HEAD')[0])".Trim()
+            Out-FeatureOk @{ name = $FeatureName; from = $from; to = 'abandoned'; checkout = $checkout }
         }
 
         $fromIdx = Get-StageIndex $from
@@ -3414,9 +3481,15 @@ function Invoke-FinishFeature {
             if (-not (Test-TreeClean $Repository)) {
                 throw 'working tree is not clean'
             }
-            & git -C $Repository show-ref --verify --quiet 'refs/heads/main' 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'no main branch'
+
+            $finishBase = Get-FeatureBase $feat
+            if (-not (Test-LocalBranchRefExists $Repository $finishBase)) {
+                if ($finishBase -ceq 'main') { throw 'no main branch' }
+                throw "base branch $finishBase not found locally"
+            }
+            $otherWt = Get-BranchOtherWorktreePath -Repository $Repository -Branch $finishBase
+            if ($otherWt) {
+                throw "base branch $finishBase is checked out in another worktree: $otherWt"
             }
 
             $signSha = [string]$feat.gates.'signed-off'.sha
@@ -3450,7 +3523,7 @@ function Invoke-FinishFeature {
             $open = @(Get-OpenCycles -Repository $Repository)
             if ($open.Count -gt 0) { throw "a light cycle is open: $($open[0].name) ($($open[0].phase))" }
 
-            Invoke-GitRepo $Repository 'switch' 'main' | Out-Null
+            Invoke-GitRepo $Repository 'switch' $finishBase | Out-Null
             $featureBranch = "feature/$FeatureName"
             $mergeMsg = "feature($FeatureName): finish"
             $m = Invoke-MergeNoFfOrAbort -Repository $Repository -Branch $featureBranch -Message $mergeMsg
@@ -3474,7 +3547,7 @@ function Invoke-FinishFeature {
             }
 
             $mergeSha = $m.mergeSha
-            Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha }
+            Out-FeatureOk @{ name = $FeatureName; mergeSha = $mergeSha; base = $finishBase }
         } finally {
             Exit-FeatureLock
         }
