@@ -6360,3 +6360,154 @@ if (-not [IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Repo $gitDir }
         @(& git -C $repo status --porcelain) | Where-Object { $_ } | Should -BeNullOrEmpty
     }
 }
+
+Describe 'main literal' {
+    $mainLiteralScanFiles = @(
+        'skills/feature/scripts/feature.ps1',
+        'skills/feature/scripts/WorkGuard.psm1',
+        'skills/light-cycle/scripts/light-cycle.ps1',
+        'skills/feature/SKILL.md',
+        'skills/feature/stages/signoff.md',
+        'skills/feature/stages/build.md',
+        'skills/feature/stages/design.md',
+        'skills/feature/stages/status.md',
+        'skills/brainstorm/SKILL.md',
+        'skills/light-cycle/SKILL.md'
+    )
+
+    BeforeAll {
+        $script:MainLiteralRepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+
+        function script:Get-MainLiteralUnexplainedLines {
+            param([Parameter(Mandatory)][string]$RelativePath)
+            $rules = @(
+                $script:MainLiteralAllowList + $script:ReportedLeftovers |
+                Where-Object { $_.File -eq $RelativePath }
+            )
+            $fullPath = Join-Path $script:MainLiteralRepoRoot $RelativePath
+            $unexplained = [System.Collections.Generic.List[string]]::new()
+            $num = 0
+            foreach ($line in [IO.File]::ReadAllLines($fullPath)) {
+                $num++
+                if ($line -cnotmatch '\bmain\b') { continue }
+                $matched = $false
+                foreach ($rule in $rules) {
+                    if ($line -cmatch $rule.Pattern) { $matched = $true; break }
+                }
+                if (-not $matched) {
+                    [void]$unexplained.Add("${num}: $($line.Trim())")
+                }
+            }
+            return ,$unexplained.ToArray()
+        }
+
+        $script:MainLiteralAllowList = @(
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$baseName\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$shipped\ =\ Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Nothing\ to\ do:\ the\ feature\ is\ done\ and\ merged\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$shipped\)\ \{\ return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName\ and\ delivered\ to\ main\."\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName,\ not\ yet\ delivered\ to\ main\."\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\ -and\ \$baseMissing\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Run\ finish\ to\ merge\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$baseName\ =\ if\ \(\$feat\)\ \{\ Get-FeatureBase\ -Feature\ \$feat\ }\ else\ \{\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$wanted\ -ceq\ ''main''\ -or\ -not\ \(@\(\$Recorded\)\ -ccontains\ \$wanted\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Nothing\ to\ do:\ the\ feature\ is\ done\ and\ merged\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$shipped\)\ \{\ return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName\ and\ delivered\ to\ main\."\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*return\ "Nothing\ to\ do\ on\ this\ feature:\ it\ is\ done\ on\ \$baseName,\ not\ yet\ delivered\ to\ main\."\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\ -and\ -not\ \$exists\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -ceq\ ''main''\)\ \{\ return\ ''Run\ finish\ to\ merge\ into\ main\.''\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$Behind\ -gt\ 0\)\ \{\ return\ "merge\ main\ into\ \$Scope"\ }\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \$Exists\ -or\ -not\ \(Test-LocalBranchRefExists\ \$Repository\ ''main''\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$lines\ =\ @\(Invoke-GitRepo\ \$Repository\ ''rev-list''\ ''--left-right''\ ''--count''\ "main\.\.\.\$Scope"\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$featureBase\ -cne\ ''main''\ -and\ \(@\(\$Recorded\)\ -ccontains\ \$featureBase\)\)\ \{\ return\ \$featureBase\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*message\ =\ "main\ contains\ \$\(\$hit\.base\)\ commits\ up\ to\ \$\(\$hit\.sha\)\ that\ no\ delivery\ covers;\ run\ deliver,\ or\ reset\ main"\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$null\ -ne\ \$row\ -and\ \[string]\$row\.base\ -cne\ ''main''\)\ \{\ \$includeBaseFields\ =\ \$true;\ break\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$checkout\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$shippedToMain\ =\ Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*&\ git\ -C\ \$Repository\ show-ref\ --verify\ --quiet\ ''refs/heads/main''\ 2>&1\ \|\ Out-Null\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$LASTEXITCODE\ -eq\ 0\ -and\ \(Test-GitTreePath\ \$Repository\ ''main''\ \$rel\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "feature\ \$FeatureName\ already\ exists\ on\ main"\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$installHook\ =\ \(\$baseName\ -cne\ ''main''\)\ -and\ -not\ \(Test-OtherFeatureNamesBase\ \$Repository\ \$baseName\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$baseName\ -cne\ ''main''\)\ \{\ \$feature\[''base'']\ =\ \$baseName\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*}\ elseif\ \(Test-LocalBranchRefExists\ \$Repository\ ''main''\)\ \{\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \(Get-BranchOtherWorktreePath\ -Repository\ \$Repository\ -Branch\ ''main''\)\)\ \{\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$target\ =\ ''main''\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\#\ also\ reads\ earlier\ features''\ merges\ \(ancestors\ through\ main\)\ and\ tasks\ merged\ in\ with\ main\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$currentBranch\ -ceq\ ''main''\ -or\ \$currentBranch\ -ceq\ \$mergeBase\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$mergeBase\ -cne\ ''main''\)\ \{\ \[void]\$signoffTargets\.Add\(''main''\)\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$finishBase\ -ceq\ ''main''\)\ \{\ throw\ ''no\ main\ branch''\ }\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\[string]::IsNullOrWhiteSpace\(\$TargetRev\)\)\ \{\ \$TargetRev\ =\ ''main''\ }\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$line\ =\ "main\ contains\ \$\(\$hit\.base\)\ commits\ up\ to\ \$\(\$hit\.sha\)\ that\ no\ delivery\ covers;\ run\ deliver,\ or\ reset\ main"\s*$'; Category = 'the undelivered check''s default target' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(\$checkout\ -cne\ ''main''\)\ \{\ throw\ ''deliver\ needs\ main\ checked\ out''\ }\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \(Test-CommitIsAncestor\ -Repository\ \$Repository\ -Ancestor\ ''main''\ -Descendant\ \$baseName\)\)\ \{\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "merge\ main\ into\ \$baseName\ first"\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$aheadLines\ =\ @\(Invoke-GitRepo\ \$Repository\ ''rev-list''\ ''--count''\ "main\.\.\$baseName"\)\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*throw\ "git\ rev-list\ --count\ main\.\.\$baseName"\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$mainSha\ =\ Get-DeliverRev\ \$Repository\ ''main''\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$mainNow\ =\ Get-DeliverRev\ \$Repository\ ''main''\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\$still\ =\ \(\$checkout\ -ceq\ ''main''\)\ -and\ \(Test-TreeClean\ \$Repository\)\ -and\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*if\ \(-not\ \$still\)\ \{\ throw\ "main\ or\ \$baseName\ moved\ during\ the\ test;\ deliver\ again"\ }\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/feature.ps1'; Pattern = '^\s*\#\ Snapshot\ before\ the\ merge:\ once\ the\ docs\ are\ on\ main\ they\ are\ no\ longer\ unadopted\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[string]\$Descendant\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$script:FeatureBasePattern\ =\ ''\^\(\?!main\$\)\(\?!feature/\)\(\?!fix/\)\(\?!\[\./]\)\(\?!\.\*\\\.\\\.\)\(\?!\.\*//\)\(\?!\.\*/\\\.\)\(\?!\.\*/\$\)\(\?!\.\*\\\.lock\$\)\[A-Za-z0-9\._/-]\{1,100}\$''\s*$'; Category = 'the schema''s (?!main\$)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$null\ -eq\ \$prop\)\ \{\ return\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$name\ -ceq\ ''main''\)\ \{\ \$hasMain\ =\ \$true;\ continue\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$hasMain\)\ \{\ \$treeRefs\.Add\(''main''\)\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[string]\$Target\ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$hasMain\ =\ Test-HeadRefExists\ \$Repository\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$hasMain\ -and\ \(Test-GitRefPathExists\ \$Repository\ ''main''\ \$path\)\)\ \{\ continue\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$Descendant\ -ceq\ ''main''\ -and\ \$null\ -ne\ \$MainCommits\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$Value\ -ceq\ ''main''\)\ \{\ return\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$BranchName\ -ceq\ ''main''\)\ \{\ return\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-HeadRefExists\ \$Repository\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-GitRefPathExists\ \$Repository\ ''main''\ \$briefPath\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$lines\ =\ @\(Get-GitObjectLines\ -Repository\ \$Repository\ -Object\ "main:\$briefPath"\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\[void]\$votes\.Add\(\[pscustomobject]@\{\ value\ =\ \$vote;\ place\ =\ ''main''\ }\)\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -cne\ ''main''\ -and\ -not\ \$checkout\.StartsWith\(''feature/'',\ \[StringComparison]::Ordinal\)\ -and\ -not\ \$checkout\.StartsWith\(''fix/'',\ \[StringComparison]::Ordinal\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*base\ \ \ \ \ =\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -eq\ ''HEAD''\)\ \{\ throw\ ''not\ on\ main\ or\ a\ base\ branch:\ HEAD''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$checkout\ -ceq\ ''main''\)\ \{\ return\ ''main''\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*throw\ "not\ on\ main\ or\ a\ base\ branch:\ \$checkout"\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$shippedToMain\ =\ Test-ListedAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\ -MainCommits\ \$MainCommits\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\#\ A\ feature\ based\ on\ main\ cannot\ be\ done\ until\ refs/heads/main\ exists\.\s*$'; Category = 'fixture setup creating main' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$base\ -ceq\ ''main''\ -and\ -not\ \(Test-ListedHead\ \$Repository\ ''main''\ \$HeadNames\)\)\ \{\ return\ \$stored\ }\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(\$null\ -ne\ \$sha\ -and\ \(Test-ListedAncestor\ -Repository\ \$Repository\ -Ancestor\ \$sha\ -Descendant\ ''main''\ -MainCommits\ \$MainCommits\)\)\ \{\s*$'; Category = 'shippedToMain' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$mainCommits\ =\ Get-ReachableCommitSet\ \$Repository\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*if\ \(Test-ListedHead\ \$Repository\ ''main''\ \$headNames\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*foreach\ \(\$n\ in\ @\(Get-FeatureJsonNames\ \$Repository\ ''main''\)\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/scripts/WorkGuard.psm1'; Pattern = '^\s*\$feat\ =\ Get-FeatureJsonFromRef\ \$Repository\ ''main''\ \$n\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*return\ ''main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$msg\ -cmatch\ ''\^not\ on\ main\ or\ a\ base\ branch:\ ''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*throw\ ''not\ on\ main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$target\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*if\ \(\$expected\ -ceq\ ''main''\)\ \{\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/scripts/light-cycle.ps1'; Pattern = '^\s*Stop-MergeCheck\ -Repository\ \$Repository\ -Cycle\ \$cycle\ -Message\ ''merge\ check\ 1:\ not\ on\ main''\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*A\ contradiction\ is:\ the\ feature\ branch\ is\ missing\ while\ the\ stage\ is\ not\ `done`,\ `abandoned`\ or\ `base-missing`;\ local\ state\ says\ a\ task\ is\ merged\ but\ `feature/<name>`\ has\ no\ merge\ commit\ with\ the\ trailer\ `Xagent-Task:\ <id>`;\ or\ `feature/<name>`\ is\ an\ ancestor\ of\ its\ base\ branch\ without\ \*\*signed-off\*\*\ recorded\ \(for\ a\ `main`\ feature,\ that\ base\ branch\ is\ `main`\);\ or\ a\ recorded\ base\ branch\ has\ commits\ on\ `main`\ that\ no\ delivery\ covers\ \(`undelivered-base`\)\.\ These\ asks\ also\ stop\ you,\ and\ nothing\ changes:\ another\ branch\ is\ checked\ out\ while\ the\ feature\ is\ active\ \(ask\ the\ user\ to\ switch\ back\ to\ `feature/<name>`\);\ a\ merge\ is\ in\ progress\ on\ `main`\ or\ on\ the\ feature''s\ base\ branch\ \(ask\ the\ user\ to\ finish\ or\ abort\ it\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*Abandoning\ is\ allowed\ from\ any\ stage\.\ The\ branch\ and\ records\ are\ kept\ until\ the\ user\ deletes\ them\.\ The\ checkout\ switches\ back\ to\ the\ feature''s\ base\ branch\ when\ it\ exists\ locally\ and\ the\ tree\ is\ clean;\ otherwise\ it\ switches\ to\ `main`\ when\ the\ tree\ is\ clean,\ as\ today\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*3\.\ The\ only\ feature\ in\ progress,\ if\ there\ is\ exactly\ one\.\ `feature\.ps1\ status`\ applies\ this\ when\ `-Name`\ is\ omitted\.\ A\ feature\ is\ in\ progress\ unless\ it\ is\ `done`,\ `abandoned`\ or\ `base-missing`\.\ `done`\ is\ derived\ \(\*\*signed-off\*\*\ is\ recorded\ and\ `feature/<name>`\ is\ an\ ancestor\ of\ its\ base\ branch;\ `main`\ when\ the\ record\ has\ no\ `base`\)\ and\ is\ never\ stored\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*One\ feature\ is\ active,\ in\ the\ user''s\ checkout\.\ Local\ state\ is\ `<repo>/\.xagent/features/<name>/`\.\ Lasting\ records\ are\ committed\ on\ `feature/<name>`\ under\ `docs/features/<name>/`\.\ The\ design\ doc\ is\ `<design\ doc>`\.\ Workers\ are\ launched\ with\ `-Repo\ <repo>\ -Base\ feature/<name>`,\ and\ you\ merge\ their\ branches\ in\ `<repo>`\ while\ `feature/<name>`\ is\ checked\ out\.\ Side\ work\ happens\ outside\ this\ skill\.\ The\ checkout\ must\ be\ back\ on\ `feature/<name>`\ before\ you\ continue\.\ Reconcile\ asks\ the\ user\ to\ switch\ back\ when\ it\ is\ not\.\ The\ feature''s\ base\ branch\ is\ merged\ into\ `feature/<name>`\ only\ when\ the\ user\ asks,\ at\ a\ phase\ boundary,\ as\ `stages/build\.md`\ describes\ —\ never\ `main`\ directly\ when\ the\ feature''s\ base\ is\ another\ branch\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*\*\*Finish\*\*\ merges\ a\ signed-off\ feature\ into\ its\ base\ branch\.\ \*\*Deliver\*\*\ merges\ a\ recorded\ base\ branch\ into\ `main`\ after\ a\ green\ test\ run\ \(`stages/deliver\.md`\)\.\ A\ feature\ \*\*shipped\ to\ `main`\*\*\ is\ done\ on\ its\ base\ and\ its\ signed-off\ commit\ is\ an\ ancestor\ of\ `main`\ \(usually\ after\ delivery\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/SKILL.md'; Pattern = '^\s*-\ Never\ merge\ `feature/<name>`\ into\ its\ base\ branch\ without\ \*\*signed-off\*\*\.\ Only\ `feature\.ps1\ finish`\ does\ that\ merge,\ and\ only\ from\ `stages/signoff\.md`\.\ Never\ merge\ a\ base\ branch\ into\ `main`\ except\ through\ `feature\.ps1\ deliver`\ \(`stages/deliver\.md`\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/signoff.md'; Pattern = '^\s*`feature\.ps1\ <subcommand>`\ means\ `pwsh\ -NoProfile\ -File\ <skill\ dir>/scripts/feature\.ps1\ <subcommand>`,\ and\ `delegate\.ps1`\ means\ `pwsh\ -NoProfile\ -File\ <delegate\ dir>/scripts/delegate\.ps1`\.\ `<skill\ dir>`,\ `<delegate\ dir>`,\ `<repo>`\ and\ `<name>`\ are\ defined\ in\ SKILL\.md\.\ Every\ `feature\.ps1`\ call\ passes\ `-Repo\ <repo>\ -Name\ <name>`\.\ `<base>`\ is\ the\ feature''s\ base\ branch:\ `main`\ unless\ `status`\ or\ `feature\.json`\ names\ another\.\ Never\ merge\ `feature/<name>`\ into\ `<base>`\ yourself\.\ Only\ `feature\.ps1\ finish`\ does\ that\ merge,\ and\ only\ after\ \*\*signed-off\*\*\.\ \*\*Deliver\*\*\ is\ separate:\ it\ merges\ a\ base\ branch\ into\ `main`\ after\ a\ tested\ delivery\ \(`stages/deliver\.md`\)\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/signoff.md'; Pattern = '^\s*On\ success\ \(`ok:\ true`\),\ read\ `base`\ from\ the\ `finish`\ result\.\ The\ feature\ counts\ as\ \*\*done\*\*\ once\ `feature/<name>`\ is\ an\ ancestor\ of\ `<base>`\.\ That\ is\ derived,\ not\ stored\.\ When\ `<base>`\ is\ not\ `main`,\ say\ it\ is\ done\ on\ `<base>`,\ not\ yet\ delivered\ to\ `main`\.\ When\ `<base>`\ is\ `main`,\ say\ it\ is\ done\ and\ merged\ into\ `main`\.\ Report\ it\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/build.md'; Pattern = '^\s*At\ a\ phase\ boundary,\ when\ the\ user\ asks\ to\ bring\ upstream\ changes\ in:\ merge\ the\ feature''s\ base\ branch\ into\ `feature/<name>`,\ never\ `main`\ directly\.\ Its\ base\ branch\ is\ `main`\ unless\ the\ feature\ record\ names\ another\ \(`status`\ and\ `feature\.json`\ carry\ it\ after\ `new`\)\.\ Run\ `git\ -C\ <repo>\ merge\ --no-ff\ <base>`\ where\ `<base>`\ is\ that\ branch\.\ Never\ rebase\.\ Log\ `feature\.ps1\ decision\ -Repo\ <repo>\ -Name\ <name>\ -Kind\ decision\ -Text\ "merged\ <base>\ into\ feature/<name>"`,\ then\ run\ the\ phase\ test\ the\ same\ way\ as\ \[Phase\ end]\(\#phase-end\)\ step\ 1\ \(`-SandboxEnv`\ and\ `-SandboxRun`\)\.\ On\ a\ conflict,\ run\ `git\ -C\ <repo>\ merge\ --abort`,\ show\ the\ files,\ and\ stop\ for\ the\ user\.\ Otherwise\ the\ branch\ diverges\ until\ sign-off\.\ On\ a\ feature\ whose\ base\ is\ `main`,\ this\ is\ the\ same\ merge\ as\ before\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/design.md'; Pattern = '^\s*2\.\ \*\*Review\ files\.\*\*\ After\ `new`\ succeeds,\ list\ candidate\ review\ paths:\ `git\ -C\ <repo>\ diff\ --name-only\ --diff-filter=A\ main\.\.\.<base>`\ outside\ `docs/designs/`\ and\ `docs/briefs/`\ whose\ path\ contains\ the\ design\ file''s\ stem\ \(`<base>`\ is\ the\ feature''s\ base\ branch\ from\ `resolve-base`\ or\ `new`\)\.\ Ask\ which\ belong\ to\ this\ design\.\ On\ the\ names\ the\ user\ gives,\ run:\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `contradictions`\ is\ not\ empty,\ list\ each\ `kind`\ and\ `message`\ first\.\ Contradictions\ change\ nothing\.\ An\ `undelivered-base`\ row\ names\ a\ base\ branch\ whose\ own\ commits\ reached\ `main`\ without\ a\ delivery\ through\ `deliver`;\ the\ next\ step\ is\ to\ run\ `deliver`\ on\ that\ branch\ or\ reset\ `main`\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*If\ `selected`\ is\ null\ and\ the\ user\ did\ not\ ask\ for\ status\ on\ a\ base\ branch,\ list\ the\ features\ in\ progress:\ each\ entry\ in\ `features`\ whose\ stage\ is\ not\ `done`,\ `abandoned`\ or\ `base-missing`,\ by\ name\ and\ stage\.\ Include\ `base`\ on\ each\ row\ when\ it\ is\ not\ `main`\.\ When\ `bases`\ is\ present\ \(the\ checkout\ is\ `main`\),\ add\ one\ line\ per\ recorded\ base\ branch:\ its\ name,\ counts\ \(`briefs`,\ `inProgress`,\ `doneNotDelivered`,\ `unadopted`\),\ whether\ it\ exists\ locally,\ and\ `next`\.\ If\ the\ in-progress\ list\ is\ empty\ and\ there\ is\ nothing\ else\ to\ report,\ say\ there\ is\ no\ feature\ in\ progress\ and\ offer\ to\ design\ one\.\ Stop\.\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `base`\ is\ present,\ report\ `base\.name`,\ how\ far\ it\ is\ behind\ and\ ahead\ of\ `main`\ \(`behind`,\ `ahead`\),\ whether\ every\ feature\ on\ it\ is\ finished\ \(`allFinished`\),\ and\ the\ `pre-push`\ hook\ state\ \(`hook`:\ installed,\ absent,\ foreign,\ or\ hooksPath\)\.\ For\ each\ row\ in\ `base\.rows`:\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/feature/stages/status.md'; Pattern = '^\s*When\ `warnings`\ or\ `nextAction`\ says\ the\ feature\ is\ done:\ for\ a\ `main`\ feature,\ say\ it\ is\ done\ and\ merged\ into\ `main`\.\ For\ a\ base\ feature,\ use\ the\ vocabulary\ from\ `nextAction`\ —\ done\ on\ the\ base\ branch,\ shipped\ to\ `main`\ only\ when\ `shippedToMain`\ is\ true\.\s*$'; Category = 'next-step strings for main features' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*description:\ "Use\ when\ the\ user\ wants\ a\ guarded\ small\ fix\ on\ main\ or\ a\ recorded\ base\ branch:\ checklist,\ goldfish\ review,\ one\ approval,\ sandbox\ worker,\ diff\ review,\ tests,\ and\ merge\.\ Examples:\ ''small\ fix:\ X'',\ ''fix\ X\ with\ a\ light\ cycle'',\ ''light\ cycle\ for\ X'',\ ''drop\ the\ cycle''\.\ Do\ not\ fire\ on\ ''design\ a\ feature\ for\ X''\ \(that\ is\ the\ feature\ skill\),\ ''deliver\ auto-reviewer''\ or\ ''deliver\ <branch>''\ \(that\ is\ the\ feature\ skill\),\ ''let''s\ brainstorm\ X''\ \(the\ brainstorm\ skill\),\ or\ a\ sentence\ that\ only\ mentions\ a\ fix\."\s*$'; Category = 'deliver''s merge into main' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*`<repo>`\ is\ `git\ rev-parse\ --show-toplevel`\.\ `<name>`\ matches\ `\^\[a-z0-9]\[a-z0-9-]\{0,23}\$`\.\ `<work>`\ is\ `<repo>/\.xagent/light-cycle/<name>`\ as\ an\ absolute\ path\ when\ you\ write\ commands\.\ Never\ put\ another\ absolute\ path\ in\ a\ command\.\ `<target>`\ is\ the\ cycle\ merge\ target:\ `main`\ when\ `start`/`status`\ omit\ `target`,\ otherwise\ the\ recorded\ base\ branch\ name\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' },
+        @{ File = 'skills/light-cycle/SKILL.md'; Pattern = '^\s*The\ checkout\ must\ be\ `main`\ or\ a\ recorded\ base\ branch\ \(`light-cycle\.ps1\ start`\ refuses\ otherwise\)\.\ Propose\ `<name>`\ and\ run\ `start`\.\ Read\ `target`\ when\ present\ and\ treat\ it\ as\ `<target>`\.\ Show\ refusals\ as\ printed\.\ If\ another\ cycle\ is\ open,\ run\ `status`,\ report\ name,\ phase,\ branch,\ `target`\ when\ present,\ and\ whether\ the\ worker\ worktree\ exists\ \(CUJ\ 4\)\.\s*$'; Category = 'absent-base default (Get-FeatureBase)' }
+        )
+
+        $script:ReportedLeftovers = @(
+        )
+    }
+
+    It 'has no unexplained main literals in <_>' -ForEach $mainLiteralScanFiles {
+        $unexplained = Get-MainLiteralUnexplainedLines -RelativePath $_
+        $unexplained | Should -Be @() -Because (($unexplained | ForEach-Object { $_ }) -join [Environment]::NewLine)
+    }
+}
+
