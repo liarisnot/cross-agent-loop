@@ -3,15 +3,17 @@
 Claude Code skills for Windows that take a feature from design through review to merged code, with **Claude Code as the lead** and models from other vendors doing the reviews and the coding (Grok, GLM, DeepSeek and Composer through the Cursor CLI; Gemini through Google's Antigravity CLI, `agy`, for reviews only):
 
 - **`feature`** runs the whole flow: design the feature with you section by section, review the design with cross-vendor reviewers and lock it, plan the tasks, build them, then test and sign off against the locked design. You approve each major gate in plain language. Its design and review stages build on Google's [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model) (see [below](#built-on-googles-elephant-goldfish-model-egm)).
-- **`delegate`** is the engine underneath, and also usable on its own: it sends a coding task to a Cursor worker in an isolated, sandboxed git worktree, runs a read-only review of a document or diff with another model family (Grok, GLM, DeepSeek, Gemini), or convenes a three-seat multi-model council on a hard decision. Claude Code reviews every result and iterates before merging.
+- **`delegate`** is the engine underneath, and also usable on its own (see [below](#the-delegate-skill)): it sends a coding task to a Cursor worker in an isolated, sandboxed git worktree, runs a read-only review of a document or diff with another model family (Grok, GLM, DeepSeek, Gemini), or convenes a three-seat multi-model council on a hard decision. Claude Code reviews every result and iterates before merging.
 - **`brainstorm`** (optional) comes before `feature`: it questions a rough idea, has cross-vendor reviewers poke holes in it, and writes a short concepts brief that `feature` then drafts the design from. See [below](#the-brainstorm-skill).
-- **`light-cycle`** runs one guarded small fix on `main`: a checklist, one goldfish checklist review, one approval in plain words, a sandboxed Cursor worker, a cross-family diff review, sandboxed tests, then a guarded merge with trailer `Xagent-Cycle: <name>`. See [below](#the-light-cycle-skill).
+- **`light-cycle`** runs one guarded small fix on `main` or a recorded base branch: a checklist, one goldfish checklist review, one approval in plain words, a sandboxed Cursor worker, a cross-family diff review, sandboxed tests, then a guarded merge with trailer `Xagent-Cycle: <name>`. See [below](#the-light-cycle-skill).
 
 Without it, the options were Claude-only sub-agents, which share the author's blind spots and use up the Claude quota, or copying instructions and results by hand between tools.
 
 ## Large work on a base branch
 
 Some work is too large for one feature and none of the pieces is working software on its own. Those pieces share a long-lived **base branch**: `feature new` records `base` in `feature.json` and cuts `feature/<name>` from it; **finish** merges back into the base branch, not into `main`. When the base branch holds a working increment, **deliver** runs the full suite on its tip and merges into `main` with a recorded trailer. Check out the base branch (or keep building a feature while briefs land on the base through off-checkout commits) and use the same plain-language entry phrases as on `main`.
+
+The first feature on a base branch installs a `pre-push` hook (marker `# xagent-pre-push v1`). On a push of `main` it refuses when base-branch commits reached `main` without a delivery, so half-finished work is not published by a hand merge. It fails open if the checker is missing, and leaves a hook it did not write alone.
 
 ```text
                  brainstorm approve ──commit-file──►  <base> ──deliver──► main
@@ -30,7 +32,7 @@ Some work is too large for one feature and none of the pieces is working softwar
 - **delivered** — a base-branch increment reached `main` through `deliver`
 - **shipped to main** — the feature's sign-off commit is an ancestor of `main`
 
-Example requests: on the base branch, "design a feature for X"; when the increment is ready, "deliver `<branch>`" or "status on `<branch>`".
+Example requests: "design a feature for X on `<branch>`" (or put `Base: <branch>` in the brief); on the base branch, "small fix: X"; when the increment is ready, "deliver `<branch>`"; "status on `<branch>`" to see its features, briefs and how far it is behind `main`.
 
 ## Why this project
 
@@ -42,7 +44,7 @@ We develop on Windows and wanted one workflow: Claude Code leads, other vendors'
 
 So we built it for native Windows and PowerShell. That includes a worker sandbox based on Windows AppContainers.
 
-**Built with itself.** Once the first `delegate` draft worked, the skills were built with themselves while they were still being written. Cross-vendor goldfish lenses run through `delegate` reviewed the `feature` skill's design. From its second build step on, Cursor workers wrote the code through `delegate`, with a goldfish preflight on each task file. The later features (`worker-sandbox`, `sandbox-env`, `sandbox-verify`, `model-roles`, `brainstorm`) each ran through `feature`, from design to merge, and the next one (`light-cycle`) started from a brief written with `brainstorm`. Their records are in `docs/features/`. What went wrong along the way, and what it fixed, is logged in the [test plan](docs/test-plan.md) (the "Dogfooding `delegate`" rows, the `feature` manual checklist and each feature's live checks).
+**Built with itself.** Once the first `delegate` draft worked, the skills were built with themselves while they were still being written. Cross-vendor goldfish lenses run through `delegate` reviewed the `feature` skill's design. From its second build step on, Cursor workers wrote the code through `delegate`, with a goldfish preflight on each task file. The later features (`worker-sandbox`, `sandbox-env`, `sandbox-verify`, `model-roles`, `brainstorm`, `light-cycle`, `base-branch`) each ran through `feature`, from design to merge; the last two started from briefs written with `brainstorm`. `base-branch` was then tried on a private project, where a brainstorm was split into several features on a shared base branch and the first was built and merged into it. Their records are in `docs/features/`. What went wrong along the way, and what it fixed, is logged in the [test plan](docs/test-plan.md) (the "Dogfooding `delegate`" rows, the `feature` manual checklist and each feature's live checks).
 
 **Which agent does what:** coding workers run on the Cursor CLI (`agent`) only. Gemini runs through Google Antigravity (`agy`) under the [2026-12-01 terms](docs/test-plan.md#t0-policy-check-antigravity) (FAQ wording checked 2026-12-02): the unmodified harness, in the AppContainer sandbox, for **read-only** roles (two review lenses, the third council seat, and brainstorm lenses). Gemini *workers*, which need shell commands inside the container, are still out of scope (P7). `agy` is optional: without it signed in, those roles fall back to their next Cursor candidate.
 
@@ -52,10 +54,10 @@ So we built it for native Windows and PowerShell. That includes a worker sandbox
 
 These numbers cover **only this repo**: the runs made while building it, plus the throwaway test repos its own checklists create. Runs the skills made in any other repo are left out. They come from the log `delegate.ps1` writes for every run, totalled in [benchmarks/REPORT.md](benchmarks/REPORT.md) (`python benchmarks/bench.py usage`).
 
-- **394 `delegate` runs** from 2026-11-09 to 2026-12-06, 211 of them in the Windows AppContainer sandbox.
-- **Building this repo:** 108 runs for the `feature` skill's own design reviews and build and for one-off fixes (made with `delegate` directly, before `feature` existed), then 80 for `worker-sandbox`, 47 for `sandbox-env`, 27 for `sandbox-verify`, 53 for `model-roles` and 33 for `brainstorm`, each run through `feature`, plus 11 lens runs of the `brainstorm` skill's first live trial. The rest are throwaway test repos from the checklists.
-- **Who did what:** Composer 2.5 wrote most of the code (72 runs) and ran the quick comprehension checks (84). DeepSeek V4.1 Flash ran the readiness reviews (82). Grok 4.7 and GLM 5.2 were the design and code reviewers (99 runs together) and council seats. Grok 4.7 high took the 16 hardest coding tasks. Since 2026-12-04, Gemini through `agy` ran 13 read-only runs: 11 review lenses and 2 council seats.
-- **Reliability:** 388 of 394 runs finished cleanly; 4 timed out.
+- **493 `delegate` runs** from 2026-11-09 to 2026-12-11, 310 of them in the Windows AppContainer sandbox.
+- **Building this repo:** 108 runs for the `feature` skill's own design reviews and build and for one-off fixes (made with `delegate` directly, before `feature` existed), then 80 for `worker-sandbox`, 47 for `sandbox-env`, 27 for `sandbox-verify`, 53 for `model-roles`, 33 for `brainstorm`, 53 for `light-cycle` and 33 for `base-branch`, each run through `feature`, plus 23 lens runs of the `brainstorm` skill. The rest are throwaway test repos from the checklists.
+- **Who did what:** Composer 2.5 wrote most of the code (95 runs) and ran the quick comprehension checks (97). DeepSeek V4.1 Flash ran the readiness reviews (104). Grok 4.7 and GLM 5.2 were the design and code reviewers (119 runs together) and council seats. Grok 4.7 high took the 27 hardest coding tasks. Since 2026-12-04, Gemini through `agy` ran 30 read-only runs: 27 review lenses and 3 council seats.
+- **Reliability:** 482 of 493 runs finished cleanly; 8 timed out.
 
 A clean finish says nothing about quality. The quality side is written up, not counted, in the [test plan](docs/test-plan.md): the lead's probes found real bugs that the workers' passing tests missed (rows D11 and D14), and the first real use of `feature` found seven problems (S1-S7) that three rounds of design review had not caught. Treat all of this as one project's experience, not a benchmark.
 
@@ -121,25 +123,26 @@ This removes the letter mappings, slot containers and runtime cache. It keeps th
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licenses and attribution for vendored third-party material (Google EGM, Apache-2.0) |
 | [benchmarks/REPORT.md](benchmarks/REPORT.md) | Usage totals of every `delegate` run in this repo (`bench.py usage`); the head-to-head mode in `bench.py` is dormant |
 | `skills/delegate/` | Claude Code skill: `SKILL.md` + `scripts/delegate.ps1` |
-| `skills/feature/` | Claude Code skill: router, stages, `feature.ps1`, schemas, and the vendored EGM workflow (`egm/`) |
+| `skills/feature/` | Claude Code skill: router, stages, `feature.ps1`, `WorkGuard.psm1`, the `pre-push` hook, schemas, and the vendored EGM workflow (`egm/`) |
 | `skills/brainstorm/` | Claude Code skill: shape a rough idea into a concepts brief before design |
-| `skills/light-cycle/` | Claude Code skill: one reviewed checklist, one approval, one guarded merge for small fixes on `main` |
-| `docs/briefs/` | Approved concepts briefs committed on `main` for `feature` to draft from |
+| `skills/light-cycle/` | Claude Code skill: one reviewed checklist, one approval, one guarded merge for small fixes on `main` or a base branch |
+| `docs/briefs/` | Approved concepts briefs, committed on `main` or on their base branch, for `feature` to draft from |
 
 ## Status
 
-Current version: **0.3.0**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); releases are tagged `v<version>` on GitHub.
+Current version: **0.4.0**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md); releases are tagged `v<version>` on GitHub.
 
 - [x] Research and feasibility tests (see the [test plan](docs/test-plan.md))
 - [x] T0 Antigravity policy check (2026-12-01 terms: `agy` allowed unmodified; read-only automation in sandbox)
 - [x] `delegate` skill: workers, goldfish review lenses and a model council through the Cursor CLI
 - [x] `feature` skill v1: design, review, plan, build and sign-off with recorded gates
 - [x] Worker sandbox (Windows AppContainer), per-repo Python environments, tests run in the sandbox
-- [ ] First trial on a real repo outside this one
+- [x] First trial on a real repo outside this one (a private project, on a base branch)
 - [x] Swappable models through one config file (`models.json` roles, lenses, council map)
 - [x] Gemini through Antigravity for read-only roles (review lenses, a council seat)
 - [x] `brainstorm` skill: shape a rough idea into a brief before design
 - [x] A lighter path for small changes (`light-cycle`, around EGM's `egm-lite`)
+- [x] Base branches for work too large for one feature (`deliver`, `pre-push` hook)
 - [ ] Plugin packaging
 
 ### Known issues
@@ -147,10 +150,13 @@ Current version: **0.3.0**. What changed in each version is in [CHANGELOG.md](CH
 - Pester's HKCU test registry is denied inside the sandbox; sandboxed task tests set `TestRegistry.Enabled = $false`.
 - This repo's own full test suite needs a host run (some `delegate` tests read the host drive), which `feature` asks you to approve.
 - Cursor's bundled Node hangs on piped child spawns inside an AppContainer; the sandbox runtime uses a patched copy of `node.exe` until Node ships libuv 1.53.
+- Under some Python environments, pytest's `tmp_path` fails inside the sandbox (access denied on a folder made with mode `0o700`); run those tests on the host for now (test plan, S1).
+- A worker whose Cursor connection drops is noticed only at its time limit (up to an hour); a stall watchdog is planned (test plan, S2).
+- After a hand merge of a base branch into `main` that fast-forwarded, the push refusal suggests `deliver`, which cannot help; reset `main` instead (test plan, F2).
 
 ## The `feature` skill
 
-`feature` takes one feature from a problem statement to a merge into `main`. You speak in plain language; Claude Code is the lead, Cursor workers code through `delegate`, and you approve each major gate. State lives in the repo (`feature/<name>`, `docs/features/<name>/`, `docs/designs/<name>.md`), so work survives `/clear` and new sessions.
+`feature` takes one feature from a problem statement to a merge into `main`, or into its base branch (see [Large work on a base branch](#large-work-on-a-base-branch)). You speak in plain language; Claude Code is the lead, Cursor workers code through `delegate`, and you approve each major gate. State lives in the repo (`feature/<name>`, `docs/features/<name>/`, `docs/designs/<name>.md`), so work survives `/clear` and new sessions.
 
 ### Built on Google's Elephant-Goldfish Model (EGM)
 
@@ -203,6 +209,9 @@ The design half of `feature`, and the reviewer personas in `delegate`, come from
 - go back to the design
 - go back to the plan
 - abandon this feature
+- deliver `<branch>`
+- status on `<branch>`
+- adopt `<file>` (start a design from an existing doc on the base branch)
 
 **Stages and gates:**
 
@@ -218,7 +227,7 @@ build (phase 1..n) --> signoff --[GATE signed-off]--> done
 | `design-review` | goldfish findings resolved | **design-locked** |
 | `plan` | the plan imported and readiness-checked | **plan-approved** |
 | `build` | every task merged into `feature/<name>` and each phase's test passes | none (opt-in phase check-ins and problem stops pause it) |
-| `signoff` | full tests pass and the final check is shown | **signed-off**, then merge into `main` |
+| `signoff` | full tests pass and the final check is shown | **signed-off**, then merge into `main` or the feature's base branch |
 
 ### Installation
 
@@ -231,15 +240,29 @@ build (phase 1..n) --> signoff --[GATE signed-off]--> done
 
 Logs from `delegate` land in `%LOCALAPPDATA%\xagent\` regardless of where the skills are installed.
 
+The `pre-push` hook is not part of installation: `feature` installs it in a repo with the first feature on a base branch, and `status` reports it as present, absent or foreign.
+
+## The `delegate` skill
+
+`delegate` is what the other skills use to reach other vendors' models, and you can use it on its own. Ask Claude Code in plain language: "delegate this to Cursor", "get a second opinion on this diff from another model", "convene a council on X". Claude Code stays the lead: it writes the task file, launches the run through `skills/delegate/scripts/delegate.ps1`, reviews what comes back, and merges only what it accepts.
+
+It does three kinds of run:
+
+- **Worker:** a Cursor CLI agent codes one task in its own git worktree (`<repo>.xagent/<id>`, branch `xagent/<id>`) inside the AppContainer sandbox. A no-context **preflight** reads the task file first and flags gaps; a **size gate** splits tasks larger than about 20 minutes or 600 lines. The lead can resume the same worker conversation to ask for changes.
+- **Review lens:** a read-only goldfish review of one document or diff by a persona from `skills/delegate/personas/` (zoom out, comprehension, design critic and others), returning Blocker / Major / Nit findings. Lenses run on other model families (Grok, GLM, DeepSeek, Gemini), never on Claude.
+- **Council:** three read-only seats on different model families answer one neutral question, in up to three rounds; Claude Code fact-checks them and brings any real disagreement to you instead of settling it alone.
+
+Which model does which job is set by roles in `skills/delegate/models.json` (see [Swappable models](#why-this-project)). Each run writes a JSON summary and logs under `%LOCALAPPDATA%\xagent\`; `python benchmarks/bench.py usage` totals them. Worktrees are removed with `-Cleanup`. Details, including every parameter, are in `skills/delegate/SKILL.md`.
+
 ## The `brainstorm` skill
 
-`brainstorm` is optional and standalone: it questions a rough idea, runs cross-vendor goldfish lenses in `Mode: BRAINSTORM` through `delegate`, and writes a concepts brief. Work in progress stays under `<repo>/.xagent/brainstorm/<name>/`; when you approve the brief on `main`, it is saved to `docs/briefs/<name>.md` and committed. Say "design a feature for it" later and `feature` reads that brief instead of asking the problem again. A brief does not have to become a feature.
+`brainstorm` is optional and standalone: it questions a rough idea, runs cross-vendor goldfish lenses in `Mode: BRAINSTORM` through `delegate`, and writes a concepts brief. Work in progress stays under `<repo>/.xagent/brainstorm/<name>/`; when you approve the brief, it is saved to `docs/briefs/<name>.md` and committed on `main`, or on the base branch it names (`Base: <branch>`). Say "design a feature for it" later and `feature` reads that brief instead of asking the problem again. A brief does not have to become a feature.
 
 Example entry phrases: let's brainstorm X, brainstorm an idea for X, continue the brainstorm, approve the brief. "Design a feature for X" still starts `feature`, not `brainstorm`.
 
 ## The `light-cycle` skill
 
-`light-cycle` is for one small, guarded fix on `main` when a full `feature` run would be too heavy. You describe the fix in plain language; Claude Code is the lead. The cycle writes a checklist and `files.json`, runs one goldfish checklist review (`light-checklist-standard.md`), asks once for approval, then runs a sandboxed Cursor worker through `delegate`, a cross-family diff review (`light-diff-standard.md`), tests in the sandbox, and a guarded merge. The merge is a `--no-ff` commit on `main` with trailer `Xagent-Cycle: <name>`; the script refuses unless reviews, approval and tests match the final commit. Work in progress lives under `<repo>/.xagent/light-cycle/<name>/` on branch `fix/<name>` (you stay on `main` until merge). Say `drop the cycle` to stop and clean up review runs.
+`light-cycle` is for one small, guarded fix on `main` (or a recorded base branch) when a full `feature` run would be too heavy. You describe the fix in plain language; Claude Code is the lead. The cycle writes a checklist and `files.json`, runs one goldfish checklist review (`light-checklist-standard.md`), asks once for approval, then runs a sandboxed Cursor worker through `delegate`, a cross-family diff review (`light-diff-standard.md`), tests in the sandbox, and a guarded merge. The merge is a `--no-ff` commit on the target branch with trailer `Xagent-Cycle: <name>`; the script refuses unless reviews, approval and tests match the final commit. Work in progress lives under `<repo>/.xagent/light-cycle/<name>/` on branch `fix/<name>` (you stay on the target branch until merge). Say `drop the cycle` to stop and clean up review runs.
 
 Example entry phrases: `small fix: X`, `fix X with a light cycle`, `light cycle for X`, `drop the cycle`. "Design a feature for X" still starts `feature`. Caps per cycle: 2 checklist-review rounds, 3 worker runs, 3 diff reviews, 12 model runs (`delegate` launches), 600 changed lines in the whole diff, 200 lines in the envelope outside `primary`. When the checklist names a change that fits the really-a-feature criteria in `skills/light-cycle/criteria.md` (stored-format changes, large scope, guard paths and the like), the checklist review stops the cycle and suggests a `feature` instead. Only one light cycle or one `feature` may be in progress per repo at a time.
 

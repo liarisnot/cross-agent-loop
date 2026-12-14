@@ -6,10 +6,13 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - **Base branches.** A feature can record an optional `base` branch in `feature.json`; **finish** merges into that branch instead of `main`. Status scopes to a recorded base branch (briefs, features, unadopted docs, behind/ahead of `main`, hook state) and summarizes every base branch from `main`.
 - **`feature.ps1 deliver`.** Runs the repo test suite on a base branch tip and merges it into `main` with trailer `Xagent-Delivery: base=<branch> sha=<tip>`; refuses when `main` is not merged into the base branch, tests fail, or a light cycle is open.
+- **`feature.ps1 resolve-base` and `check-push`.** `resolve-base` picks a feature's base from the request, the brief, the feature record or the checkout (default `main`) and says which source won; `check-push` is what the `pre-push` hook runs.
 - **`feature.ps1 commit-file`.** Commits one repo-relative file onto a branch (including off-checkout via a temporary worktree); used when an approved brief lands on its base branch.
 - **`pre-push` hook** (`skills/feature/hooks/pre-push`). On pushes of `main`, refuses when base-branch commits are not covered by a delivery; installed with the first feature on a base branch and refreshed by `deliver`. Fails open if the checker is missing.
 - **`brainstorm` on a base branch.** Approval resolves the base with `resolve-base`, writes `Base:` (and `Source:` when seeding from an existing doc), and commits the brief through `commit-file`; rough docs on the base branch can be adopted through a "Starting from an existing doc" step.
@@ -24,6 +27,7 @@ Each feature's design is in `docs/designs/`, and its test results are in `docs/t
 - `feature`'s and `brainstorm`'s skill text route `small fix: X` to `light-cycle`; an approved brainstorm brief records a route line when the idea fits a light cycle.
 - `bench.py usage` groups light-cycle runs.
 - `feature.ps1 status` lists open light cycles (`openCycles`), and `feature` reports them before asking anything about a new design.
+- README: a section for the `delegate` skill, base-branch phrases, current run counts from the regenerated `benchmarks/REPORT.md`, and known issues found on the first trial in a private project.
 
 ## [0.3.0] - 2026-12-06
 
@@ -74,7 +78,8 @@ First public version.
 - **Python environments for sandboxed workers.** Before a worker starts, `delegate` checks whether the sandbox can reach the Python runtime and packages the repo's tests need. If it cannot, `delegate` explains why, proposes a fix with its cost, and on the user's approval builds environments the sandbox can reach. Design: `docs/designs/sandbox-env.md`.
 - **Tests run in the sandbox.** The lead's acceptance check (`feature.ps1 verify`) runs a worker's tests inside the sandbox, so code a worker wrote runs only in a container until it is reviewed and merged. A run on the host needs the user's approval each time. Design: `docs/designs/sandbox-verify.md`.
 
-[Unreleased]: https://github.com/liarisnot/cross-agent-loop/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/liarisnot/cross-agent-loop/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/liarisnot/cross-agent-loop/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/liarisnot/cross-agent-loop/releases/tag/v0.1.0
